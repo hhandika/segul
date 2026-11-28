@@ -9,7 +9,13 @@ use std::thread;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use segul_core::core::tree::view::{Segment, TreeScale, TreeView, count_trees, read_tree_at};
+use segul_core::core::tree::overview::{
+    branch_lengths, density, histogram, lineages_through_time, node_ages, support_values,
+    tip_depths, value_range,
+};
+use segul_core::core::tree::view::{
+    Ladder, Segment, TreeScale, TreeView, count_trees, read_tree_at,
+};
 use segul_core::parser::tree::{NodeId, TreeFmt};
 
 use super::layers::Layers;
@@ -28,6 +34,71 @@ pub(super) enum Overlay {
     Files { query: String, index: usize },
     Help,
 }
+
+/// Where the scale bar shows its length.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ScaleBarLabel {
+    Right,
+    Above,
+    Below,
+}
+
+/// Where the scale bar sits across the view.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ScaleBarAlign {
+    Left,
+    Center,
+    Right,
+}
+
+/// What the overview strip plots.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum OverviewMode {
+    /// Mean tip depth along the rows, with the rows in view.
+    Profile,
+    /// Lineages through time, on a log scale.
+    Lineages,
+    /// Density of tip distances from the root.
+    TipDepths,
+    /// Histogram of branch lengths.
+    BranchLengths,
+    /// Histogram of support values.
+    Support,
+    /// Density of node ages in time trees.
+    NodeAges,
+}
+
+impl OverviewMode {
+    pub(super) fn name(self) -> &'static str {
+        match self {
+            Self::Profile => "Tip depth along rows",
+            Self::Lineages => "Lineages through time",
+            Self::TipDepths => "Tip depth density",
+            Self::BranchLengths => "Branch lengths",
+            Self::Support => "Support",
+            Self::NodeAges => "Node age density",
+        }
+    }
+}
+
+/// A plotted overview: bar heights from 0 to 1, and the range across.
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct OverviewStrip {
+    pub(super) bars: Vec<f64>,
+    pub(super) lo: f64,
+    pub(super) hi: f64,
+    pub(super) note: String,
+}
+
+/// Tree width steps, as shares of the fitted width.
+const WIDTH_MIN: f64 = 0.5;
+const WIDTH_MAX: f64 = 3.0;
+const WIDTH_STEP: f64 = 0.25;
+
+/// Canvas lines per row, at most.
+const MAX_ROW_LINES: usize = 3;
+/// Most decimals the settings cycle through.
+const MAX_DECIMALS: usize = 6;
 
 /// What the sidebar lists.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -65,6 +136,26 @@ pub(super) struct App<'a> {
     pub(super) left_col: usize,
     pub(super) zoom: usize,
     pub(super) scale: TreeScale,
+    /// Canvas lines per row, to spread the tips apart.
+    pub(super) row_lines: usize,
+    /// Draw branches with heavy lines.
+    pub(super) is_heavy: bool,
+    /// Axis parts, each shown or hidden: rulers above and below the tree,
+    /// faint lines through the tree at each step, and a scale bar.
+    pub(super) show_rulers: bool,
+    pub(super) show_grid: bool,
+    pub(super) show_scale_bar: bool,
+    /// Draw end marks on the scale bar.
+    pub(super) scale_bar_ends: bool,
+    pub(super) scale_bar_label: ScaleBarLabel,
+    /// Scale bar above the tree instead of below it.
+    pub(super) scale_bar_top: bool,
+    pub(super) scale_bar_align: ScaleBarAlign,
+    /// Scale bar length in tree units; `None` picks a round one.
+    pub(super) scale_bar_length: Option<f64>,
+    /// Decimals of layer values and of axis labels; `None` picks them.
+    pub(super) label_decimals: Option<usize>,
+    pub(super) axis_decimals: Option<usize>,
     pub(super) show_sidebar: bool,
     pub(super) sidebar_tab: SidebarTab,
     /// Columns for tip names: the longest name, until resized.
@@ -86,8 +177,15 @@ pub(super) struct App<'a> {
     pub(super) canvas_cols: usize,
     /// Changes whenever rows change, so cached drawings can be refreshed.
     pub(super) layout_version: u64,
-    /// Overview bins with the width and layout version they were made for.
-    pub(super) overview: Option<(usize, u64, Vec<f64>)>,
+    /// Overview strip with the width, layout version, and mode it was made
+    /// for.
+    pub(super) overview: Option<(usize, u64, OverviewMode, OverviewStrip)>,
+    pub(super) overview_mode: OverviewMode,
+    /// Tree width as a share of the fitted width, times the zoom.
+    pub(super) width_factor: f64,
+    // Positions node bars reach, with what they were found for.
+    bar_extent: Option<(f64, f64)>,
+    bar_extent_key: Option<(Option<String>, TreeScale, u64)>,
     pub(super) areas: Areas,
 }
 
@@ -111,6 +209,18 @@ impl<'a> App<'a> {
             left_col: 0,
             zoom: ZOOM_LEVELS[0],
             scale,
+            row_lines: 1,
+            is_heavy: false,
+            show_rulers: true,
+            show_grid: false,
+            show_scale_bar: false,
+            scale_bar_ends: true,
+            scale_bar_label: ScaleBarLabel::Right,
+            scale_bar_length: None,
+            scale_bar_top: false,
+            scale_bar_align: ScaleBarAlign::Left,
+            label_decimals: None,
+            axis_decimals: None,
             show_sidebar: false,
             sidebar_tab: SidebarTab::Trees,
             name_width,
@@ -125,6 +235,10 @@ impl<'a> App<'a> {
             canvas_cols: 1,
             layout_version: 0,
             overview: None,
+            overview_mode: OverviewMode::Profile,
+            width_factor: 1.0,
+            bar_extent: None,
+            bar_extent_key: None,
             areas: Areas::default(),
         };
         app.count_trees();
@@ -177,13 +291,41 @@ impl<'a> App<'a> {
 
     /// Width of the whole tree in columns at the current zoom.
     pub(super) fn virtual_cols(&self) -> usize {
-        self.tree_cols() * self.zoom
+        ((self.tree_cols() * self.zoom) as f64 * self.width_factor).round() as usize
+    }
+
+    /// Smallest and largest position across, widened to node bars that
+    /// reach past the tree, such as a root HPD older than the root.
+    pub(super) fn x_bounds(&self) -> (f64, f64) {
+        let (lo, hi) = self.view.x_range(self.scale);
+        match self.bar_extent {
+            Some((from, to)) if self.scale != TreeScale::Cladogram => (lo.min(from), hi.max(to)),
+            _ => (lo, hi),
+        }
+    }
+
+    /// Finds how far node bars reach when the bar layer, scale, or layout
+    /// changed since the last time.
+    pub(super) fn refresh_bar_extent(&mut self) {
+        let key = (
+            self.layers.bar_name().map(str::to_string),
+            self.scale,
+            self.layout_version,
+        );
+        if self.bar_extent_key.as_ref() == Some(&key) {
+            return;
+        }
+        self.bar_extent = self
+            .layers
+            .bar_layer()
+            .and_then(|layer| self.view.interval_extent(layer, self.scale));
+        self.bar_extent_key = Some(key);
     }
 
     /// Screen column of position `x`, before scrolling. Column 0 holds the
     /// root stub.
     pub(super) fn column(&self, x: f64) -> isize {
-        let (lo, hi) = self.view.x_range(self.scale);
+        let (lo, hi) = self.x_bounds();
         let span = hi - lo;
         let usable = self.virtual_cols().saturating_sub(2) as f64;
         let fraction = if span > 0.0 { (x - lo) / span } else { 1.0 };
@@ -251,6 +393,67 @@ impl<'a> App<'a> {
         if self.is_chord {
             self.is_chord = false;
             match key.code {
+                KeyCode::Char('b' | 'B') => self.cycle_bar(),
+                KeyCode::Char('a' | 'A') => {
+                    self.show_rulers = !self.show_rulers;
+                    self.message = Some(on_off("Rulers", self.show_rulers));
+                }
+                KeyCode::Char('g' | 'G') => {
+                    self.show_grid = !self.show_grid;
+                    self.message = Some(on_off("Grid lines", self.show_grid));
+                }
+                KeyCode::Char('l' | 'L') => {
+                    self.show_scale_bar = !self.show_scale_bar;
+                    self.message = Some(on_off("Scale bar", self.show_scale_bar));
+                }
+                KeyCode::Char('e' | 'E') => {
+                    self.scale_bar_ends = !self.scale_bar_ends;
+                    self.message = Some(on_off("Scale bar end marks", self.scale_bar_ends));
+                }
+                KeyCode::Char('p' | 'P') => self.cycle_scale_bar_label(),
+                KeyCode::Char('v' | 'V') => {
+                    self.scale_bar_top = !self.scale_bar_top;
+                    self.message = Some(String::from(if self.scale_bar_top {
+                        "Scale bar above the tree"
+                    } else {
+                        "Scale bar below the tree"
+                    }));
+                }
+                KeyCode::Char('j' | 'J') => {
+                    self.scale_bar_align = match self.scale_bar_align {
+                        ScaleBarAlign::Left => ScaleBarAlign::Center,
+                        ScaleBarAlign::Center => ScaleBarAlign::Right,
+                        ScaleBarAlign::Right => ScaleBarAlign::Left,
+                    };
+                    self.message = Some(format!(
+                        "Scale bar on the {}",
+                        match self.scale_bar_align {
+                            ScaleBarAlign::Left => "left",
+                            ScaleBarAlign::Center => "center",
+                            ScaleBarAlign::Right => "right",
+                        }
+                    ));
+                }
+                KeyCode::Char('+' | '=') => self.step_scale_bar(true),
+                KeyCode::Char('-' | '_') => self.step_scale_bar(false),
+                KeyCode::Char('0') => {
+                    self.scale_bar_length = None;
+                    self.message = Some(String::from("Scale bar length: auto"));
+                }
+                KeyCode::Char('h' | 'H') => self.cycle_row_lines(),
+                KeyCode::Char('[') => self.step_width(-1.0),
+                KeyCode::Char(']') => self.step_width(1.0),
+                KeyCode::Char('z' | 'Z') => self.cycle_ladder(),
+                KeyCode::Char('d' | 'D') => self.cycle_overview(),
+                KeyCode::Char('w' | 'W') => self.toggle_heavy(),
+                KeyCode::Char('.') => {
+                    self.label_decimals = next_decimals(self.label_decimals);
+                    self.message = Some(decimals_note("Value", self.label_decimals));
+                }
+                KeyCode::Char(',') => {
+                    self.axis_decimals = next_decimals(self.axis_decimals);
+                    self.message = Some(decimals_note("Axis", self.axis_decimals));
+                }
                 KeyCode::Char('c' | 'C') => self.cycle_color(),
                 KeyCode::Char('m' | 'M') => self.root_at_midpoint(),
                 KeyCode::Char('o' | 'O') => self.restore_root(),
@@ -268,7 +471,7 @@ impl<'a> App<'a> {
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
                 self.message = Some(String::from(
-                    "Ctrl+K: C color · S scale · T sidebar · R root here · M midpoint · O original root",
+                    "Ctrl+K: C color · B bars · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · T list · R M O root",
                 ));
             }
             KeyCode::Char('f') if ctrl => self.overlay = Overlay::Find(String::new()),
@@ -298,6 +501,7 @@ impl<'a> App<'a> {
             KeyCode::F(3) if shift => self.find_next(false),
             KeyCode::F(3) => self.find_next(true),
             KeyCode::F(4) => self.toggle_scale(),
+            KeyCode::F(5) => self.cycle_bar(),
             KeyCode::Left if ctrl && shift => self.resize_names(-2),
             KeyCode::Right if ctrl && shift => self.resize_names(2),
             // Ctrl or Option with arrows, or Shift, scroll sideways.
@@ -536,6 +740,12 @@ impl<'a> App<'a> {
         if zoom == self.zoom {
             return;
         }
+        self.rescale(anchor, |app| app.zoom = zoom);
+    }
+
+    // Changes the tree width with `change`, keeping the tree under canvas
+    // column `anchor`, or the cursor, in place.
+    fn rescale(&mut self, anchor: Option<usize>, change: impl FnOnce(&mut Self)) {
         let visible = self.tree_cols();
         let anchor = anchor.filter(|&a| a < visible).unwrap_or_else(|| {
             let col = self.column(self.view.x(self.cursor, self.scale));
@@ -548,7 +758,7 @@ impl<'a> App<'a> {
         // Virtual columns run from the root stub at 1 across `usable`.
         let old_usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
         let position = (self.left_col + anchor) as f64 - 1.0;
-        self.zoom = zoom;
+        change(self);
         let new_usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
         let moved = 1.0 + position * new_usable / old_usable;
         self.left_col = (moved.round() as isize - anchor as isize).max(0) as usize;
@@ -558,6 +768,7 @@ impl<'a> App<'a> {
     /// Shows the whole tree width.
     fn fit(&mut self) {
         self.zoom = ZOOM_LEVELS[0];
+        self.width_factor = 1.0;
         self.left_col = 0;
         self.clamp_scroll();
     }
@@ -591,6 +802,10 @@ impl<'a> App<'a> {
     fn after_root(&mut self, result: anyhow::Result<NodeId>, done: &str) {
         match result {
             Ok(node) => {
+                // A rerooted tree has no node heights.
+                if self.scale == TreeScale::Height && !self.view.has_heights() {
+                    self.scale = default_scale(&self.view);
+                }
                 self.clades = self.view.named_clades();
                 self.layout_version += 1;
                 self.go_to_node(node);
@@ -600,14 +815,18 @@ impl<'a> App<'a> {
         }
     }
 
+    // Lengths, then node heights when the tree has them, then cladogram.
     fn toggle_scale(&mut self) {
-        if !self.view.has_lengths() {
+        let has_heights = self.view.has_heights();
+        if !self.view.has_lengths() && !has_heights {
             self.message = Some(String::from("The tree has no branch lengths"));
             return;
         }
         self.scale = match self.scale {
-            TreeScale::Length => TreeScale::Cladogram,
-            TreeScale::Cladogram => TreeScale::Length,
+            TreeScale::Length if has_heights => TreeScale::Height,
+            TreeScale::Length | TreeScale::Height => TreeScale::Cladogram,
+            TreeScale::Cladogram if self.view.has_lengths() => TreeScale::Length,
+            TreeScale::Cladogram => TreeScale::Height,
         };
         self.layout_version += 1;
         self.scroll_to_cursor();
@@ -617,6 +836,237 @@ impl<'a> App<'a> {
         if !self.layers.toggle(slot) {
             self.message = Some(format!("No layer {}", slot + 1));
         }
+    }
+
+    // Narrower or wider tree, in steps of a quarter of the fitted width.
+    fn step_width(&mut self, steps: f64) {
+        let factor = (self.width_factor + steps * WIDTH_STEP).clamp(WIDTH_MIN, WIDTH_MAX);
+        if factor == self.width_factor {
+            return;
+        }
+        self.rescale(None, |app| app.width_factor = factor);
+        self.message = Some(format!("Tree width {:.0}%", factor * 100.0));
+    }
+
+    // File order, then larger clades first, then smaller first.
+    fn cycle_ladder(&mut self) {
+        let next = match self.view.ladder() {
+            Ladder::None => Ladder::Decreasing,
+            Ladder::Decreasing => Ladder::Increasing,
+            Ladder::Increasing => Ladder::None,
+        };
+        self.view.ladderize(next);
+        self.layout_version += 1;
+        self.go_to_node(self.cursor);
+        self.message = Some(String::from(match next {
+            Ladder::None => "Clades in file order",
+            Ladder::Decreasing => "Larger clades first",
+            Ladder::Increasing => "Smaller clades first",
+        }));
+    }
+
+    /// Overview plots the tree has data for.
+    pub(super) fn overview_modes(&self) -> Vec<OverviewMode> {
+        let tree = self.view.tree();
+        let mut modes = vec![
+            OverviewMode::Profile,
+            OverviewMode::Lineages,
+            OverviewMode::TipDepths,
+        ];
+        if self.view.has_lengths() {
+            modes.push(OverviewMode::BranchLengths);
+        }
+        if !support_values(tree).is_empty() {
+            modes.push(OverviewMode::Support);
+        }
+        if self.view.has_heights() {
+            modes.push(OverviewMode::NodeAges);
+        }
+        modes
+    }
+
+    fn cycle_overview(&mut self) {
+        let modes = self.overview_modes();
+        let at = modes.iter().position(|&m| m == self.overview_mode);
+        self.overview_mode = modes[at.map_or(0, |i| (i + 1) % modes.len())];
+        self.message = Some(format!("Overview: {}", self.overview_mode.name()));
+    }
+
+    /// Plot of `mode` in `bins` bars, for the overview strip.
+    pub(super) fn overview_strip(&self, mode: OverviewMode, bins: usize) -> OverviewStrip {
+        let view = &self.view;
+        let scale = self.scale;
+        let empty = OverviewStrip {
+            bars: vec![0.0; bins],
+            lo: 0.0,
+            hi: 0.0,
+            note: String::new(),
+        };
+        let scaled = |values: Vec<f64>| -> Vec<f64> {
+            let max = values.iter().copied().fold(0.0, f64::max);
+            values
+                .into_iter()
+                .map(|v| if max > 0.0 { v / max } else { 0.0 })
+                .collect()
+        };
+        let counts = |values: &[f64], range| -> Vec<f64> {
+            histogram(values, bins, range)
+                .into_iter()
+                .map(f64::from)
+                .collect()
+        };
+        match mode {
+            OverviewMode::Profile => OverviewStrip {
+                bars: view.overview(bins, scale),
+                ..empty
+            },
+            OverviewMode::Lineages => {
+                let steps = lineages_through_time(view, scale);
+                let (lo, hi) = view.x_range(scale);
+                let max = steps.iter().map(|s| s.1).max().unwrap_or(0);
+                let bars = (0..bins)
+                    .map(|i| {
+                        let x = lo + (hi - lo) * (i as f64 + 0.5) / bins as f64;
+                        // Lineages alive at `x`: the last change at or before it.
+                        let count = steps
+                            .iter()
+                            .take_while(|s| s.0 <= x)
+                            .last()
+                            .map_or(0, |s| s.1);
+                        ((count + 1) as f64).ln() / ((max + 1) as f64).ln().max(f64::MIN_POSITIVE)
+                    })
+                    .collect();
+                OverviewStrip {
+                    bars,
+                    lo,
+                    hi,
+                    note: format!("up to {max} lineages, log scale"),
+                }
+            }
+            OverviewMode::TipDepths | OverviewMode::NodeAges => {
+                let values = if mode == OverviewMode::TipDepths {
+                    tip_depths(view, scale)
+                } else {
+                    node_ages(view)
+                };
+                let Some((lo, hi)) = value_range(&values) else {
+                    return empty;
+                };
+                OverviewStrip {
+                    bars: scaled(density(&values, bins, (lo, hi))),
+                    lo,
+                    hi,
+                    note: format!("{} values", values.len()),
+                }
+            }
+            OverviewMode::BranchLengths => {
+                let (tips, internal) = branch_lengths(view.tree());
+                let all: Vec<f64> = tips.iter().chain(&internal).copied().collect();
+                let Some(range) = value_range(&all) else {
+                    return empty;
+                };
+                OverviewStrip {
+                    bars: scaled(counts(&all, range)),
+                    lo: range.0,
+                    hi: range.1,
+                    note: format!("{} tip, {} internal", tips.len(), internal.len()),
+                }
+            }
+            OverviewMode::Support => {
+                let values = support_values(view.tree());
+                let Some(range) = value_range(&values) else {
+                    return empty;
+                };
+                // Percentages run to 100; proportions to 1.
+                let cutoff = if range.1 > 1.0 { 70.0 } else { 0.7 };
+                let below = values.iter().filter(|&&v| v < cutoff).count();
+                OverviewStrip {
+                    bars: scaled(counts(&values, range)),
+                    lo: range.0,
+                    hi: range.1,
+                    note: format!(
+                        "{:.0}% below {cutoff}",
+                        below as f64 * 100.0 / values.len() as f64
+                    ),
+                }
+            }
+        }
+    }
+
+    // One, two, or three lines per row.
+    fn cycle_row_lines(&mut self) {
+        self.row_lines = self.row_lines % MAX_ROW_LINES + 1;
+        self.message = Some(format!("{} line(s) per row", self.row_lines));
+        self.clamp_scroll();
+        self.scroll_to_cursor();
+    }
+
+    fn toggle_heavy(&mut self) {
+        self.is_heavy = !self.is_heavy;
+        self.message = Some(String::from(if self.is_heavy {
+            "Heavy branches"
+        } else {
+            "Light branches"
+        }));
+    }
+
+    /// Tree units per canvas column at the current zoom, or `None` for
+    /// cladograms and trees without a width.
+    pub(super) fn units_per_col(&self) -> Option<f64> {
+        if self.scale == TreeScale::Cladogram {
+            return None;
+        }
+        let (lo, hi) = self.x_bounds();
+        let usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
+        let per_col = (hi - lo) / usable;
+        (per_col > 0.0 && per_col.is_finite()).then_some(per_col)
+    }
+
+    /// Scale bar length: the one set, or a round length about a fifth of
+    /// the tree wide.
+    pub(super) fn scale_bar_length(&self) -> Option<f64> {
+        let per_col = self.units_per_col()?;
+        Some(
+            self.scale_bar_length
+                .unwrap_or_else(|| nice_step(per_col * self.tree_cols() as f64 / 5.0)),
+        )
+    }
+
+    // Steps the scale bar length through round 1, 2, and 5 lengths.
+    fn step_scale_bar(&mut self, longer: bool) {
+        let Some(length) = self.scale_bar_length() else {
+            self.message = Some(String::from("Cladograms have no scale bar"));
+            return;
+        };
+        let next = next_round(length, longer);
+        self.scale_bar_length = Some(next);
+        self.show_scale_bar = true;
+        self.message = Some(format!(
+            "Scale bar length: {next:.*}",
+            length_decimals(next)
+        ));
+    }
+
+    // Length right of the scale bar, centered above it, or below it.
+    fn cycle_scale_bar_label(&mut self) {
+        self.scale_bar_label = match self.scale_bar_label {
+            ScaleBarLabel::Right => ScaleBarLabel::Above,
+            ScaleBarLabel::Above => ScaleBarLabel::Below,
+            ScaleBarLabel::Below => ScaleBarLabel::Right,
+        };
+        self.message = Some(String::from(match self.scale_bar_label {
+            ScaleBarLabel::Right => "Scale bar length on the right",
+            ScaleBarLabel::Above => "Scale bar length above",
+            ScaleBarLabel::Below => "Scale bar length below",
+        }));
+    }
+
+    fn cycle_bar(&mut self) {
+        self.layers.cycle_bar();
+        self.message = Some(match self.layers.bar_name() {
+            Some(name) => format!("Node bars show {name}"),
+            None => String::from("Node bars off"),
+        });
     }
 
     fn cycle_color(&mut self) {
@@ -673,7 +1123,7 @@ impl<'a> App<'a> {
     // again folds or unfolds it.
     fn click_canvas(&mut self, at: Position) {
         let canvas = self.areas.canvas;
-        let row = self.top_row + (at.y - canvas.y) as usize;
+        let row = self.top_row + (at.y - canvas.y) as usize / self.row_lines;
         if row >= self.view.row_count() {
             return;
         }
@@ -720,7 +1170,8 @@ impl<'a> App<'a> {
 
     fn jump_overview(&mut self, column: u16) {
         let area = self.areas.overview;
-        if area.width == 0 {
+        // Only the row profile maps across to rows.
+        if area.width == 0 || self.overview_mode != OverviewMode::Profile {
             return;
         }
         let x = column.saturating_sub(area.x) as usize;
@@ -791,8 +1242,10 @@ impl<'a> App<'a> {
 
     fn show(&mut self, view: TreeView) {
         self.layers = Layers::for_tree(view.tree(), Some(&self.layers));
-        if !view.has_lengths() {
-            self.scale = TreeScale::Cladogram;
+        if self.scale == TreeScale::Height && !view.has_heights()
+            || self.scale == TreeScale::Length && !view.has_lengths()
+        {
+            self.scale = default_scale(&view);
         }
         self.clades = view.named_clades();
         self.cursor = view.row_node(0);
@@ -820,11 +1273,67 @@ fn fit_name_width(view: &TreeView) -> u16 {
         .clamp(MIN_NAME_WIDTH, MAX_NAME_WIDTH)
 }
 
+// Node ages for time trees, else branch lengths, else a cladogram.
 fn default_scale(view: &TreeView) -> TreeScale {
-    if view.has_lengths() {
+    if view.has_heights() {
+        TreeScale::Height
+    } else if view.has_lengths() {
         TreeScale::Length
     } else {
         TreeScale::Cladogram
+    }
+}
+
+/// Smallest of 1, 2, or 5 times a power of ten at or above `value`.
+pub(super) fn nice_step(value: f64) -> f64 {
+    let power = 10f64.powf(value.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .iter()
+        .map(|m| m * power)
+        .find(|&s| s >= value * (1.0 - 1e-9))
+        .unwrap_or(10.0 * power)
+}
+
+// The next round 1, 2, or 5 length above or below `value`.
+fn next_round(value: f64, up: bool) -> f64 {
+    let power = 10f64.powf(value.log10().floor());
+    let steps = [0.5, 1.0, 2.0, 5.0, 10.0, 20.0];
+    let mantissa = value / power;
+    let found = if up {
+        steps.iter().find(|&&m| m > mantissa * (1.0 + 1e-9))
+    } else {
+        steps.iter().rev().find(|&&m| m < mantissa * (1.0 - 1e-9))
+    };
+    found.copied().unwrap_or(mantissa) * power
+}
+
+/// Fewest decimals, up to `MAX_DECIMALS`, that show `value` exactly.
+pub(super) fn length_decimals(value: f64) -> usize {
+    (0..=MAX_DECIMALS)
+        .find(|&d| {
+            let scale = 10f64.powi(d as i32);
+            ((value * scale).round() / scale - value).abs() < value.abs() * 1e-9 + 1e-12
+        })
+        .unwrap_or(MAX_DECIMALS)
+}
+
+// Auto, then 0 to `MAX_DECIMALS`, then Auto again.
+fn next_decimals(current: Option<usize>) -> Option<usize> {
+    match current {
+        None => Some(0),
+        Some(n) if n < MAX_DECIMALS => Some(n + 1),
+        Some(_) => None,
+    }
+}
+
+fn on_off(what: &str, is_on: bool) -> String {
+    format!("{what} {}", if is_on { "on" } else { "off" })
+}
+
+fn decimals_note(what: &str, decimals: Option<usize>) -> String {
+    match decimals {
+        Some(n) => format!("{what} decimals: {n}"),
+        None => format!("{what} decimals: auto"),
     }
 }
 
@@ -1049,5 +1558,149 @@ mod test {
         // On the root itself, the error shows in the status bar.
         app.handle_key(key(KeyCode::Char('r')));
         assert!(app.message.unwrap().contains("root"));
+    }
+
+    #[test]
+    fn test_height_scale() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        // Time trees open on node heights.
+        assert_eq!(app.scale, TreeScale::Height);
+        app.handle_key(key(KeyCode::F(4)));
+        assert_eq!(app.scale, TreeScale::Cladogram);
+        app.handle_key(key(KeyCode::F(4)));
+        assert_eq!(app.scale, TreeScale::Length);
+        app.handle_key(key(KeyCode::F(4)));
+        assert_eq!(app.scale, TreeScale::Height);
+        assert_eq!(app.layers.bar_name(), Some("height_95%_HPD"));
+        app.handle_key(key(KeyCode::F(5)));
+        assert_eq!(app.message.as_deref(), Some("Node bars off"));
+        // Rerooting drops heights, so the scale falls back to lengths.
+        app.handle_key(key(KeyCode::Char('r')));
+        assert_eq!(app.scale, TreeScale::Length);
+    }
+
+    #[test]
+    fn test_style_keys() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App, c: char| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char(c)));
+        };
+        chord(&mut app, 'h');
+        assert_eq!(app.row_lines, 2);
+        chord(&mut app, 'h');
+        chord(&mut app, 'h');
+        assert_eq!(app.row_lines, 1);
+        chord(&mut app, 'w');
+        assert!(app.is_heavy);
+        chord(&mut app, 'g');
+        assert!(app.show_grid);
+        chord(&mut app, 'l');
+        assert!(app.show_scale_bar && app.show_rulers);
+        chord(&mut app, 'a');
+        assert!(!app.show_rulers);
+        assert_eq!(app.message.as_deref(), Some("Rulers off"));
+        chord(&mut app, 'e');
+        assert!(!app.scale_bar_ends);
+        chord(&mut app, 'p');
+        assert_eq!(app.scale_bar_label, ScaleBarLabel::Above);
+        chord(&mut app, 'p');
+        chord(&mut app, 'p');
+        assert_eq!(app.scale_bar_label, ScaleBarLabel::Right);
+        chord(&mut app, '.');
+        assert_eq!(app.label_decimals, Some(0));
+        assert_eq!(app.message.as_deref(), Some("Value decimals: 0"));
+        for _ in 0..8 {
+            chord(&mut app, ',');
+        }
+        assert_eq!(app.axis_decimals, None);
+    }
+
+    #[test]
+    fn test_scale_bar_length() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let auto = app.scale_bar_length().unwrap();
+        app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('+')));
+        assert!(app.show_scale_bar);
+        let longer = app.scale_bar_length().unwrap();
+        assert!(longer > auto);
+        assert_eq!(next_round(0.2, true), 0.5);
+        assert_eq!(next_round(0.5, true), 1.0);
+        assert!((next_round(1.0, false) - 0.5).abs() < 1e-12);
+        assert_eq!(length_decimals(0.25), 2);
+        assert_eq!(length_decimals(2.0), 0);
+        app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('0')));
+        assert_eq!(app.scale_bar_length, None);
+    }
+
+    #[test]
+    fn test_scale_bar_place() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App, c: char| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char(c)));
+        };
+        chord(&mut app, 'v');
+        assert!(app.scale_bar_top);
+        chord(&mut app, 'j');
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
+        assert_eq!(app.message.as_deref(), Some("Scale bar on the center"));
+        chord(&mut app, 'j');
+        chord(&mut app, 'j');
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Left);
+    }
+
+    #[test]
+    fn test_width_ladder_overview() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App, c: char| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char(c)));
+        };
+        let fitted = app.virtual_cols();
+        chord(&mut app, ']');
+        assert_eq!(app.width_factor, 1.25);
+        assert!(app.virtual_cols() > fitted);
+        chord(&mut app, '[');
+        chord(&mut app, '[');
+        assert_eq!(app.message.as_deref(), Some("Tree width 75%"));
+        app.handle_key(key(KeyCode::Char('0')));
+        assert_eq!(app.width_factor, 1.0);
+
+        // Simple: ((A,B)98,(C,D,E)85); the larger clade comes first.
+        chord(&mut app, 'z');
+        assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_C"));
+        chord(&mut app, 'z');
+        chord(&mut app, 'z');
+        assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_A"));
+
+        let modes = app.overview_modes();
+        assert!(modes.contains(&OverviewMode::Support));
+        assert!(!modes.contains(&OverviewMode::NodeAges));
+        chord(&mut app, 'd');
+        assert_eq!(app.overview_mode, OverviewMode::Lineages);
+        let strip = app.overview_strip(OverviewMode::Support, 10);
+        assert_eq!(strip.bars.len(), 10);
+        assert_eq!((strip.lo, strip.hi), (85.0, 98.0));
+        assert_eq!(strip.note, "0% below 70");
+    }
+
+    #[test]
+    fn test_bars_widen_the_axis() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        app.refresh_bar_extent();
+        // The root's HPD reaches older than the root, left of it.
+        let (lo, _) = app.x_bounds();
+        assert!((lo - -0.6).abs() < 1e-9);
+        assert!(app.column(lo) >= 0);
+        assert!(app.column(0.0) > app.column(lo));
     }
 }

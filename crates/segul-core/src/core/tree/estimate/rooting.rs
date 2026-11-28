@@ -394,6 +394,11 @@ fn rebuild_rooted_tree(
 
     let root = out.add_node();
     out.set_root(root);
+    // Values on the old root describe the whole tree, so the new root keeps
+    // them.
+    for annotation in orig.node_annotations(orig.root()) {
+        out.add_annotation(root, AnnotationTarget::Node, annotation.clone());
+    }
 
     let mut mapped: NodeMap = vec![None; graph.adj.len()];
     // Tips keep their names; internal nodes take the labels and annotations
@@ -622,5 +627,29 @@ mod tests {
         assert!(tree.is_network());
         assert!(reroot_on_branch(&tree, tip(&tree, "A")).is_err());
         assert!(reroot_midpoint(&tree).is_err());
+    }
+
+    #[test]
+    fn test_reroot_preserves_internal_supports_and_annotations() {
+        let tree =
+            parse_tree_str("((A:0.1,B:0.2)95[&posterior=0.95]:0.3,C:0.4,(D:0.1,E:0.2)88:0.5);")
+                .unwrap();
+
+        let rooted_c = reroot_outgroup(&tree, &["C".into()]).unwrap();
+        let out_nwk = crate::writer::tree::to_newick_string(&rooted_c, &Default::default());
+        assert!(out_nwk.contains("95[&posterior=0.95]"));
+        assert!(out_nwk.contains("88"));
+
+        let mid = reroot_midpoint(&tree).unwrap();
+        let mid_nwk = crate::writer::tree::to_newick_string(&mid, &Default::default());
+        assert!(mid_nwk.contains("95[&posterior=0.95]"));
+        assert!(mid_nwk.contains("88"));
+    }
+
+    #[test]
+    fn test_reroot_keeps_root_annotations() {
+        let tree = parse_tree_str("((A:1,B:1):1,C:1,D:1)[&age=3];").unwrap();
+        let rooted = reroot_on_branch(&tree, tip(&tree, "C")).unwrap();
+        assert!(!rooted.node_annotations(rooted.root()).is_empty());
     }
 }

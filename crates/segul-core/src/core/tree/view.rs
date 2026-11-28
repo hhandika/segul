@@ -54,6 +54,22 @@ pub enum TreeScale {
     Length,
     /// Equal steps per node, with every tip aligned on the right.
     Cladogram,
+    /// Node ages from `height` annotations, such as BEAST time trees, with
+    /// the root at 0 and age 0 on the right. Falls back to branch lengths
+    /// when the tree has no heights.
+    Height,
+}
+
+/// Order of sister clades.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Ladder {
+    /// As in the file.
+    #[default]
+    None,
+    /// Smaller clades first, larger ones last.
+    Increasing,
+    /// Larger clades first.
+    Decreasing,
 }
 
 /// A piece of the tree that crosses the rows in view.
@@ -103,6 +119,14 @@ pub struct TreeView {
     search_names: OnceLock<Vec<(NodeId, String)>>,
     // The tree as read, kept once the view is rerooted.
     original: Option<Tree>,
+    // Positions from node heights, and the root's height, when every
+    // internal node has one.
+    height_x: Option<Vec<f64>>,
+    height_top: f64,
+    ladder: Ladder,
+    // Children of each internal node as in the file, kept once the view is
+    // ladderized.
+    file_order: Option<Vec<(NodeId, Vec<NodeId>)>>,
 }
 
 impl TreeView {
@@ -150,6 +174,17 @@ impl TreeView {
         let length_range = length_x
             .iter()
             .fold((0.0f64, 0.0f64), |(lo, hi), &x| (lo.min(x), hi.max(x)));
+        // Heights describe the tree as read, so a rerooted tree has none.
+        let heights = if original.is_none() {
+            node_heights(&tree)
+        } else {
+            None
+        };
+        let height_top = heights
+            .as_ref()
+            .and_then(|h| preorder.first().map(|root| h[root.index()]))
+            .unwrap_or(0.0);
+        let height_x = heights.map(|h| h.iter().map(|&age| height_top - age).collect());
         let mut view = Self {
             tree,
             has_lengths,
@@ -164,9 +199,69 @@ impl TreeView {
             node_ys: vec![0.0; len],
             search_names: OnceLock::new(),
             original,
+            height_x,
+            height_top,
+            ladder: Ladder::None,
+            file_order: None,
         };
         view.layout_rows();
         view
+    }
+
+    /// How sister clades are ordered.
+    pub fn ladder(&self) -> Ladder {
+        self.ladder
+    }
+
+    /// Orders sister clades by their tip counts, or back to the file order
+    /// with [`Ladder::None`]. Ties keep the file order. Node ids, folds, and
+    /// positions across stay; only rows move.
+    pub fn ladderize(&mut self, order: Ladder) {
+        if order == self.ladder {
+            return;
+        }
+        let file_order = self.file_order.get_or_insert_with(|| {
+            self.tree
+                .preorder()
+                .filter(|&id| !self.tree.is_leaf(id))
+                .map(|id| (id, self.tree.children(id).collect()))
+                .collect()
+        });
+        for (parent, children) in file_order.iter() {
+            let mut sorted = children.clone();
+            match order {
+                Ladder::None => (),
+                Ladder::Increasing => {
+                    sorted.sort_by_key(|c| self.tips_below[c.index()]);
+                }
+                Ladder::Decreasing => {
+                    sorted.sort_by_key(|c| std::cmp::Reverse(self.tips_below[c.index()]));
+                }
+            }
+            self.tree.set_children(*parent, &sorted);
+        }
+        self.ladder = order;
+        // Tip search lists names in row order.
+        self.search_names = OnceLock::new();
+        self.layout_rows();
+    }
+
+    /// Smallest and largest position of every bar `layer` draws in `scale`,
+    /// such as 95% HPD intervals, which can reach past the tree.
+    pub fn interval_extent(&self, layer: &dyn TreeLayer, scale: TreeScale) -> Option<(f64, f64)> {
+        let mut extent: Option<(f64, f64)> = None;
+        for id in self.tree.preorder() {
+            let Some(LayerValue::Range(lo, hi)) = layer.value(&self.tree, id) else {
+                continue;
+            };
+            if let Some((from, to)) = self.interval_x(id, layer.name(), (lo, hi), scale) {
+                extent = Some(match extent {
+                    Some((min, max)) => (min.min(from), max.max(to)),
+                    None => (from, to),
+                });
+            }
+        }
+        extent
     }
 
     /// The tree being shown.
@@ -274,19 +369,72 @@ impl TreeView {
 
     /// Horizontal position of `id` from the root.
     pub fn x(&self, id: NodeId, scale: TreeScale) -> f64 {
-        match scale {
-            TreeScale::Length => self.length_x[id.index()],
-            TreeScale::Cladogram => self.cladogram_x[id.index()],
+        match (scale, &self.height_x) {
+            (TreeScale::Cladogram, _) => self.cladogram_x[id.index()],
+            (TreeScale::Height, Some(height_x)) => height_x[id.index()],
+            _ => self.length_x[id.index()],
         }
     }
 
     /// Smallest and largest horizontal position. The smallest is below zero
-    /// only with negative branch lengths.
+    /// only with negative branch lengths. In [`TreeScale::Height`], the
+    /// largest is the root's age.
     pub fn x_range(&self, scale: TreeScale) -> (f64, f64) {
-        match scale {
-            TreeScale::Length => self.length_range,
-            TreeScale::Cladogram => (0.0, self.cladogram_max),
+        match (scale, &self.height_x) {
+            (TreeScale::Cladogram, _) => (0.0, self.cladogram_max),
+            (TreeScale::Height, Some(height_x)) => height_x
+                .iter()
+                .fold((0.0f64, self.height_top), |(lo, hi), &x| {
+                    (lo.min(x), hi.max(x))
+                }),
+            _ => self.length_range,
         }
+    }
+
+    /// Whether every internal node has a `height` annotation, so
+    /// [`TreeScale::Height`] places nodes by age.
+    pub fn has_heights(&self) -> bool {
+        self.height_x.is_some()
+    }
+
+    /// Age at horizontal position `x` in [`TreeScale::Height`].
+    pub fn age_at(&self, x: f64) -> f64 {
+        self.height_top - x
+    }
+
+    /// Span in `scale` positions of interval `range` from layer `name` on
+    /// `id`, for drawing it as a bar. Layers named `height...` hold ages;
+    /// layers named `length...` hold lengths of the branch above `id`.
+    /// Cladograms, other layers, and tips whose interval is `{0,0}` have
+    /// no span.
+    pub fn interval_x(
+        &self,
+        id: NodeId,
+        name: &str,
+        range: (f64, f64),
+        scale: TreeScale,
+    ) -> Option<(f64, f64)> {
+        let (lo, hi) = (range.0.min(range.1), range.0.max(range.1));
+        // Tips at age 0 in every tree, as without tip dates, have nothing
+        // to show.
+        let is_zero_tip = self.tree.is_leaf(id) && lo == 0.0 && hi == 0.0;
+        if scale == TreeScale::Cladogram || is_zero_tip {
+            return None;
+        }
+        if name.starts_with("height") {
+            // Age 0 sits at the youngest tip.
+            let top = match (scale, &self.height_x) {
+                (TreeScale::Height, Some(_)) => self.height_top,
+                _ => self.length_range.1,
+            };
+            return Some((top - hi, top - lo));
+        }
+        if name.starts_with("length") {
+            let parent = self.tree.parent(id)?;
+            let from = self.x(parent, scale);
+            return Some((from + lo, from + hi));
+        }
+        None
     }
 
     /// Whether `id` is folded into one row.
@@ -541,6 +689,21 @@ impl TreeView {
     }
 }
 
+// Node ages from numeric `height` annotations, with tips missing one at 0.
+// `None` unless every internal node has a height.
+fn node_heights(tree: &Tree) -> Option<Vec<f64>> {
+    let layer = AnnotationLayer::new("height");
+    let mut heights = vec![0.0; tree.len()];
+    for id in tree.preorder() {
+        match layer.value(tree, id) {
+            Some(LayerValue::Number(h)) => heights[id.index()] = h,
+            _ if tree.is_leaf(id) => (),
+            _ => return None,
+        }
+    }
+    (!tree.is_empty()).then_some(heights)
+}
+
 // Newick needs quotes around labels with spaces or punctuation.
 fn quote_label(label: &str) -> String {
     let needs_quotes = label
@@ -575,21 +738,42 @@ pub fn count_trees(path: &Path, fmt: TreeFmt) -> Result<usize> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum LayerValue {
     Number(f64),
+    /// An interval, such as a 95% HPD, from low to high.
+    Range(f64, f64),
     Text(String),
+}
+
+impl LayerValue {
+    /// The value with exactly `decimals` digits after the point, or, with
+    /// `None`, whole numbers without decimals and others with up to four.
+    pub fn format(&self, decimals: Option<usize>) -> String {
+        match self {
+            Self::Number(v) => format_number(*v, decimals),
+            Self::Range(lo, hi) => format!(
+                "{{{},{}}}",
+                format_number(*lo, decimals),
+                format_number(*hi, decimals)
+            ),
+            Self::Text(s) => s.clone(),
+        }
+    }
 }
 
 impl std::fmt::Display for LayerValue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            // Whole numbers without decimals, others with up to four digits.
-            Self::Number(v) if v.fract() == 0.0 && v.abs() < 1e15 => write!(f, "{v:.0}"),
-            Self::Number(v) => {
-                let text = format!("{v:.4}");
-                f.write_str(text.trim_end_matches('0').trim_end_matches('.'))
-            }
-            Self::Text(s) => f.write_str(s),
-        }
+        f.write_str(&self.format(None))
     }
+}
+
+fn format_number(v: f64, decimals: Option<usize>) -> String {
+    if let Some(decimals) = decimals {
+        return format!("{v:.decimals$}");
+    }
+    if v.fract() == 0.0 && v.abs() < 1e15 {
+        return format!("{v:.0}");
+    }
+    let text = format!("{v:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
 }
 
 /// Per-node values drawn over the tree, such as support or annotations.
@@ -669,9 +853,38 @@ impl TreeLayer for AnnotationLayer {
                     .ok()
                     .filter(|x| x.is_finite())
                     .map_or_else(|| LayerValue::Text(s.clone()), LayerValue::Number),
+                AnnotationValue::Array(items) => match items.as_slice() {
+                    [lo, hi] => match (number(lo), number(hi)) {
+                        (Some(lo), Some(hi)) => LayerValue::Range(lo, hi),
+                        _ => LayerValue::Text(v.to_string()),
+                    },
+                    _ => LayerValue::Text(v.to_string()),
+                },
                 other => LayerValue::Text(other.to_string()),
             })
     }
+}
+
+// A finite number from an annotation value.
+fn number(value: &AnnotationValue) -> Option<f64> {
+    match value {
+        AnnotationValue::Float(x) => Some(*x),
+        AnnotationValue::Int(x) => Some(*x as f64),
+        AnnotationValue::Str(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|x| x.is_finite())
+}
+
+/// Whether tips of `tree` differ in `layer`. Values that are the same on
+/// every tip, such as height 0 in trees without tip dates, say nothing
+/// about a tip, so viewers leave them off tip labels.
+pub fn tip_values_vary(layer: &dyn TreeLayer, tree: &Tree) -> bool {
+    let mut values = tree.leaves().map(|id| layer.value(tree, id));
+    let Some(first) = values.next() else {
+        return false;
+    };
+    values.any(|value| value != first)
 }
 
 /// Annotation keys used anywhere in `tree`, in the order first seen.
@@ -899,5 +1112,111 @@ mod test {
                 .root_at_midpoint()
                 .is_err()
         );
+    }
+
+    #[test]
+    fn test_height_scale_and_bars() {
+        let mut view = view(
+            "[&R] ((A[&height=0]:1,B[&height=0]:1)[&height=1,height_95%_HPD={0.8,1.4}]:2,\
+             C[&height=0]:3)[&height=3];",
+        );
+        assert!(view.has_heights());
+        let a = view.find_tips("a")[0];
+        let ab = view.tree().parent(a).unwrap();
+        let root = view.tree().root();
+        assert_eq!(view.x(root, TreeScale::Height), 0.0);
+        assert_eq!(view.x(ab, TreeScale::Height), 2.0);
+        assert_eq!(view.x(a, TreeScale::Height), 3.0);
+        assert_eq!(view.x_range(TreeScale::Height), (0.0, 3.0));
+        assert_eq!(view.age_at(2.0), 1.0);
+
+        let hpd = AnnotationLayer::new("height_95%_HPD");
+        assert_eq!(
+            hpd.value(view.tree(), ab),
+            Some(LayerValue::Range(0.8, 1.4))
+        );
+        assert_eq!(LayerValue::Range(0.8, 1.4).to_string(), "{0.8,1.4}");
+        let (from, to) = view
+            .interval_x(ab, "height_95%_HPD", (0.8, 1.4), TreeScale::Height)
+            .unwrap();
+        assert!((from - 1.6).abs() < 1e-9 && (to - 2.2).abs() < 1e-9);
+        // Lengths count from the parent along the branch.
+        assert_eq!(
+            view.interval_x(ab, "length_95%_HPD", (1.5, 2.5), TreeScale::Length),
+            Some((1.5, 2.5))
+        );
+        assert_eq!(
+            view.interval_x(ab, "height_95%_HPD", (0.8, 1.4), TreeScale::Cladogram),
+            None
+        );
+        // Heights describe the tree as read, so rerooting drops them.
+        view.root_on(view.find_tips("c")[0]).unwrap();
+        assert!(!view.has_heights());
+        view.restore_root();
+        assert!(view.has_heights());
+        assert!(!super::TreeView::new(parse_tree_str("((A,B),C);").unwrap()).has_heights());
+    }
+
+    #[test]
+    fn test_tip_values_vary() {
+        let tree = parse_tree_str(
+            "((A[&height=0,rate=0.1]:1,B[&height=0,rate=0.2]:1)[&height=1]:1,C[&height=0,rate=0.1]:2);",
+        )
+        .unwrap();
+        assert!(!tip_values_vary(&AnnotationLayer::new("height"), &tree));
+        assert!(tip_values_vary(&AnnotationLayer::new("rate"), &tree));
+        assert!(!tip_values_vary(&SupportLayer, &tree));
+    }
+
+    #[test]
+    fn test_zero_tip_bars_and_decimals() {
+        let view = view("((A:1,B:1):1,C:2);");
+        let a = view.find_tips("a")[0];
+        let ab = view.tree().parent(a).unwrap();
+        let name = "height_95%_HPD";
+        assert_eq!(
+            view.interval_x(a, name, (0.0, 0.0), TreeScale::Length),
+            None
+        );
+        assert!(
+            view.interval_x(a, name, (0.1, 0.3), TreeScale::Length)
+                .is_some()
+        );
+        assert!(
+            view.interval_x(ab, name, (0.0, 0.0), TreeScale::Length)
+                .is_some()
+        );
+
+        let range = LayerValue::Range(1.884555, 2.700495);
+        assert_eq!(range.format(Some(2)), "{1.88,2.70}");
+        assert_eq!(range.format(None), "{1.8846,2.7005}");
+        assert_eq!(LayerValue::Number(0.5).format(Some(0)), "0");
+        assert_eq!(LayerValue::Number(95.0).format(Some(1)), "95.0");
+        assert_eq!(
+            LayerValue::Text(String::from("north")).format(Some(2)),
+            "north"
+        );
+    }
+
+    #[test]
+    fn test_ladderize_and_bar_extent() {
+        let mut view = view("((A:1,(B:1,C:1):1):1,(D:1,(E:1,(F:1,G:1):1):1):1);");
+        let file = row_labels(&view);
+        view.ladderize(Ladder::Decreasing);
+        assert_eq!(row_labels(&view), ["F", "G", "E", "D", "B", "C", "A"]);
+        view.ladderize(Ladder::Increasing);
+        assert_eq!(row_labels(&view), ["A", "B", "C", "D", "E", "F", "G"]);
+        view.ladderize(Ladder::None);
+        assert_eq!(row_labels(&view), file);
+        assert_eq!(view.ladder(), Ladder::None);
+
+        let tree = read_tree_at(&Path::new(TREES).join("time_tree.nwk"), TreeFmt::Auto, 0)
+            .expect("Failed reading tree");
+        let view = TreeView::new(tree);
+        let hpd = AnnotationLayer::new("height_95%_HPD");
+        // The root's HPD reaches age 3.6, older than the root at 3.
+        let (from, _) = view.interval_extent(&hpd, TreeScale::Height).unwrap();
+        assert!((from - -0.6).abs() < 1e-9);
+        assert_eq!(view.interval_extent(&hpd, TreeScale::Cladogram), None);
     }
 }

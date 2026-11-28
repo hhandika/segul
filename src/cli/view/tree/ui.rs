@@ -19,7 +19,10 @@ use segul_core::parser::tree::Rootedness;
 use crate::cli::view::align::palette::{is_truecolor, to_color};
 use crate::cli::view::{centered, count, truncate};
 
-use super::app::{App, Overlay, SidebarTab};
+use super::app::{
+    App, Overlay, OverviewMode, ScaleBarAlign, ScaleBarLabel, SidebarTab, length_decimals,
+    nice_step,
+};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
@@ -41,6 +44,8 @@ const RIGHT: u8 = 8;
 pub(super) struct TreePalette {
     accent: Color,
     tertiary: Color,
+    // Background of node bars, such as 95% HPD intervals.
+    bar: Color,
     colormap: Colormap,
     is_truecolor: bool,
 }
@@ -58,6 +63,7 @@ impl TreePalette {
         Self {
             accent,
             tertiary: to_color(source.tertiary, is_truecolor),
+            bar: to_color(source.gap, is_truecolor),
             colormap,
             is_truecolor,
         }
@@ -89,14 +95,36 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         Constraint::Min(1),
     ])
     .areas(main);
-    let [ruler_top, canvas, ruler_bottom] = Layout::vertical([
-        Constraint::Length(1),
+    // Rulers above and below the tree, and the scale bar above or below
+    // them: one line with its length on the right, two with the length
+    // above or below.
+    let ruler_height = u16::from(app.show_rulers);
+    let bar_height = match (app.show_scale_bar, app.scale_bar_label) {
+        (false, _) => 0,
+        (true, ScaleBarLabel::Right) => 1,
+        (true, _) => 2,
+    };
+    let (bar_above, bar_below) = if app.scale_bar_top {
+        (bar_height, 0)
+    } else {
+        (0, bar_height)
+    };
+    let [bar_top, ruler_top, canvas, ruler_bottom, bar_bottom] = Layout::vertical([
+        Constraint::Length(bar_above),
+        Constraint::Length(ruler_height),
         Constraint::Min(1),
-        Constraint::Length(1),
+        Constraint::Length(ruler_height),
+        Constraint::Length(bar_below),
     ])
     .areas(tree_area);
+    let scale_bar = if app.scale_bar_top {
+        bar_top
+    } else {
+        bar_bottom
+    };
 
-    app.canvas_rows = canvas.height as usize;
+    app.refresh_bar_extent();
+    app.canvas_rows = (canvas.height as usize / app.row_lines).max(1);
     app.canvas_cols = canvas.width as usize;
     app.clamp_scroll();
     app.areas.canvas = canvas;
@@ -115,8 +143,13 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
-    render_ruler(frame.buffer_mut(), ruler_top, app, Edge::Top);
-    render_ruler(frame.buffer_mut(), ruler_bottom, app, Edge::Bottom);
+    if app.show_rulers {
+        render_ruler(frame.buffer_mut(), ruler_top, app, Edge::Top);
+        render_ruler(frame.buffer_mut(), ruler_bottom, app, Edge::Bottom);
+    }
+    if app.show_scale_bar {
+        render_scale_bar(frame.buffer_mut(), scale_bar, app);
+    }
     render_canvas(frame.buffer_mut(), canvas, app, palette);
     render_status(frame, status, app, palette);
 
@@ -171,6 +204,7 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
         Span::from("  │ ").dim(),
         Span::from(match app.scale {
             TreeScale::Length => "Lengths",
+            TreeScale::Height => "Heights",
             TreeScale::Cladogram => "Cladogram",
         }),
         Span::from(format!(" · Zoom {}×", app.zoom)),
@@ -184,16 +218,19 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
 // then a line marking the rows in view.
 fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePalette) {
     let width = area.width as usize;
-    let is_fresh =
-        matches!(&app.overview, Some((w, v, _)) if *w == width && *v == app.layout_version);
+    let mode = app.overview_mode;
+    let is_fresh = matches!(
+        &app.overview,
+        Some((w, v, m, _)) if *w == width && *v == app.layout_version && *m == mode
+    );
     if !is_fresh {
-        let bins = app.view.overview(width, app.scale);
-        app.overview = Some((width, app.layout_version, bins));
+        let strip = app.overview_strip(mode, width);
+        app.overview = Some((width, app.layout_version, mode, strip));
     }
-    let Some((_, _, bins)) = &app.overview else {
+    let Some((_, _, _, strip)) = &app.overview else {
         return;
     };
-    for (x, &value) in bins.iter().enumerate() {
+    for (x, &value) in strip.bars.iter().enumerate() {
         // At least one eighth, so every run of rows shows.
         let level = ((value * 16.0).round() as usize).clamp(1, 16);
         let top = if level > 8 { BARS[level - 8] } else { ' ' };
@@ -203,6 +240,19 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
         buf[(col, area.y + 1)]
             .set_char(bottom)
             .set_fg(palette.tertiary);
+    }
+    if mode != OverviewMode::Profile {
+        render_overview_labels(
+            buf,
+            Rect {
+                y: area.y + 2,
+                height: 1,
+                ..area
+            },
+            app,
+            strip,
+        );
+        return;
     }
     let rows = app.view.row_count().max(1);
     let from = app.top_row * width / rows;
@@ -216,6 +266,54 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
             cell.set_char('─').set_style(Style::new().dim());
         }
     }
+}
+
+// The plot's range at both ends and its name in the middle. Node heights
+// show ages for positions across.
+fn render_overview_labels(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    strip: &super::app::OverviewStrip,
+) {
+    let width = area.width as usize;
+    let style = Style::new().dim();
+    let mode = app.overview_mode;
+    let is_position = matches!(mode, OverviewMode::Lineages | OverviewMode::TipDepths);
+    let (lo, hi) = if is_position && app.scale == TreeScale::Height {
+        (app.view.age_at(strip.lo), app.view.age_at(strip.hi))
+    } else {
+        (strip.lo, strip.hi)
+    };
+    let format = |v: f64| {
+        let digits = if v.abs() >= 100.0 {
+            0
+        } else if v.abs() >= 1.0 {
+            2
+        } else {
+            3
+        };
+        format!("{v:.digits$}")
+    };
+    let (left, right) = (format(lo), format(hi));
+    buf.set_stringn(area.x, area.y, &left, width, style);
+    let right_x = width.saturating_sub(right.chars().count());
+    buf.set_stringn(
+        area.x + right_x as u16,
+        area.y,
+        &right,
+        width - right_x,
+        style,
+    );
+    let title = if strip.note.is_empty() {
+        mode.name().to_string()
+    } else {
+        format!("{} · {}", mode.name(), strip.note)
+    };
+    let room = width.saturating_sub(left.chars().count() + right.chars().count() + 2);
+    let title = truncate(&title, room);
+    let start = width.saturating_sub(title.chars().count()) / 2;
+    buf.set_stringn(area.x + start as u16, area.y, &title, room, style);
 }
 
 // Each layer with its number and whether it is shown, then the layer
@@ -249,6 +347,11 @@ fn render_layer_bar(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreeP
             let hit = Rect::new(start, area.y, x - start, 1);
             app.areas.layers.push((hit, i));
         }
+    }
+    if let Some(name) = app.layers.bar_name()
+        && app.scale != TreeScale::Cladogram
+    {
+        put(buf, &mut x, &format!(" │ Bars {name}"), Style::new().dim());
     }
     if let Some(name) = app.layers.color_name() {
         put(
@@ -341,8 +444,9 @@ enum Edge {
     Bottom,
 }
 
-// Branch length scale with round steps, ticks pointing at the canvas. For
-// cladograms, a note on the top ruler only.
+// Branch length scale with round steps, ticks pointing at the canvas. Node
+// heights count ages back from the tips. For cladograms, a note on the top
+// ruler only.
 fn render_ruler(buf: &mut Buffer, area: Rect, app: &App, edge: Edge) {
     let width = area.width as usize;
     if app.scale == TreeScale::Cladogram {
@@ -355,23 +459,10 @@ fn render_ruler(buf: &mut Buffer, area: Rect, app: &App, edge: Edge) {
         Edge::Top => '╵',
         Edge::Bottom => '╷',
     };
-    let (lo, hi) = app.view.x_range(app.scale);
-    let usable = app.virtual_cols().saturating_sub(2).max(1) as f64;
-    let per_col = (hi - lo) / usable;
-    if per_col <= 0.0 || !per_col.is_finite() {
-        return;
-    }
-    let step = nice_step(per_col * RULER_GAP as f64);
-    let decimals = (-step.log10().floor()).max(0.0) as usize;
-    let mut tick = (lo / step).ceil() * step;
     let mut free_from = 0isize;
-    while tick <= hi + step * 1e-9 {
-        let col = app.column(tick);
-        if col >= width as isize {
-            break;
-        }
-        if col >= free_from && col >= 0 {
-            let label = format!("{tick_mark}{:.*}", decimals, tick);
+    for (col, label) in axis_ticks(app, width) {
+        if col >= free_from {
+            let label = format!("{tick_mark}{label}");
             let room = width - col as usize;
             buf.set_stringn(
                 area.x + col as u16,
@@ -382,18 +473,101 @@ fn render_ruler(buf: &mut Buffer, area: Rect, app: &App, edge: Edge) {
             );
             free_from = col + label.chars().count() as isize + 1;
         }
-        tick += step;
     }
 }
 
-// Smallest of 1, 2, or 5 times a power of ten at or above `value`.
-fn nice_step(value: f64) -> f64 {
-    let power = 10f64.powf(value.log10().floor());
-    [1.0, 2.0, 5.0, 10.0]
-        .iter()
-        .map(|m| m * power)
-        .find(|&s| s >= value)
-        .unwrap_or(10.0 * power)
+// Columns and labels of round axis steps within `width` columns. Node
+// heights count ages back from the tips. Cladograms have none.
+fn axis_ticks(app: &App, width: usize) -> Vec<(isize, String)> {
+    if app.scale == TreeScale::Cladogram {
+        return Vec::new();
+    }
+    let (lo, hi) = app.x_bounds();
+    let usable = app.virtual_cols().saturating_sub(2).max(1) as f64;
+    let per_col = (hi - lo) / usable;
+    if per_col <= 0.0 || !per_col.is_finite() {
+        return Vec::new();
+    }
+    let step = nice_step(per_col * RULER_GAP as f64);
+    let decimals = app
+        .axis_decimals
+        .unwrap_or_else(|| (-step.log10().floor()).max(0.0) as usize);
+    // Values shown on the axis and the position each one sits at.
+    let is_age = app.scale == TreeScale::Height;
+    let (from, to) = if is_age {
+        (app.view.age_at(hi), app.view.age_at(lo))
+    } else {
+        (lo, hi)
+    };
+    let mut ticks = Vec::new();
+    let mut tick = (from / step).ceil() * step;
+    while tick <= to + step * 1e-9 {
+        let x = if is_age { app.view.age_at(tick) } else { tick };
+        let col = app.column(x);
+        if (0..width as isize).contains(&col) {
+            // Rounding can leave -0.0 at the tips.
+            let value = if tick.abs() < step * 1e-9 { 0.0 } else { tick };
+            ticks.push((col, format!("{value:.decimals$}")));
+        }
+        tick += step;
+    }
+    ticks.sort_by_key(|&(col, _)| col);
+    ticks
+}
+
+// A bar of a round length about a fifth of the tree wide, with or without
+// end marks, and its length on the right or centered above or below.
+fn render_scale_bar(buf: &mut Buffer, area: Rect, app: &App) {
+    let width = area.width as usize;
+    if app.scale == TreeScale::Cladogram {
+        buf.set_stringn(area.x, area.y, "Cladogram", width, Style::new().dim());
+        return;
+    }
+    let (Some(per_col), Some(length)) = (app.units_per_col(), app.scale_bar_length()) else {
+        return;
+    };
+    let cols = ((length / per_col).round() as usize).max(2);
+    let decimals = app.axis_decimals.unwrap_or_else(|| length_decimals(length));
+    let bar = if app.scale_bar_ends {
+        format!("├{}┤", "─".repeat(cols.saturating_sub(2)))
+    } else {
+        "─".repeat(cols)
+    };
+    let label = format!("{length:.decimals$}");
+    let style = Style::new().dim();
+    let drawn = match app.scale_bar_label {
+        ScaleBarLabel::Right => cols + 1 + label.chars().count(),
+        _ => cols.max(label.chars().count()),
+    };
+    // One column from the edges, like the root stub.
+    let start = match app.scale_bar_align {
+        ScaleBarAlign::Left => 1,
+        ScaleBarAlign::Center => width.saturating_sub(drawn) / 2,
+        ScaleBarAlign::Right => width.saturating_sub(drawn + 1),
+    };
+    let x = area.x + start as u16;
+    let room = width.saturating_sub(start);
+    match app.scale_bar_label {
+        ScaleBarLabel::Right => {
+            buf.set_stringn(x, area.y, format!("{bar} {label}"), room, style);
+        }
+        ScaleBarLabel::Above | ScaleBarLabel::Below => {
+            let (label_y, bar_y) = if app.scale_bar_label == ScaleBarLabel::Above {
+                (area.y, area.y + 1)
+            } else {
+                (area.y + 1, area.y)
+            };
+            let offset = cols.saturating_sub(label.chars().count()) / 2;
+            buf.set_stringn(x, bar_y, &bar, room, style);
+            buf.set_stringn(
+                x + offset as u16,
+                label_y,
+                &label,
+                room.saturating_sub(offset),
+                style,
+            );
+        }
+    }
 }
 
 struct Canvas {
@@ -422,11 +596,16 @@ impl Canvas {
         self.styles[i] = style;
     }
 
-    fn draw(&self, buf: &mut Buffer, area: Rect) {
+    fn draw(&self, buf: &mut Buffer, area: Rect, is_heavy: bool) {
         for y in 0..self.height {
             for x in 0..self.width {
                 let i = y * self.width + x;
-                if let Some(c) = line_char(self.lines[i]) {
+                let c = if is_heavy {
+                    heavy_line_char(self.lines[i])
+                } else {
+                    line_char(self.lines[i])
+                };
+                if let Some(c) = c {
                     buf[(area.x + x as u16, area.y + y as u16)]
                         .set_char(c)
                         .set_style(self.styles[i]);
@@ -454,13 +633,35 @@ fn line_char(lines: u8) -> Option<char> {
     Some(c)
 }
 
+// `line_char` drawn with heavy lines, for thick branches.
+fn heavy_line_char(lines: u8) -> Option<char> {
+    let c = match line_char(lines)? {
+        '│' => '┃',
+        '┌' => '┏',
+        '└' => '┗',
+        '┐' => '┓',
+        '┘' => '┛',
+        '├' => '┣',
+        '┤' => '┫',
+        '┬' => '┳',
+        '┴' => '┻',
+        '┼' => '╋',
+        _ => '━',
+    };
+    Some(c)
+}
+
 fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette) {
     let view = &app.view;
     let tree = view.tree();
     let first = app.top_row;
-    let rows = (area.height as usize).min(view.row_count().saturating_sub(first));
+    let k = app.row_lines;
+    let rows = (area.height as usize / k).min(view.row_count().saturating_sub(first));
     let width = area.width as usize;
-    let mut canvas = Canvas::new(width, rows);
+    let lines = (rows * k).min(area.height as usize);
+    // Canvas line of each row.
+    let line_of = |row: usize| (row - first) * k;
+    let mut canvas = Canvas::new(width, lines);
     let segments = view.segments(first, rows, app.scale);
     let style_of = |node| {
         let mut style = match app.layers.color_at(tree, node) {
@@ -472,6 +673,34 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
         }
         style
     };
+
+    // Grid lines at the axis steps, behind everything.
+    if app.show_grid {
+        for (col, _) in axis_ticks(app, width) {
+            for y in 0..lines {
+                buf[(area.x + col as u16, area.y + y as u16)]
+                    .set_char('┊')
+                    .set_style(Style::new().dim());
+            }
+        }
+    }
+
+    // Node bars, such as 95% HPD intervals, behind the branches.
+    for segment in &segments {
+        let Segment::Branch { node, row, .. } = *segment else {
+            continue;
+        };
+        let Some((name, range)) = app.layers.bar_at(tree, node) else {
+            continue;
+        };
+        let Some((from, to)) = view.interval_x(node, name, range, app.scale) else {
+            continue;
+        };
+        let y = area.y + line_of(row) as u16;
+        for col in app.column(from).max(0)..=app.column(to).min(width as isize - 1) {
+            buf[(area.x + col as u16, y)].set_bg(palette.bar);
+        }
+    }
 
     // Branches and connectors.
     for segment in &segments {
@@ -485,15 +714,19 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
             } => {
                 let col = app.column(x);
                 let style = style_of(node);
-                for row in top.max(first)..=bottom.min(first + rows - 1) {
+                // Lines of the first and last child, which may lie outside
+                // the view.
+                let top_line = (top as isize - first as isize) * k as isize;
+                let bottom_line = (bottom as isize - first as isize) * k as isize;
+                for y in top_line.max(0)..=bottom_line.min(lines as isize - 1) {
                     let mut line = 0;
-                    if row > top {
+                    if y > top_line {
                         line |= UP;
                     }
-                    if row < bottom {
+                    if y < bottom_line {
                         line |= DOWN;
                     }
-                    canvas.add(col, row - first, line, style);
+                    canvas.add(col, y as usize, line, style);
                 }
             }
             Segment::Branch {
@@ -520,13 +753,13 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
                         line |= RIGHT;
                     }
                     if line != 0 {
-                        canvas.add(col, row - first, line, style);
+                        canvas.add(col, line_of(row), line, style);
                     }
                 }
             }
         }
     }
-    canvas.draw(buf, area);
+    canvas.draw(buf, area, app.is_heavy);
 
     // Layer values on internal branches, right before the node, when they
     // fit on the branch.
@@ -545,13 +778,13 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
         if tree.is_leaf(node) || tree.is_root(node) {
             continue;
         }
-        let Some(text) = app.layers.labels(tree, node) else {
+        let Some(text) = app.layers.labels(tree, node, app.label_decimals) else {
             continue;
         };
         let (start, end) = (app.column(from), app.column(to));
         let len = text.chars().count() as isize;
         if end - start > len {
-            put_text(buf, area, end - len, row - first, &text, label_style);
+            put_text(buf, area, end - len, line_of(row), &text, label_style);
         }
     }
 
@@ -560,8 +793,9 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
         Overlay::Find(_) => view.find_tips(&app.find_query),
         _ => Vec::new(),
     };
-    for y in 0..rows {
-        let node = view.row_node(first + y);
+    for row in 0..rows {
+        let y = row * k;
+        let node = view.row_node(first + row);
         let col = app.column(view.x(node, app.scale)) + 1;
         let label = view.label(node).unwrap_or("");
         let mut name_style = Style::new();
@@ -583,7 +817,7 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
             put_text(buf, area, col, y, &format!(" {label}"), name_style)
         };
         if tree.is_leaf(node)
-            && let Some(values) = app.layers.labels(tree, node)
+            && let Some(values) = app.layers.labels(tree, node, app.label_decimals)
         {
             col = put_text(buf, area, col, y, "  ", Style::new());
             put_text(buf, area, col, y, &values, label_style);
@@ -664,7 +898,7 @@ fn cursor_status(app: &App) -> String {
     if let Some(info) = tree.hybrid_info(node) {
         parts.push(format!("hybrid {}", info.tag));
     }
-    parts.extend(app.layers.describe(tree, node));
+    parts.extend(app.layers.describe(tree, node, app.label_decimals));
     format!(" {}", parts.join(" · "))
 }
 
@@ -679,8 +913,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "Space or Return, *",
         "Fold clade, unfold all",
     ),
-    ("PgUp / PgDn", "Option+↑ / ↓", "Page rows"),
-    ("Home / End", "fn+← / →", "First / last row"),
+    (
+        "PgUp / PgDn, Home / End",
+        "Option+↑ / ↓, fn+← / →",
+        "Page rows, first / last row",
+    ),
     ("Shift+← / →", "Shift+← / →", "Scroll sideways"),
     (
         "+ / - / 0, Ctrl+wheel",
@@ -700,14 +937,38 @@ const HELP: &[(&str, &str, &str)] = &[
     ),
     ("1 to 9", "1 to 9", "Show or hide a layer"),
     ("F2 or Ctrl+K C", "Ctrl+K C", "Color branches by a layer"),
-    ("F4 or Ctrl+K S", "Ctrl+K S", "Lengths or cladogram"),
+    (
+        "F4 or Ctrl+K S",
+        "Ctrl+K S",
+        "Lengths, node heights, or cladogram",
+    ),
+    ("F5 or Ctrl+K B", "Ctrl+K B", "Node bars, such as 95% HPD"),
     (
         "Ctrl+B, Ctrl+K T",
         "Ctrl+B, Ctrl+K T",
         "Toggle sidebar / switch its list",
     ),
-    ("< / >", "< / >", "Narrow / widen names"),
-    ("Ctrl+C", "Ctrl+C", "Copy subtree as Newick"),
+    (
+        "< / >, Ctrl+C",
+        "< / >, Ctrl+C",
+        "Narrow / widen names, copy subtree",
+    ),
+    (
+        "Ctrl+K H / W / G",
+        "Ctrl+K H / W / G",
+        "Row spacing, heavy lines, grid lines",
+    ),
+    (
+        "Ctrl+K ALEPVJ, + - 0",
+        "Ctrl+K ALEPVJ, + - 0",
+        "Rulers, scale bar: ends, label, place; length",
+    ),
+    (
+        "Ctrl+K [ ] / Z / D",
+        "Ctrl+K [ ] / Z / D",
+        "Tree width, ladderize, overview plot",
+    ),
+    ("Ctrl+K . / ,", "Ctrl+K . / ,", "Value / axis decimals"),
     (
         "Ctrl+PgUp / PgDn, Ctrl+P",
         "Ctrl+fn+↑ / ↓, Ctrl+P",
@@ -718,8 +979,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "Mouse",
         "Click node · click again folds · wheel scrolls",
     ),
-    ("F1 or ?", "?", "Show this help"),
-    ("Ctrl+Q or Esc", "Ctrl+Q or Esc", "Quit"),
+    (
+        "F1 or ?, Ctrl+Q or Esc",
+        "?, Ctrl+Q or Esc",
+        "Show this help, Quit",
+    ),
 ];
 
 fn render_help(frame: &mut Frame, area: Rect) {
@@ -919,6 +1183,136 @@ mod test {
         };
         let text = screen(&mut app, &palette);
         assert!(text.contains("Open file (2)"));
+    }
+
+    #[test]
+    fn test_render_time_tree() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        // Show heights as labels; every tip is at 0, so tips leave it off.
+        let height = app
+            .layers
+            .slots
+            .iter()
+            .position(|s| s.layer.name() == "height")
+            .unwrap();
+        app.layers.toggle(height);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Heights"));
+        assert!(text.contains("│ Bars he"));
+        // Ages count back from the tips: the root is 3, the tips 0.
+        assert!(text.contains("╵3.0"));
+        assert!(text.contains("╵0.0"));
+        assert!(text.contains(" A\n") || text.contains(" A "));
+        assert!(!text.contains("A  0"));
+
+        // Bar cells take the bar background on the clade's row.
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("Failed creating terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app, &palette))
+            .expect("Failed drawing");
+        let buffer = terminal.backend().buffer();
+        let barred = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .filter(|&pos| buffer[pos].bg == palette.bar)
+            .count();
+        assert!(barred > 0);
+    }
+
+    #[test]
+    fn test_render_styles() {
+        let files = [PathBuf::from("tests/files/trees/simple.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+
+        // Two lines per row put a connector line between tips.
+        app.row_lines = 2;
+        app.is_heavy = true;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("98┻━━━━━━━━━━━━━━━━━━━━━━━━━━ Taxon_B"));
+        assert!(text.contains('┃'));
+
+        app.row_lines = 1;
+        app.is_heavy = false;
+        app.show_grid = true;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains('┊'));
+
+        // Rulers and a scale bar together.
+        app.show_grid = false;
+        app.show_scale_bar = true;
+        app.axis_decimals = Some(2);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("╵0.00") && text.contains("╷0.00"));
+        assert!(text.contains(" ├─"));
+        assert!(text.contains("┤ 0.20"));
+
+        // No rulers, no end marks, the length centered above the bar.
+        app.show_rulers = false;
+        app.scale_bar_ends = false;
+        app.scale_bar_label = ScaleBarLabel::Above;
+        let text = screen(&mut app, &palette);
+        assert!(!text.contains("╵0.00"));
+        let lines: Vec<&str> = text.lines().collect();
+        let bar = lines
+            .iter()
+            .position(|l| l.starts_with(" ───"))
+            .expect("Failed finding the scale bar");
+        let label = lines[bar - 1];
+        let bar_cols = lines[bar].trim_end().chars().count() - 1;
+        let label_col = label.find("0.20").unwrap();
+        // The length sits over the middle of the bar.
+        assert!((label_col as isize - (1 + (bar_cols - 4) / 2) as isize).abs() <= 1);
+        app.scale_bar_label = ScaleBarLabel::Below;
+        let text = screen(&mut app, &palette);
+        let lines: Vec<&str> = text.lines().collect();
+        let bar = lines.iter().position(|l| l.starts_with(" ───")).unwrap();
+        assert!(lines[bar + 1].contains("0.20"));
+
+        app.show_rulers = true;
+        app.show_scale_bar = false;
+        app.label_decimals = Some(1);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("98.0┴"));
+        assert!(text.contains("╵0.00"));
+    }
+
+    #[test]
+    fn test_render_scale_bar_place() {
+        let files = [PathBuf::from("tests/files/trees/simple.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        app.show_scale_bar = true;
+        app.show_rulers = false;
+        app.scale_bar_top = true;
+        app.scale_bar_align = ScaleBarAlign::Right;
+        let text = screen(&mut app, &palette);
+        let lines: Vec<&str> = text.lines().collect();
+        let bar = lines.iter().position(|l| l.contains("├─")).unwrap();
+        let tip = lines.iter().position(|l| l.contains("Taxon_A")).unwrap();
+        // Above the tree, ending one column from the right edge.
+        assert!(bar < tip);
+        let row: Vec<char> = lines[bar].chars().collect();
+        assert_eq!(row[row.len() - 1], ' ');
+        assert_ne!(row[row.len() - 2], ' ');
+    }
+
+    #[test]
+    fn test_render_overview_modes() {
+        let files = [PathBuf::from("tests/files/trees/simple.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        app.overview_mode = OverviewMode::Support;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Support · 0% below 70"));
+        assert!(text.contains("85.0") && text.contains("98.0"));
+        app.overview_mode = OverviewMode::Lineages;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Lineages through time"));
+        // The view marker only shows for the row profile.
+        assert!(!text.contains('━'));
     }
 
     #[test]
