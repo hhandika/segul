@@ -6,5 +6,6 @@ pub mod overview;
 pub mod rename;
 pub mod shape;
 pub mod summary;
+pub mod support;
 pub mod tip_label;
 pub mod view;

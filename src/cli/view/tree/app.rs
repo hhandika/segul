@@ -10,6 +10,7 @@ use std::thread;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_kinds};
+use segul_core::core::tree::support::SupportScheme;
 use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
 use segul_core::core::tree::view::{Ladder, TreeScale, TreeView, count_trees, read_tree_at};
 use segul_core::parser::tree::{NodeId, TreeFmt};
@@ -17,6 +18,7 @@ use segul_core::timescale::Rank;
 
 use super::layers::Layers;
 use super::lines::LineLayout;
+use super::symbols::{SYMBOL_MENU, SymbolMenuItem, SymbolState};
 use super::timescale::{MENU, MenuItem, TimescaleState};
 use super::units::{BarValues, UnitChoice, age_symbol, duration_symbol};
 
@@ -53,6 +55,10 @@ pub(super) enum Overlay {
         is_axis: bool,
         input: String,
     },
+    /// Node support symbol and legend settings, with the chosen entry.
+    Symbols(usize),
+    /// Custom support cutoffs, typed as `WEAK,STRONG`.
+    CutoffText(String),
 }
 
 /// Find and replace prompt for tip names, applied as it is typed.
@@ -271,11 +277,15 @@ pub(super) struct App<'a> {
     pub(super) areas: Areas,
     /// Geologic timescale bands for dated trees.
     pub(super) timescale: TimescaleState,
+    /// Node support symbols and the legend, with names for the values in
+    /// support labels.
+    pub(super) symbols: SymbolState,
 }
 
 impl<'a> App<'a> {
     pub(super) fn new(files: &'a [PathBuf], input_fmt: TreeFmt, view: TreeView) -> Self {
-        let layers = Layers::for_tree(view.tree(), None);
+        let layers = Layers::for_tree(view.tree(), None, &[]);
+        let symbols = SymbolState::new(view.tree());
         let scale = default_scale(&view);
         let tip_format = TipFormat::default();
         let name_width = fit_name_width(&view, &tip_format);
@@ -340,6 +350,7 @@ impl<'a> App<'a> {
             bar_extent_key: None,
             areas: Areas::default(),
             timescale: TimescaleState::off(),
+            symbols,
         };
         app.count_trees();
         app
@@ -505,6 +516,8 @@ impl<'a> App<'a> {
             Overlay::Timescale(_) => self.handle_timescale_key(key),
             Overlay::ScaleBar(_) => self.handle_scale_bar_key(key),
             Overlay::UnitText { .. } => self.handle_unit_text_key(key),
+            Overlay::Symbols(_) => self.handle_symbols_key(key),
+            Overlay::CutoffText(_) => self.handle_cutoff_text_key(key),
         }
     }
 
@@ -544,6 +557,8 @@ impl<'a> App<'a> {
                     self.message = Some(decimals_note("Axis", self.axis_decimals));
                 }
                 KeyCode::Char('c' | 'C') => self.cycle_color(),
+                KeyCode::Char('y' | 'Y') => self.overlay = Overlay::Symbols(0),
+                KeyCode::Char('k' | 'K') => self.apply_symbol_item(SymbolMenuItem::Legend, true),
                 KeyCode::Char('m' | 'M') => self.root_at_midpoint(),
                 KeyCode::Char('o' | 'O') => self.restore_root(),
                 KeyCode::Char('r' | 'R') => self.root_on_cursor(),
@@ -584,7 +599,7 @@ impl<'a> App<'a> {
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
                 self.message = Some(String::from(
-                    "Ctrl+K: C color · B bars · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · F I U N X names · T list · R M O root · Ctrl+G timescale",
+                    "Ctrl+K: C color · B bars · Y symbols · K legend · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · F I U N X names · T list · R M O root · Ctrl+G timescale",
                 ));
             }
             KeyCode::Char('f') if ctrl => self.overlay = Overlay::Find(String::new()),
@@ -617,6 +632,7 @@ impl<'a> App<'a> {
             KeyCode::F(3) => self.find_next(true),
             KeyCode::F(4) => self.toggle_scale(),
             KeyCode::F(5) => self.cycle_bar(),
+            KeyCode::F(6) => self.overlay = Overlay::Symbols(0),
             KeyCode::Left if ctrl && shift => self.resize_names(-2),
             KeyCode::Right if ctrl && shift => self.resize_names(2),
             // Ctrl or Option with arrows, or Shift, scroll sideways.
@@ -817,6 +833,92 @@ impl<'a> App<'a> {
                     self.message = Some(format!("Scale bar unit: {label}"));
                 }
                 self.overlay = menu;
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+            _ => (),
+        }
+    }
+
+    fn handle_symbols_key(&mut self, key: KeyEvent) {
+        let Overlay::Symbols(index) = self.overlay else {
+            return;
+        };
+        let item = SYMBOL_MENU[index];
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') | KeyCode::F(6) => self.overlay = Overlay::None,
+            KeyCode::Up => self.overlay = Overlay::Symbols(index.saturating_sub(1)),
+            KeyCode::Down => {
+                self.overlay = Overlay::Symbols((index + 1).min(SYMBOL_MENU.len() - 1))
+            }
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => {
+                self.apply_symbol_item(item, true)
+            }
+            KeyCode::Left => self.apply_symbol_item(item, false),
+            _ => (),
+        }
+    }
+
+    /// Changes a node symbol or legend setting; `forward` is false for ←
+    /// in the menu, which steps back.
+    pub(super) fn apply_symbol_item(&mut self, item: SymbolMenuItem, forward: bool) {
+        let tree = self.view.tree();
+        let symbols = &mut self.symbols;
+        match item {
+            SymbolMenuItem::Show => {
+                symbols.show = !symbols.show;
+                self.message = Some(on_off("Node symbols", symbols.show));
+            }
+            SymbolMenuItem::Scheme => {
+                symbols.cycle_scheme(forward, tree);
+                self.message = Some(format!("Node symbols: {}", symbols.scheme().label()));
+            }
+            SymbolMenuItem::Value => {
+                symbols.cycle_part(forward, tree);
+                self.message = Some(format!("Node symbols on {}", symbols.part_name()));
+            }
+            SymbolMenuItem::Weak | SymbolMenuItem::Strong => {
+                symbols.step_cutoff(item == SymbolMenuItem::Strong, forward, tree);
+                self.message = Some(format!("Node symbols: {}", symbols.scheme()));
+            }
+            SymbolMenuItem::Custom => {
+                let (weak, strong) = symbols.cutoffs();
+                let text = SupportScheme::Custom { weak, strong };
+                self.overlay = Overlay::CutoffText(text.to_string());
+            }
+            SymbolMenuItem::Shape => symbols.cycle_shape(),
+            SymbolMenuItem::Legend => {
+                symbols.show_legend = !symbols.show_legend;
+                self.message = Some(on_off("Legend", symbols.show_legend));
+            }
+            SymbolMenuItem::Corner => symbols.cycle_corner(),
+        }
+        if self.symbols.show && !self.symbols.has_support() && item != SymbolMenuItem::Legend {
+            self.message = Some(String::from("No support values in this tree"));
+        }
+    }
+
+    fn handle_cutoff_text_key(&mut self, key: KeyEvent) {
+        let Overlay::CutoffText(input) = &mut self.overlay else {
+            return;
+        };
+        let item = SYMBOL_MENU
+            .iter()
+            .position(|i| *i == SymbolMenuItem::Custom)
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Esc => self.overlay = Overlay::Symbols(item),
+            KeyCode::Enter => {
+                let text = input.clone();
+                match self.symbols.set_text(&text, self.view.tree()) {
+                    Ok(()) => {
+                        self.message = Some(format!("Node symbols: {}", self.symbols.scheme()));
+                        self.overlay = Overlay::Symbols(item);
+                    }
+                    Err(e) => self.message = Some(format!("{e:#}")),
+                }
             }
             KeyCode::Backspace => {
                 input.pop();
@@ -1816,8 +1918,24 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Names the values in support labels such as `82.1/99`; empty names
+    /// keep the guessed ones.
+    pub(super) fn set_support_names(&mut self, names: Vec<String>) {
+        self.symbols.set_support_names(names, self.view.tree());
+        self.layers = Layers::for_tree(
+            self.view.tree(),
+            Some(&self.layers),
+            self.symbols.support_names(),
+        );
+    }
+
     fn show(&mut self, view: TreeView) {
-        self.layers = Layers::for_tree(view.tree(), Some(&self.layers));
+        self.layers = Layers::for_tree(
+            view.tree(),
+            Some(&self.layers),
+            self.symbols.support_names(),
+        );
+        self.symbols.refresh(view.tree());
         if self.scale == TreeScale::Height && !view.has_heights()
             || self.scale == TreeScale::Length && !view.has_lengths()
         {
@@ -2539,5 +2657,57 @@ mod test {
         assert!((lo - -0.6).abs() < 1e-9);
         assert!(app.column(lo) >= 0);
         assert!(app.column(0.0) > app.column(lo));
+    }
+
+    #[test]
+    fn test_node_symbols_menu() {
+        let files = [PathBuf::from("tests/files/trees/support.nwk")];
+        let mut app = app(&files);
+        app.handle_key(key(KeyCode::F(6)));
+        assert_eq!(app.overlay, Overlay::Symbols(0));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.symbols.is_active());
+        // Scheme cycles through the presets.
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.symbols.scheme(), SupportScheme::UfBoot);
+        // Stepping a cutoff makes custom cutoffs, past the value choice.
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(
+            app.symbols.scheme(),
+            SupportScheme::Custom {
+                weak: 65.0,
+                strong: 95.0
+            }
+        );
+        // Typed cutoffs apply, and crossed ones are refused.
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Overlay::CutoffText(String::from("65,95")));
+        for _ in 0..5 {
+            app.handle_key(key(KeyCode::Backspace));
+        }
+        for c in "80,40".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.overlay, Overlay::CutoffText(_)));
+        assert!(app.message.is_some());
+        app.overlay = Overlay::CutoffText(String::from("40,80"));
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.symbols.cutoffs(), (40.0, 80.0));
+        assert!(matches!(app.overlay, Overlay::Symbols(_)));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.overlay, Overlay::None);
+
+        app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('k')));
+        assert!(app.symbols.show_legend);
+        app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert_eq!(app.overlay, Overlay::Symbols(0));
     }
 }

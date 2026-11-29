@@ -4,7 +4,7 @@
 //! not change.
 
 use segul_core::core::tree::view::{
-    AnnotationLayer, BranchLengthLayer, LayerValue, SupportLayer, TreeLayer, annotation_keys,
+    AnnotationLayer, BranchLengthLayer, LayerValue, TreeLayer, annotation_keys, support_layers,
     tip_values_vary,
 };
 use segul_core::parser::tree::{NodeId, Tree};
@@ -45,13 +45,21 @@ pub(super) struct Layers {
 }
 
 impl Layers {
-    /// Support and branch lengths, then every annotation key in `tree`.
-    /// Visibility and branch colors carry over from `previous` by name.
-    pub(super) fn for_tree(tree: &Tree, previous: Option<&Layers>) -> Self {
-        let mut slots = vec![
-            LayerSlot::new(Box::new(SupportLayer), true, tree),
-            LayerSlot::new(Box::new(BranchLengthLayer), false, tree),
-        ];
+    /// Support, one slot per value in labels such as IQ-TREE `82.1/99`
+    /// (named by `support_names` or guessed), branch lengths, then every
+    /// annotation key in `tree`. Visibility and branch colors carry over
+    /// from `previous` by name.
+    pub(super) fn for_tree(
+        tree: &Tree,
+        previous: Option<&Layers>,
+        support_names: &[String],
+    ) -> Self {
+        let names = (!support_names.is_empty()).then_some(support_names);
+        let mut slots: Vec<LayerSlot> = support_layers(tree, names)
+            .into_iter()
+            .map(|layer| LayerSlot::new(layer, true, tree))
+            .collect();
+        slots.push(LayerSlot::new(Box::new(BranchLengthLayer), false, tree));
         for key in annotation_keys(tree) {
             slots.push(LayerSlot::new(
                 Box::new(AnnotationLayer::new(&key)),
@@ -108,6 +116,12 @@ impl Layers {
     /// Name of the layer coloring the branches.
     pub(super) fn color_name(&self) -> Option<&str> {
         self.color.map(|(i, _, _)| self.slots[i].layer.name())
+    }
+
+    /// Layer coloring the branches, with its smallest and largest value.
+    pub(super) fn color_range(&self) -> Option<(&str, f64, f64)> {
+        self.color
+            .map(|(i, lo, hi)| (self.slots[i].layer.name(), lo, hi))
     }
 
     /// Color branches by the next layer with numbers, then by none.
@@ -219,7 +233,7 @@ mod test {
     #[test]
     fn test_layers() {
         let tree = parse_tree_str("((A[&rate=1]:1,B[&rate=3]:2)90:1,C:3);").unwrap();
-        let mut layers = Layers::for_tree(&tree, None);
+        let mut layers = Layers::for_tree(&tree, None, &[]);
         let names: Vec<&str> = layers.slots.iter().map(|s| s.layer.name()).collect();
         assert_eq!(names, ["Support", "Lengths", "rate"]);
 
@@ -237,6 +251,7 @@ mod test {
 
         layers.cycle_color(&tree);
         assert_eq!(layers.color_name(), Some("Support"));
+        assert_eq!(layers.color_range(), Some(("Support", 90.0, 90.0)));
         assert_eq!(layers.color_at(&tree, clade), Some(1.0));
         layers.cycle_color(&tree);
         layers.cycle_color(&tree);
@@ -246,7 +261,7 @@ mod test {
         assert_eq!(layers.color_name(), None);
 
         layers.cycle_color(&tree);
-        let next = Layers::for_tree(&tree, Some(&layers));
+        let next = Layers::for_tree(&tree, Some(&layers), &[]);
         assert!(next.slots[1].visible);
         assert_eq!(next.color_name(), Some("Support"));
     }
@@ -258,7 +273,7 @@ mod test {
              C[&height=0]:2)[&height=2,height_95%_HPD={1.5,2.5}];",
         )
         .unwrap();
-        let mut layers = Layers::for_tree(&tree, None);
+        let mut layers = Layers::for_tree(&tree, None, &[]);
         let height = layers.find("height").unwrap();
         layers.toggle(height);
         let a = tree.leaves().next().unwrap();
@@ -277,5 +292,25 @@ mod test {
         assert_eq!(layers.bar_name(), None);
         layers.cycle_bar();
         assert_eq!(layers.bar_name(), Some("height_95%_HPD"));
+    }
+
+    #[test]
+    fn test_support_parts() {
+        let tree = parse_tree_str("((A:1,B:1)82.1/0.97/99:1,(C:1,D:1)70/0.5/80:1,E:2);").unwrap();
+        let layers = Layers::for_tree(&tree, None, &[]);
+        let names: Vec<&str> = layers.slots.iter().map(|s| s.layer.name()).collect();
+        assert_eq!(names, ["SH-aLRT", "aBayes", "UFboot", "Lengths"]);
+        let a = tree.leaves().next().unwrap();
+        let clade = tree.parent(a).unwrap();
+        // Every value shows, as in the file.
+        assert_eq!(
+            layers.labels(&tree, clade, None).as_deref(),
+            Some("82.1/0.97/99")
+        );
+
+        let names = [String::from("alrt"), String::from("abayes")];
+        let layers = Layers::for_tree(&tree, None, &names);
+        assert_eq!(layers.slots[0].layer.name(), "alrt");
+        assert_eq!(layers.slots[2].layer.name(), "UFboot");
     }
 }

@@ -40,6 +40,7 @@ use ahash::AHashSet;
 use anyhow::{Context, Result};
 
 use crate::core::tree::estimate::rooting::{reroot_midpoint_mapped, reroot_on_branch_mapped};
+use crate::core::tree::support::{SupportParts, is_support_label, node_support};
 use crate::parser::tree::{
     AnnotationValue, NodeId, ParseOptions, Rootedness, Tree, TreeFmt, TreeReader,
 };
@@ -575,7 +576,7 @@ impl TreeView {
             .filter(|&id| {
                 self.tree
                     .label(id)
-                    .is_some_and(|l| !l.trim().is_empty() && l.trim().parse::<f64>().is_err())
+                    .is_some_and(|l| !l.trim().is_empty() && !is_support_label(l))
             })
             .collect()
     }
@@ -834,6 +835,54 @@ impl TreeLayer for SupportLayer {
         }
         tree.support_value(id).map(LayerValue::Number)
     }
+}
+
+/// One value of support labels with several, such as UFboot in IQ-TREE
+/// `82.1/99`.
+pub struct SupportPartLayer {
+    index: usize,
+    name: String,
+}
+
+impl SupportPartLayer {
+    pub fn new(index: usize, name: &str) -> Self {
+        Self {
+            index,
+            name: name.to_string(),
+        }
+    }
+}
+
+impl TreeLayer for SupportPartLayer {
+    fn name(&self) -> &str {
+        &self.name
+    }
+
+    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
+        node_support(tree, id)
+            .get(self.index)
+            .copied()
+            .map(LayerValue::Number)
+    }
+}
+
+/// Support layers of `tree`: one [`SupportLayer`], or one
+/// [`SupportPartLayer`] per value when labels hold several, named from
+/// [`SupportParts`] or `names`.
+pub fn support_layers(tree: &Tree, names: Option<&[String]>) -> Vec<Box<dyn TreeLayer>> {
+    let mut parts = SupportParts::detect(tree);
+    if parts.len() < 2 {
+        return vec![Box::new(SupportLayer)];
+    }
+    if let Some(names) = names {
+        parts = parts.with_names(names);
+    }
+    parts
+        .names()
+        .iter()
+        .enumerate()
+        .map(|(i, name)| Box::new(SupportPartLayer::new(i, name)) as Box<dyn TreeLayer>)
+        .collect()
 }
 
 /// Length of the branch leading to each node.
@@ -1272,5 +1321,28 @@ mod test {
         let (from, _) = view.interval_extent(&hpd, TreeScale::Height).unwrap();
         assert!((from - -0.6).abs() < 1e-9);
         assert_eq!(view.interval_extent(&hpd, TreeScale::Cladogram), None);
+    }
+
+    #[test]
+    fn test_support_layers() {
+        let tree = parse_tree_str("((A,B)82.1/0.97/99,(C,D)Primates,E);").unwrap();
+        let layers = support_layers(&tree, None);
+        let names: Vec<&str> = layers.iter().map(|l| l.name()).collect();
+        assert_eq!(names, ["SH-aLRT", "aBayes", "UFboot"]);
+        let ab = tree.parent(tree.leaves().next().unwrap()).unwrap();
+        assert_eq!(layers[1].value(&tree, ab), Some(LayerValue::Number(0.97)));
+        assert_eq!(layers[2].value(&tree, ab), Some(LayerValue::Number(99.0)));
+        let renamed = support_layers(&tree, Some(&[String::from("alrt")]));
+        assert_eq!(renamed[0].name(), "alrt");
+        assert_eq!(
+            support_layers(&parse_tree_str("((A,B)95,C);").unwrap(), None)[0].name(),
+            "Support"
+        );
+
+        // Support labels are not clade names.
+        let view = TreeView::new(tree);
+        let clades = view.named_clades();
+        assert_eq!(clades.len(), 1);
+        assert_eq!(view.label(clades[0]), Some("Primates"));
     }
 }

@@ -13,7 +13,8 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::color::{Colormap, Rgb, Theme, blend};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
-use segul_core::core::tree::view::TreeScale;
+use segul_core::core::tree::support::{SupportClass, is_support_label};
+use segul_core::core::tree::view::{LayerValue, TreeScale};
 use segul_core::helper::types::DataType;
 use segul_core::parser::tree::Rootedness;
 use segul_core::timescale::Rank;
@@ -28,6 +29,7 @@ use super::app::{
     App, Overlay, SCALE_MENU, ScaleBarAlign, ScaleBarLabel, ScaleMenuItem, SidebarTab,
     length_decimals, nice_step,
 };
+use super::symbols::{SYMBOL_MENU, SymbolMenuItem};
 use super::timescale::{MENU, MenuItem};
 use super::units::BarValues;
 
@@ -196,6 +198,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         None
     };
     render_canvas(frame.buffer_mut(), canvas, app, palette, shading);
+    if app.symbols.show_legend {
+        render_legend(frame, canvas, app, palette);
+    }
     render_bands(frame.buffer_mut(), bands, app, palette, band_ranks);
     render_status(frame, status, app, palette);
 
@@ -204,6 +209,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         Overlay::Files { query, index } => render_files(frame, area, app, query, *index, palette),
         Overlay::Timescale(index) => render_timescale_menu(frame, area, app, *index, palette),
         Overlay::ScaleBar(index) => render_scale_bar_menu(frame, area, app, *index, palette),
+        Overlay::Symbols(index) => render_symbols_menu(frame, area, app, *index, palette),
         _ => (),
     }
 }
@@ -508,6 +514,15 @@ fn render_layer_bar(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreeP
         && app.scale != TreeScale::Cladogram
     {
         put(buf, &mut x, &format!(" │ Bars {name}"), Style::new().dim());
+    }
+    if app.symbols.is_active() {
+        let scheme = app.symbols.scheme().label();
+        put(
+            buf,
+            &mut x,
+            &format!(" │ Symbols {scheme}"),
+            Style::new().dim(),
+        );
     }
     if let Some(name) = app.layers.color_name() {
         put(
@@ -1006,6 +1021,28 @@ fn render_canvas(
     }
     canvas.draw(buf, area, app.is_heavy);
 
+    // Support symbols on internal nodes, over the joints.
+    if app.symbols.is_active() {
+        for &node in &nodes {
+            let line = line_of(node);
+            if !(0..lines as isize).contains(&line) {
+                continue;
+            }
+            let Some(glyph) = app.symbols.glyph(tree, node) else {
+                continue;
+            };
+            let col = app.column(view.x(node, app.scale));
+            put_text(
+                buf,
+                area,
+                col,
+                line as usize,
+                &glyph.to_string(),
+                style_of(node),
+            );
+        }
+    }
+
     // Layer values on internal branches, right before the node, when they
     // fit on the branch.
     let label_style = Style::new().fg(palette.tertiary);
@@ -1166,6 +1203,17 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
                 Span::from("  Enter apply · empty for auto · Esc cancel").dim(),
             ])
         }
+        Overlay::CutoffText(input) => {
+            let mut spans = vec![
+                Span::from(" Support cutoffs (weak,strong): ").fg(palette.accent),
+                Span::from(format!("{input}▏")),
+            ];
+            match &app.message {
+                Some(message) => spans.push(Span::from(format!("  {message}")).fg(palette.accent)),
+                None => spans.push(Span::from("  Enter apply · Esc cancel").dim()),
+            }
+            Line::from(spans)
+        }
         _ => match &app.message {
             Some(message) => Line::from(format!(" {message}")).fg(palette.accent),
             None => Line::from(cursor_status(app)),
@@ -1196,8 +1244,8 @@ fn cursor_status(app: &App) -> String {
         parts.push(label.unwrap_or("Unnamed tip").to_string());
     } else {
         let kind = if tree.is_root(node) { "Root" } else { "Clade" };
-        // Numeric internal labels are support values, listed below.
-        match label.filter(|l| l.trim().parse::<f64>().is_err()) {
+        // Support labels, such as 82.1/99, are listed below as values.
+        match label.filter(|l| !is_support_label(l)) {
             Some(name) => parts.push(format!("{kind} {name}")),
             None => parts.push(kind.to_string()),
         }
@@ -1211,6 +1259,11 @@ fn cursor_status(app: &App) -> String {
         parts.push(format!("hybrid {}", info.tag));
     }
     parts.extend(app.layers.describe(tree, node, app.label_decimals));
+    match app.symbols.class(tree, node) {
+        Some(SupportClass::Strong) => parts.push(String::from("strong support")),
+        Some(SupportClass::Weak) => parts.push(String::from("weak support")),
+        None => (),
+    }
     format!(" {}", parts.join(" · "))
 }
 
@@ -1258,7 +1311,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "Ctrl+K S",
         "Lengths, node heights, or cladogram",
     ),
-    ("F5 or Ctrl+K B", "Ctrl+K B", "Node bars, such as 95% HPD"),
+    (
+        "F5 / F6, Ctrl+K B / Y",
+        "Ctrl+K B / Y",
+        "Node bars, such as 95% HPD; support symbols",
+    ),
     (
         "Ctrl+B, Ctrl+K T",
         "Ctrl+B, Ctrl+K T",
@@ -1270,9 +1327,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Narrow / widen names, copy subtree",
     ),
     (
-        "Ctrl+K H / W / G",
-        "Ctrl+K H / W / G",
-        "Row spacing, heavy lines, grid lines",
+        "Ctrl+K H / W / G / K",
+        "Ctrl+K H / W / G / K",
+        "Row spacing, heavy lines, grid lines, legend",
     ),
     (
         "Ctrl+K A / L, + - 0",
@@ -1557,6 +1614,146 @@ fn render_scale_bar_menu(
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
+// Key to the node symbols, branch colors, and node bars in use, boxed in a
+// corner of the canvas. Skipped when nothing is in use or it does not fit.
+fn render_legend(frame: &mut Frame, canvas: Rect, app: &App, palette: &TreePalette) {
+    let mut lines: Vec<Line> = Vec::new();
+    if app.symbols.is_active() {
+        let scheme = app.symbols.scheme();
+        let mut spans = Vec::new();
+        for (class, text) in scheme.cutoff_text() {
+            spans.push(Span::from(app.symbols.shape.glyph(class).to_string()));
+            spans.push(Span::from(format!(" {text}  ")));
+        }
+        // Labels with several values name the one used, such as UFboot.
+        let used = if app.symbols.part_names().len() > 1 {
+            app.symbols.part_name()
+        } else {
+            scheme.label().to_string()
+        };
+        spans.push(Span::from(used).dim());
+        lines.push(Line::from(spans));
+    }
+    if let Some((name, lo, hi)) = app.layers.color_range() {
+        let mut spans = vec![
+            Span::from(format!("{name} ")).dim(),
+            Span::from(format!(
+                "{} ",
+                LayerValue::Number(lo).format(app.label_decimals)
+            )),
+        ];
+        for i in 0..SWATCH {
+            let color = palette.colormap_at(i as f64 / (SWATCH - 1) as f64);
+            spans.push(Span::from("█").fg(color));
+        }
+        spans.push(Span::from(format!(
+            " {}",
+            LayerValue::Number(hi).format(app.label_decimals)
+        )));
+        lines.push(Line::from(spans));
+    }
+    if let Some(name) = app.layers.bar_name()
+        && app.scale != TreeScale::Cladogram
+    {
+        lines.push(Line::from(vec![
+            Span::from("  ").bg(palette.bar),
+            Span::from(format!(" {name}")),
+        ]));
+    }
+    if lines.is_empty() {
+        return;
+    }
+    let width = lines.iter().map(Line::width).max().unwrap_or(0) as u16 + 4;
+    let height = lines.len() as u16 + 2;
+    if width > canvas.width || height > canvas.height {
+        return;
+    }
+    let corner = app.symbols.legend_corner;
+    let x = if corner.is_left() {
+        canvas.x
+    } else {
+        canvas.x + canvas.width - width
+    };
+    let y = if corner.is_top() {
+        canvas.y
+    } else {
+        canvas.y + canvas.height - height
+    };
+    let popup = Rect::new(x, y, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .border_style(Style::new().dim())
+        .padding(ratatui::widgets::Padding::horizontal(1));
+    frame.render_widget(Clear, popup);
+    frame.render_widget(Paragraph::new(lines).block(block), popup);
+}
+
+fn render_symbols_menu(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    index: usize,
+    palette: &TreePalette,
+) {
+    let symbols = &app.symbols;
+    let check = |on: bool| if on { "[x]" } else { "[ ]" };
+    let (weak, strong) = symbols.cutoffs();
+    let number = |v: f64| LayerValue::Number(v).format(None);
+    let entry = |item: &SymbolMenuItem| -> String {
+        match item {
+            SymbolMenuItem::Show => format!("{} Show symbols", check(symbols.show)),
+            SymbolMenuItem::Scheme => format!("    Scheme: {}", symbols.scheme().label()),
+            SymbolMenuItem::Value => format!("    Value: {}", symbols.part_name()),
+            SymbolMenuItem::Weak => format!("    Weak from: {}", number(weak)),
+            SymbolMenuItem::Strong => format!("    Strong from: {}", number(strong)),
+            SymbolMenuItem::Custom => String::from("    Custom cutoffs…"),
+            SymbolMenuItem::Shape => {
+                let filled = symbols.shape.glyph(SupportClass::Strong);
+                let open = symbols.shape.glyph(SupportClass::Weak);
+                format!("    Shape: {} {filled} {open}", symbols.shape.label())
+            }
+            SymbolMenuItem::Legend => format!("{} Show legend", check(symbols.show_legend)),
+            SymbolMenuItem::Corner => {
+                format!("    Legend place: {}", symbols.legend_corner.label())
+            }
+        }
+    };
+    let mut lines: Vec<Line> = SYMBOL_MENU
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let line = Line::from(format!(" {}", entry(item)));
+            if i == index {
+                line.fg(palette.accent).bold().reversed()
+            } else {
+                line
+            }
+        })
+        .collect();
+    lines.push(Line::from(""));
+    let note = if symbols.has_support() {
+        " Filled: strong · open: weak · none below weak"
+    } else {
+        " No support values in this tree"
+    };
+    lines.push(Line::from(note).dim());
+    if symbols.part_names().len() > 1 {
+        let values = symbols.part_names().join("/");
+        lines.push(Line::from(format!(" Values: {values}")).dim());
+    }
+    let width = 56.min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let popup = centered(area, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Node support ")
+        .title_bottom(Line::from(" ↑↓ choose · ←→ change · Esc close ").right_aligned());
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 // Lines `text` takes when wrapped at word boundaries to `width` columns.
 fn wrapped_line_count(text: &str, width: usize) -> usize {
     let width = width.max(1);
@@ -1585,6 +1782,8 @@ mod test {
     use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
     use segul_core::core::tree::view::{TreeView, read_tree_at};
     use segul_core::parser::tree::TreeFmt;
+
+    use segul_core::core::tree::support::SupportScheme;
 
     use crate::cli::view::tree::units::UnitChoice;
 
@@ -2032,5 +2231,79 @@ mod test {
         assert_eq!(line_char(0), None);
         assert_eq!(nice_step(0.07), 0.1);
         assert_eq!(nice_step(0.3), 0.5);
+    }
+
+    #[test]
+    fn test_render_node_symbols() {
+        let files = [PathBuf::from("tests/files/trees/support.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        let text = screen(&mut app, &palette);
+        assert!(!text.contains('●') && !text.contains('○'));
+
+        app.symbols.show = true;
+        app.symbols
+            .set_scheme(SupportScheme::AlrtUfBoot, app.view.tree());
+        let text = screen(&mut app, &palette);
+        // One strong clade, two weak ones, and none for 60/50.
+        assert_eq!(text.matches('●').count(), 1, "{text}");
+        assert_eq!(text.matches('○').count(), 2, "{text}");
+        assert!(text.contains("Symbols SH-aLRT/UFboot"));
+
+        app.symbols.show_legend = true;
+        let text = screen(&mut app, &palette);
+        assert!(
+            text.contains("● ≥80/≥95  ○ one of both  SH-aLRT/UFboot"),
+            "{text}"
+        );
+        let legend = text
+            .lines()
+            .position(|l| l.contains("one of both"))
+            .unwrap();
+        // Bottom left of the canvas by default.
+        assert!(
+            text.lines().nth(legend).unwrap().starts_with("│ ●"),
+            "{text}"
+        );
+
+        app.layers.cycle_color(app.view.tree());
+        let text = screen(&mut app, &palette);
+        // Support values are layers now, so color starts with SH-aLRT.
+        assert!(text.contains("SH-aLRT 60 █████ 90"), "{text}");
+        assert!(text.contains("90/99●"), "{text}");
+        assert!(!text.contains("Clade 90/99"), "{text}");
+
+        app.overlay = Overlay::Symbols(0);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Node support"));
+        assert!(text.contains("[x] Show symbols"));
+        assert!(text.contains("Strong from: 95"));
+    }
+
+    #[test]
+    fn test_render_iqtree_values() {
+        let files = [PathBuf::from("tests/files/trees/iqtree_abayes.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("1■SH-aLRT  2■aBayes  3■UFboot"), "{text}");
+        assert!(text.contains("82.1/0.97/99┤"), "{text}");
+        app.symbols.show = true;
+        app.symbols.show_legend = true;
+        app.symbols
+            .set_scheme(SupportScheme::Posterior, app.view.tree());
+        let text = screen(&mut app, &palette);
+        // Posterior cutoffs read aBayes: 0.97 twice, 0.61, and 0.3.
+        assert_eq!(text.matches('●').count(), 3, "{text}");
+        assert!(text.contains("● ≥0.95  ○ 0.5–0.95  aBayes"), "{text}");
+
+        let files = [PathBuf::from("tests/files/trees/iqtree_concordance.nwk")];
+        let mut concordance = self::app(&files);
+        concordance.set_support_names(vec![String::new(), String::from("gene CF")]);
+        let text = screen(&mut concordance, &palette);
+        assert!(text.contains("1■Support  2■gene CF  3■sCF"), "{text}");
+        concordance.overlay = Overlay::Symbols(0);
+        let text = screen(&mut concordance, &palette);
+        assert!(text.contains("Values: Support/gene CF/sCF"), "{text}");
     }
 }

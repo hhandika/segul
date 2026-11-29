@@ -5,6 +5,7 @@
 //! Each summary walks the tree once. Folded clades still count, so the
 //! plots describe the tree, not the rows on screen.
 
+use crate::core::tree::support::SupportParts;
 use crate::core::tree::view::{TreeScale, TreeView};
 use crate::parser::tree::Tree;
 
@@ -87,10 +88,7 @@ pub fn overview_kinds(view: &TreeView) -> Vec<OverviewKind> {
         kinds.push(OverviewKind::BranchLengths);
     }
     let tree = view.tree();
-    if tree
-        .preorder()
-        .any(|id| !tree.is_leaf(id) && tree.support_value(id).is_some())
-    {
+    if !support_values(tree).is_empty() {
         kinds.push(OverviewKind::Support);
     }
     if view.has_heights() {
@@ -229,10 +227,13 @@ pub fn overview_plot(
                 y_hi: max,
                 lo: range.0,
                 hi: range.1,
-                note: format!(
-                    "{:.0}% below {cutoff}",
-                    below as f64 * 100.0 / values.len() as f64
-                ),
+                note: {
+                    let share = below as f64 * 100.0 / values.len() as f64;
+                    match support_part(view.tree()) {
+                        (_, Some(name)) => format!("{name} · {share:.0}% below {cutoff}"),
+                        (_, None) => format!("{share:.0}% below {cutoff}"),
+                    }
+                },
                 ..empty
             }
         }
@@ -307,12 +308,31 @@ pub fn branch_lengths(tree: &Tree) -> (Vec<f64>, Vec<f64>) {
     (tips, internal)
 }
 
-/// Support values of internal nodes.
+/// Support values of internal nodes. Labels with several values, such as
+/// IQ-TREE `82.1/99`, give their UFboot value, or else their first.
 pub fn support_values(tree: &Tree) -> Vec<f64> {
+    let (part, _) = support_part(tree);
     tree.preorder()
         .filter(|&id| !tree.is_leaf(id))
-        .filter_map(|id| tree.support_value(id))
+        .filter_map(|id| {
+            let parts = tree.support_values(id);
+            if parts.len() > 1 {
+                parts.get(part).copied()
+            } else {
+                tree.support_value(id)
+            }
+        })
         .collect()
+}
+
+// Value the support overview plots, with its name when labels hold several.
+fn support_part(tree: &Tree) -> (usize, Option<String>) {
+    let parts = SupportParts::detect(tree);
+    if parts.len() < 2 {
+        return (0, None);
+    }
+    let index = parts.index_of("UFboot").unwrap_or(0);
+    (index, Some(parts.names()[index].clone()))
 }
 
 /// Ages of internal nodes in time trees, or none without node heights.
@@ -439,6 +459,10 @@ mod test {
         assert_eq!(tips, [1.0, 2.0, 3.0]);
         assert_eq!(internal, [0.5]);
         assert_eq!(support_values(&tree), [80.0, 90.0]);
+        let iqtree = parse_tree_str("((A:1,B:2)82.1/99:0.5,(C:1,D:1)40/70:1,E:3);").unwrap();
+        assert_eq!(support_values(&iqtree), [99.0, 70.0]);
+        let concordance = parse_tree_str("((A,B)99/45.2/38.1,(C,D)80/20/30,E);").unwrap();
+        assert_eq!(support_values(&concordance), [99.0, 80.0]);
         let view = TreeView::new(tree);
         assert_eq!(tip_depths(&view, TreeScale::Length), [1.5, 2.5, 3.0]);
         assert_eq!(value_range(&[2.0, -1.0, f64::NAN]), Some((-1.0, 2.0)));

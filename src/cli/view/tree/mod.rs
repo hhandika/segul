@@ -2,6 +2,7 @@
 mod app;
 mod layers;
 mod lines;
+mod symbols;
 mod timescale;
 mod ui;
 mod units;
@@ -14,6 +15,7 @@ use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
 use segul_core::color::Theme;
+use segul_core::core::tree::support::SupportScheme;
 use segul_core::core::tree::view::{TreeView, read_tree_at};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
 
@@ -24,6 +26,7 @@ use crate::cli::tree::timescale::timescale_cache_dir;
 use crate::cli::{InputCli, args::view::ViewTreeArgs, collect_paths};
 
 use self::app::App;
+use self::symbols::NodeShape;
 use self::timescale::TimescaleState;
 use self::ui::TreePalette;
 use self::units::{BarValues, UnitChoice};
@@ -72,7 +75,22 @@ impl<'a> TreeViewParser<'a> {
         app.scale_bar_unit = UnitChoice::parse(&self.args.scale_bar_unit);
         app.axis_unit = UnitChoice::parse(&self.args.axis_unit);
         app.scale_bar_values = BarValues::parse(&self.args.scale_bar_values).unwrap_or_default();
+        self.set_symbols(&mut app);
         run(&mut app, &palette).expect("Failed running the tree viewer");
+    }
+
+    fn set_symbols(&self, app: &mut App) {
+        let args = self.args;
+        if !args.support_labels.is_empty() {
+            app.set_support_names(args.support_labels.clone());
+        }
+        let symbols = &mut app.symbols;
+        if let Ok(scheme) = args.node_symbols.parse::<SupportScheme>() {
+            symbols.set_scheme(scheme, app.view.tree());
+            symbols.show = true;
+        }
+        symbols.shape = NodeShape::parse(&args.node_shape);
+        symbols.show_legend = args.legend;
     }
 
     // The timescale is only loaded for dated trees. Auto mode also checks

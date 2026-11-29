@@ -3,6 +3,7 @@ use std::path::PathBuf;
 
 use clap::{Args, Subcommand, builder};
 use segul_core::color::Colormap;
+use segul_core::core::tree::support::SupportScheme;
 use segul_core::parser::tree::TreeFmt;
 use segul_core::timescale::band::{AgeUnit, RankSelection};
 use segul_core::timescale::theme::TimescaleTheme;
@@ -181,6 +182,42 @@ pub(crate) struct ViewTreeArgs {
         default_value = "auto"
     )]
     pub(crate) axis_unit: String,
+    #[arg(
+        long = "node-symbols",
+        value_name = "SCHEME",
+        help = "Mark node support: off, bootstrap, ufboot, posterior, alrt-ufboot, \
+        or cutoffs such as 50,70",
+        default_value = "off",
+        value_parser = parse_node_symbols,
+    )]
+    pub(crate) node_symbols: String,
+    #[arg(
+        long = "node-shape",
+        help = "Shape of node support symbols",
+        default_value = "circle",
+        value_parser = builder::PossibleValuesParser::new(["circle", "square", "diamond", "triangle"]),
+    )]
+    pub(crate) node_shape: String,
+    #[arg(
+        long = "support-labels",
+        value_name = "NAMES",
+        help = "Names for the values in support labels such as 82.1/99, \
+        e.g. SH-aLRT,UFboot",
+        value_delimiter = ','
+    )]
+    pub(crate) support_labels: Vec<String>,
+    #[arg(long, help = "Show the legend")]
+    pub(crate) legend: bool,
+}
+
+// Accepts `off` or anything a support scheme reads.
+fn parse_node_symbols(text: &str) -> Result<String, String> {
+    if text == "off" {
+        return Ok(text.to_string());
+    }
+    text.parse::<SupportScheme>()
+        .map(|_| text.to_string())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Args)]
