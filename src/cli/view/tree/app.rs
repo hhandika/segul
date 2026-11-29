@@ -12,7 +12,9 @@ use ratatui::layout::{Position, Rect};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_kinds};
 use segul_core::core::tree::support::SupportScheme;
 use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
-use segul_core::core::tree::view::{Ladder, TreeScale, TreeView, count_trees, read_tree_at};
+use segul_core::core::tree::view::{
+    Ladder, LayerValue, TreeScale, TreeView, count_trees, read_tree_at,
+};
 use segul_core::parser::tree::{NodeId, TreeFmt};
 use segul_core::timescale::Rank;
 
@@ -59,6 +61,8 @@ pub(super) enum Overlay {
     Symbols(usize),
     /// Custom support cutoffs, typed as `WEAK,STRONG`.
     CutoffText(String),
+    /// Cutoff to collapse weak branches below.
+    CollapseText(String),
 }
 
 /// Find and replace prompt for tip names, applied as it is typed.
@@ -518,6 +522,7 @@ impl<'a> App<'a> {
             Overlay::UnitText { .. } => self.handle_unit_text_key(key),
             Overlay::Symbols(_) => self.handle_symbols_key(key),
             Overlay::CutoffText(_) => self.handle_cutoff_text_key(key),
+            Overlay::CollapseText(_) => self.handle_collapse_text_key(key),
         }
     }
 
@@ -853,6 +858,10 @@ impl<'a> App<'a> {
             KeyCode::Down => {
                 self.overlay = Overlay::Symbols((index + 1).min(SYMBOL_MENU.len() - 1))
             }
+            KeyCode::Enter if item == SymbolMenuItem::CollapseBelow => {
+                let cutoff = LayerValue::Number(self.symbols.collapse_cutoff()).format(None);
+                self.overlay = Overlay::CollapseText(cutoff);
+            }
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => {
                 self.apply_symbol_item(item, true)
             }
@@ -864,7 +873,8 @@ impl<'a> App<'a> {
     /// Changes a node symbol or legend setting; `forward` is false for ←
     /// in the menu, which steps back.
     pub(super) fn apply_symbol_item(&mut self, item: SymbolMenuItem, forward: bool) {
-        let tree = self.view.tree();
+        // Support values are read before weak branches are collapsed.
+        let tree = self.view.source_tree();
         let symbols = &mut self.symbols;
         match item {
             SymbolMenuItem::Show => {
@@ -894,9 +904,74 @@ impl<'a> App<'a> {
                 self.message = Some(on_off("Legend", symbols.show_legend));
             }
             SymbolMenuItem::Corner => symbols.cycle_corner(),
+            SymbolMenuItem::Collapse => symbols.collapse = !symbols.collapse,
+            SymbolMenuItem::CollapseBelow => symbols.step_collapse(forward),
         }
-        if self.symbols.show && !self.symbols.has_support() && item != SymbolMenuItem::Legend {
+        self.apply_collapse();
+        let is_collapse = matches!(
+            item,
+            SymbolMenuItem::Collapse | SymbolMenuItem::CollapseBelow
+        );
+        let wants_support = self.symbols.show && item != SymbolMenuItem::Legend
+            || self.symbols.collapse && is_collapse;
+        if wants_support && !self.symbols.has_support() {
             self.message = Some(String::from("No support values in this tree"));
+        }
+    }
+
+    /// Collapses or restores weak branches to match the collapse settings,
+    /// keeping the selection.
+    pub(super) fn apply_collapse(&mut self) {
+        let rule = self.symbols.collapse_rule();
+        if rule.as_ref() == self.view.collapse_rule() {
+            return;
+        }
+        let source = self.view.source_id(self.cursor);
+        match self.view.set_collapse(rule.clone()) {
+            Ok(count) => {
+                self.clades = self.view.named_clades();
+                self.layout_version += 1;
+                self.go_to_node(self.view.collapsed_id(source));
+                self.message = Some(match rule {
+                    Some(_) => format!(
+                        "Collapsed {count} branches below {}",
+                        self.symbols.collapse_label()
+                    ),
+                    None => String::from("Collapsed branches restored"),
+                });
+            }
+            Err(e) => {
+                self.symbols.collapse = false;
+                self.message = Some(format!("{e:#}"));
+            }
+        }
+    }
+
+    fn handle_collapse_text_key(&mut self, key: KeyEvent) {
+        let Overlay::CollapseText(input) = &mut self.overlay else {
+            return;
+        };
+        let item = SYMBOL_MENU
+            .iter()
+            .position(|i| *i == SymbolMenuItem::CollapseBelow)
+            .unwrap_or(0);
+        match key.code {
+            KeyCode::Esc => self.overlay = Overlay::Symbols(item),
+            KeyCode::Enter => {
+                let text = input.clone();
+                match self.symbols.set_collapse_text(&text) {
+                    Ok(()) => {
+                        self.overlay = Overlay::Symbols(item);
+                        self.apply_collapse();
+                    }
+                    Err(e) => self.message = Some(format!("{e:#}")),
+                }
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+            _ => (),
         }
     }
 
@@ -912,10 +987,11 @@ impl<'a> App<'a> {
             KeyCode::Esc => self.overlay = Overlay::Symbols(item),
             KeyCode::Enter => {
                 let text = input.clone();
-                match self.symbols.set_text(&text, self.view.tree()) {
+                match self.symbols.set_text(&text, self.view.source_tree()) {
                     Ok(()) => {
                         self.message = Some(format!("Node symbols: {}", self.symbols.scheme()));
                         self.overlay = Overlay::Symbols(item);
+                        self.apply_collapse();
                     }
                     Err(e) => self.message = Some(format!("{e:#}")),
                 }
@@ -1921,7 +1997,8 @@ impl<'a> App<'a> {
     /// Names the values in support labels such as `82.1/99`; empty names
     /// keep the guessed ones.
     pub(super) fn set_support_names(&mut self, names: Vec<String>) {
-        self.symbols.set_support_names(names, self.view.tree());
+        self.symbols
+            .set_support_names(names, self.view.source_tree());
         self.layers = Layers::for_tree(
             self.view.tree(),
             Some(&self.layers),
@@ -1929,13 +2006,18 @@ impl<'a> App<'a> {
         );
     }
 
-    fn show(&mut self, view: TreeView) {
+    fn show(&mut self, mut view: TreeView) {
+        self.symbols.refresh(view.tree());
+        if let Some(rule) = self.symbols.collapse_rule()
+            && let Err(e) = view.set_collapse(Some(rule))
+        {
+            self.message = Some(format!("{e:#}"));
+        }
         self.layers = Layers::for_tree(
             view.tree(),
             Some(&self.layers),
             self.symbols.support_names(),
         );
-        self.symbols.refresh(view.tree());
         if self.scale == TreeScale::Height && !view.has_heights()
             || self.scale == TreeScale::Length && !view.has_lengths()
         {
@@ -2709,5 +2791,51 @@ mod test {
         app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
         app.handle_key(key(KeyCode::Char('y')));
         assert_eq!(app.overlay, Overlay::Symbols(0));
+    }
+
+    #[test]
+    fn test_collapse_menu() {
+        let files = [PathBuf::from("tests/files/trees/support.nwk")];
+        let mut app = app(&files);
+        let rows = app.view.row_count();
+        let collapse = SYMBOL_MENU
+            .iter()
+            .position(|i| *i == SymbolMenuItem::Collapse)
+            .unwrap();
+        app.overlay = Overlay::Symbols(collapse);
+        // On with the weak cutoff, 50, which keeps UFboot 50.
+        app.handle_key(key(KeyCode::Enter));
+        assert!(app.view.is_collapsed());
+        assert_eq!(app.view.collapsed_count(), 0);
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.view.collapsed_count(), 1);
+        assert_eq!(app.view.row_count(), rows);
+        // Step the cutoff up to 85: UFboot 80 goes too.
+        for _ in 0..6 {
+            app.handle_key(key(KeyCode::Right));
+        }
+        assert_eq!(app.symbols.collapse_cutoff(), 85.0);
+        assert_eq!(app.view.collapsed_count(), 2);
+        // Typed cutoffs apply.
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Overlay::CollapseText(String::from("85")));
+        app.handle_key(key(KeyCode::Backspace));
+        app.handle_key(key(KeyCode::Backspace));
+        for c in "97".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.view.collapsed_count(), 3);
+        // Rooting keeps the collapse.
+        app.overlay = Overlay::None;
+        app.root_at_midpoint();
+        assert!(app.view.is_collapsed());
+        app.restore_root();
+        assert_eq!(app.view.collapsed_count(), 3);
+        // Off restores every branch.
+        app.overlay = Overlay::Symbols(collapse);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(!app.view.is_collapsed());
     }
 }

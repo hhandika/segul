@@ -28,6 +28,11 @@ pub(crate) enum TreeSubcommand {
     Summary(TreeSummaryArgs),
     #[command(about = "Rename tip labels in tree files", name = "rename")]
     Rename(TreeRenameArgs),
+    #[command(
+        about = "Collapse weakly supported branches into polytomies",
+        name = "collapse"
+    )]
+    Collapse(TreeCollapseArgs),
     #[command(about = "Manage the geologic timescale chart", name = "timescale")]
     Timescale {
         #[command(subcommand)]
@@ -515,4 +520,69 @@ pub(crate) struct TreeRenameArgs {
     pub(crate) strip_annotations: bool,
     #[arg(long = "gzip", help = "Gzip-compress output tree files")]
     pub(crate) gzip: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct TreeCollapseArgs {
+    #[command(flatten)]
+    pub(crate) io: IOArgs,
+    #[arg(
+        short = 'f',
+        long = "input-format",
+        value_name = "TREE INPUT FORMAT",
+        help = "Specify input tree format",
+        default_value = "auto",
+        value_parser = builder::PossibleValuesParser::new([
+            "auto", "newick", "enewick", "nexus", "phyloxml", "nexml",
+        ])
+        .map(|x| x.parse::<TreeFmt>().expect("Invalid tree input format")),
+    )]
+    pub(crate) input_fmt: TreeFmt,
+    #[arg(
+        short = 'F',
+        long = "output-format",
+        value_name = "TREE OUTPUT FORMAT",
+        help = "Specify output tree format",
+        default_value = "newick",
+        value_parser = builder::PossibleValuesParser::new([
+            "newick", "enewick", "nexus", "phyloxml", "nexml",
+        ])
+        .map(|x| x.parse::<TreeOutputFmt>().expect("Invalid tree output format")),
+    )]
+    pub(crate) output_fmt: TreeOutputFmt,
+    #[arg(short, long, help = "Output path", default_value = "Tree-Collapse")]
+    pub(crate) output: PathBuf,
+    #[arg(
+        short = 'c',
+        long = "cutoff",
+        value_name = "CUTOFF",
+        help = "Collapse branches with support below this value, e.g. 70 or 0.95",
+        value_parser = parse_cutoff,
+    )]
+    pub(crate) cutoff: f64,
+    #[arg(
+        long = "support-value",
+        value_name = "NAME",
+        help = "Value to compare in labels such as 82.1/99, e.g. SH-aLRT. Default: UFboot or the first"
+    )]
+    pub(crate) support_value: Option<String>,
+    #[arg(
+        long = "no-translate",
+        help = "Omit NEXUS TRANSLATE block when writing NEXUS trees"
+    )]
+    pub(crate) no_translate: bool,
+    #[arg(
+        long = "strip-annotations",
+        help = "Strip bracket annotations and comments from output trees"
+    )]
+    pub(crate) strip_annotations: bool,
+    #[arg(long = "gzip", help = "Gzip-compress output tree files")]
+    pub(crate) gzip: bool,
+}
+
+fn parse_cutoff(text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| format!("Invalid support cutoff: {text}"))
 }

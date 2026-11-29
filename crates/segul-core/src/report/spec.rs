@@ -52,6 +52,8 @@ pub enum TaskKind {
     SequenceTranslate,
     #[serde(rename = "sequence.transpose")]
     SequenceTranspose,
+    #[serde(rename = "tree.collapse")]
+    TreeCollapse,
     #[serde(rename = "tree.convert")]
     TreeConvert,
     #[serde(rename = "tree.infer")]
@@ -87,6 +89,7 @@ impl TaskKind {
             Self::SequenceRename => "sequence.rename",
             Self::SequenceTranslate => "sequence.translate",
             Self::SequenceTranspose => "sequence.transpose",
+            Self::TreeCollapse => "tree.collapse",
             Self::TreeConvert => "tree.convert",
             Self::TreeInfer => "tree.infer",
             Self::TreeRename => "tree.rename",
@@ -118,6 +121,7 @@ impl TaskKind {
             Self::SequenceRename => "Sequence ID renaming",
             Self::SequenceTranslate => "Sequence translation",
             Self::SequenceTranspose => "Sequence transposition",
+            Self::TreeCollapse => "Tree branch collapsing",
             Self::TreeConvert => "Tree format conversion",
             Self::TreeInfer => "Tree inference",
             Self::TreeRename => "Tree tip renaming",
@@ -166,6 +170,7 @@ impl FromStr for TaskKind {
             "sequence.rename" => Ok(Self::SequenceRename),
             "sequence.translate" => Ok(Self::SequenceTranslate),
             "sequence.transpose" => Ok(Self::SequenceTranspose),
+            "tree.collapse" => Ok(Self::TreeCollapse),
             "tree.convert" => Ok(Self::TreeConvert),
             "tree.infer" => Ok(Self::TreeInfer),
             "tree.rename" => Ok(Self::TreeRename),
@@ -175,7 +180,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 24 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all 25 SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),
@@ -199,6 +204,7 @@ pub enum TaskParameters {
     SequenceRename(SequenceRenameParams),
     SequenceTranslate(SequenceTranslateParams),
     SequenceTranspose(SequenceTransposeParams),
+    TreeCollapse(TreeCollapseParams),
     TreeConvert(TreeConvertParams),
     TreeInfer(TreeInferParams),
     TreeRename(TreeRenameParams),
@@ -231,6 +237,7 @@ impl TaskParameters {
             TaskKind::SequenceRename => Self::SequenceRename(serde_json::from_value(v)?),
             TaskKind::SequenceTranslate => Self::SequenceTranslate(serde_json::from_value(v)?),
             TaskKind::SequenceTranspose => Self::SequenceTranspose(serde_json::from_value(v)?),
+            TaskKind::TreeCollapse => Self::TreeCollapse(serde_json::from_value(v)?),
             TaskKind::TreeConvert => Self::TreeConvert(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeRename => Self::TreeRename(serde_json::from_value(v)?),
@@ -263,6 +270,7 @@ impl TaskParameters {
             Self::SequenceRename(p) => serde_json::to_value(p),
             Self::SequenceTranslate(p) => serde_json::to_value(p),
             Self::SequenceTranspose(p) => serde_json::to_value(p),
+            Self::TreeCollapse(p) => serde_json::to_value(p),
             Self::TreeConvert(p) => serde_json::to_value(p),
             Self::TreeInfer(p) => serde_json::to_value(p),
             Self::TreeRename(p) => serde_json::to_value(p),
@@ -537,6 +545,17 @@ pub struct SequenceTransposeParams {
 pub struct TreeConvertParams {
     pub input_format: String,
     pub output_format: String,
+    pub translate: bool,
+    pub strip_annotations: bool,
+    pub gzip: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeCollapseParams {
+    pub input_format: String,
+    pub output_format: String,
+    pub cutoff: f64,
+    pub support_value: Option<String>,
     pub translate: bool,
     pub strip_annotations: bool,
     pub gzip: bool,

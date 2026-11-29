@@ -259,6 +259,12 @@ impl SupportParts {
         self.names.iter().position(|n| n.eq_ignore_ascii_case(name))
     }
 
+    /// Index of the value read when none is chosen: UFboot, or else the
+    /// first.
+    pub fn default_part(&self) -> usize {
+        self.index_of("UFboot").unwrap_or(0)
+    }
+
     /// Whether every value of part `index` is between 0 and 1.
     pub fn is_fraction(&self, index: usize) -> bool {
         self.fractions.get(index).copied().unwrap_or(false)

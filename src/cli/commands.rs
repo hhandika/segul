@@ -29,6 +29,7 @@ use super::maf::summary::MafSummaryParser;
 use super::report::{ReportCliParser, RunCliParser};
 use super::sequence::addition::AdditionParser;
 use super::sequence::filter::SequenceFilterParser;
+use super::tree::collapse::TreeCollapseParser;
 use super::tree::convert::TreeConvertParser;
 use super::tree::infer::TreeInferParser;
 use super::tree::rename::TreeRenameParser;
@@ -134,6 +135,7 @@ fn match_tree_subcommand(subcommand: &TreeSubcommand, ctx: &ReportContext) {
         TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx),
         TreeSubcommand::Summary(args) => TreeSummaryParser::new(args).summarize(ctx),
         TreeSubcommand::Rename(args) => TreeRenameParser::new(args).rename(ctx),
+        TreeSubcommand::Collapse(args) => TreeCollapseParser::new(args).collapse(ctx),
         TreeSubcommand::Timescale { action } => TimescaleParser::new(action).run(),
     };
 }

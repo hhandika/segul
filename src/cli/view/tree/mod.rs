@@ -91,6 +91,10 @@ impl<'a> TreeViewParser<'a> {
         }
         symbols.shape = NodeShape::parse(&args.node_shape);
         symbols.show_legend = args.legend;
+        if let Some(cutoff) = args.collapse {
+            symbols.set_collapse_cutoff(cutoff);
+            app.apply_collapse();
+        }
     }
 
     // The timescale is only loaded for dated trees. Auto mode also checks

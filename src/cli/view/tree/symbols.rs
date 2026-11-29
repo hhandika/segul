@@ -1,7 +1,9 @@
 //! Node support symbols: filled for strong support, open for weak, none
-//! below the weak cutoff, plus where the legend sits.
+//! below the weak cutoff, plus where the legend sits and which weak
+//! branches are collapsed.
 
-use anyhow::Result;
+use anyhow::{Result, bail};
+use segul_core::core::tree::collapse::CollapseRule;
 use segul_core::core::tree::support::{
     SupportClass, SupportClassifier, SupportParts, SupportScheme, node_support,
 };
@@ -23,9 +25,11 @@ pub(super) enum SymbolMenuItem {
     Shape,
     Legend,
     Corner,
+    Collapse,
+    CollapseBelow,
 }
 
-pub(super) const SYMBOL_MENU: [SymbolMenuItem; 9] = [
+pub(super) const SYMBOL_MENU: [SymbolMenuItem; 11] = [
     SymbolMenuItem::Show,
     SymbolMenuItem::Scheme,
     SymbolMenuItem::Value,
@@ -35,6 +39,8 @@ pub(super) const SYMBOL_MENU: [SymbolMenuItem; 9] = [
     SymbolMenuItem::Shape,
     SymbolMenuItem::Legend,
     SymbolMenuItem::Corner,
+    SymbolMenuItem::Collapse,
+    SymbolMenuItem::CollapseBelow,
 ];
 
 /// Shape of node symbols.
@@ -143,6 +149,10 @@ pub(super) struct SymbolState {
     names: Vec<String>,
     // Value custom cutoffs compare.
     part: usize,
+    /// Whether weak branches are collapsed.
+    pub(super) collapse: bool,
+    // Collapse cutoff, or the weak cutoff until one is set.
+    collapse_cutoff: Option<f64>,
 }
 
 impl SymbolState {
@@ -157,6 +167,8 @@ impl SymbolState {
             has_support: has_support(tree),
             names: Vec::new(),
             part: 0,
+            collapse: false,
+            collapse_cutoff: None,
         }
     }
 
@@ -300,6 +312,74 @@ impl SymbolState {
         Ok(())
     }
 
+    /// Branches below this value are collapsed, on the tree's scale.
+    pub(super) fn collapse_cutoff(&self) -> f64 {
+        self.collapse_cutoff.unwrap_or_else(|| self.cutoffs().0)
+    }
+
+    /// Rule for collapsing weak branches on the value the symbols read,
+    /// when collapsing is on and the tree has support.
+    pub(super) fn collapse_rule(&self) -> Option<CollapseRule> {
+        (self.collapse && self.has_support).then(|| {
+            CollapseRule::new(self.collapse_cutoff()).with_part_index(self.collapse_part())
+        })
+    }
+
+    /// Collapse cutoff with the value it reads, such as `70 (UFboot)`.
+    pub(super) fn collapse_label(&self) -> String {
+        let names = self.part_names();
+        let cutoff = self.collapse_cutoff();
+        match names.get(self.collapse_part()) {
+            Some(name) if names.len() > 1 => format!("{cutoff} ({name})"),
+            _ => cutoff.to_string(),
+        }
+    }
+
+    // Value the collapse compares: the one the symbols read, or UFboot or
+    // the first with symbols off.
+    fn collapse_part(&self) -> usize {
+        if self.show {
+            self.classifier.part()
+        } else {
+            self.classifier.parts().default_part()
+        }
+    }
+
+    /// Moves the collapse cutoff one step and turns collapsing on.
+    pub(super) fn step_collapse(&mut self, forward: bool) {
+        let parts = self.classifier.parts();
+        let step = if parts.is_fraction(self.collapse_part()) {
+            FRACTION_STEP
+        } else {
+            PERCENT_STEP
+        };
+        let next = self.collapse_cutoff() + if forward { step } else { -step };
+        let rounded = ((next.max(0.0) / step).round() * step * 1e6).round() / 1e6;
+        self.collapse_cutoff = Some(rounded);
+        self.collapse = true;
+    }
+
+    /// Collapse cutoff typed as a number, which turns collapsing on.
+    pub(super) fn set_collapse_text(&mut self, text: &str) -> Result<()> {
+        let cutoff = text
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite() && *v >= 0.0);
+        let Some(cutoff) = cutoff else {
+            bail!("Invalid collapse cutoff: {text}");
+        };
+        self.collapse_cutoff = Some(cutoff);
+        self.collapse = true;
+        Ok(())
+    }
+
+    /// Collapses branches below `cutoff`.
+    pub(super) fn set_collapse_cutoff(&mut self, cutoff: f64) {
+        self.collapse_cutoff = Some(cutoff);
+        self.collapse = true;
+    }
+
     pub(super) fn cycle_shape(&mut self) {
         self.shape = self.shape.next();
     }
@@ -392,5 +472,39 @@ mod test {
         // SH-aLRT with UFboot needs the SH-aLRT name, so it reads UFboot.
         state.set_scheme(SupportScheme::AlrtUfBoot, &tree);
         assert_eq!(state.part_name(), "UFboot");
+    }
+
+    #[test]
+    fn test_collapse() {
+        let tree = parse_tree_str("((A,B)90/99,(C,D)70/96,(E,F)85/80);").unwrap();
+        let mut state = SymbolState::new(&tree);
+        assert_eq!(state.collapse_rule(), None);
+        state.set_collapse_cutoff(95.0);
+        // UFboot with symbols off.
+        assert_eq!(state.collapse_label(), "95 (UFboot)");
+        state.step_collapse(false);
+        assert_eq!(state.collapse_cutoff(), 90.0);
+        assert_eq!(
+            state.collapse_rule(),
+            Some(CollapseRule::new(90.0).with_part_index(1))
+        );
+        // The value the symbols read once they show.
+        state.show = true;
+        state.set_scheme(
+            SupportScheme::Custom {
+                weak: 50.0,
+                strong: 80.0,
+            },
+            &tree,
+        );
+        assert_eq!(state.collapse_label(), "90 (SH-aLRT)");
+        assert!(state.set_collapse_text("x").is_err());
+        assert!(state.set_collapse_text("75").is_ok());
+        assert_eq!(state.collapse_cutoff(), 75.0);
+
+        let plain = parse_tree_str("((A,B),C);").unwrap();
+        let mut state = SymbolState::new(&plain);
+        state.collapse = true;
+        assert_eq!(state.collapse_rule(), None);
     }
 }

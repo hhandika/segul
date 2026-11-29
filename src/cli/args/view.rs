@@ -208,6 +208,20 @@ pub(crate) struct ViewTreeArgs {
     pub(crate) support_labels: Vec<String>,
     #[arg(long, help = "Show the legend")]
     pub(crate) legend: bool,
+    #[arg(
+        long,
+        value_name = "CUTOFF",
+        help = "Collapse branches with support below this value, e.g. 70 or 0.95",
+        value_parser = parse_collapse,
+    )]
+    pub(crate) collapse: Option<f64>,
+}
+
+fn parse_collapse(text: &str) -> Result<f64, String> {
+    text.parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite() && *v >= 0.0)
+        .ok_or_else(|| format!("Invalid collapse cutoff: {text}"))
 }
 
 // Accepts `off` or anything a support scheme reads.

@@ -1,5 +1,6 @@
 //! Phylogenetic tree core operations.
 
+pub mod collapse;
 pub mod convert;
 pub mod estimate;
 pub mod overview;

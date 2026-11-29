@@ -705,6 +705,28 @@ fn execute_task(
                 .transpose_with_report(primary)
         }
         #[cfg(feature = "tree")]
+        (TaskKind::TreeCollapse, TaskParameters::TreeCollapse(p)) => {
+            use crate::core::tree::collapse::{CollapseRule, TreeCollapse};
+            use crate::parser::tree::{TreeFmt, TreeOutputFmt};
+            use crate::writer::tree::TreeWriteOptions;
+            let input_fmt: TreeFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
+            let output_fmt: TreeOutputFmt = p.output_format.parse().map_err(anyhow::Error::msg)?;
+            let mut rule = CollapseRule::new(p.cutoff);
+            if let Some(name) = &p.support_value {
+                rule = rule.with_part_name(name);
+            }
+            let write_opts = TreeWriteOptions {
+                use_translate: p.translate,
+                write_annotations: !p.strip_annotations,
+                gzip: p.gzip,
+                ..Default::default()
+            };
+            TreeCollapse::new(&input_fmt, &output_fmt, output_dir, &rule)
+                .with_write_options(write_opts)
+                .with_report_context(ctx.clone())
+                .collapse_with_report(primary)
+        }
+        #[cfg(feature = "tree")]
         (TaskKind::TreeConvert, TaskParameters::TreeConvert(p)) => {
             use crate::core::tree::convert::TreeConversion;
             use crate::parser::tree::{ParseOptions, TreeFmt, TreeOutputFmt};

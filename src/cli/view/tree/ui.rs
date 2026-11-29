@@ -230,6 +230,9 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
     if view.is_rerooted() {
         summary.push_str(" · rerooted");
     }
+    if view.is_collapsed() {
+        summary.push_str(&format!(" · {} collapsed", count(view.collapsed_count())));
+    }
     if !view.has_lengths() {
         summary.push_str(" · no lengths");
     }
@@ -1203,9 +1206,14 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
                 Span::from("  Enter apply · empty for auto · Esc cancel").dim(),
             ])
         }
-        Overlay::CutoffText(input) => {
+        Overlay::CutoffText(input) | Overlay::CollapseText(input) => {
+            let prompt = if matches!(app.overlay, Overlay::CollapseText(_)) {
+                " Collapse branches below: "
+            } else {
+                " Support cutoffs (weak,strong): "
+            };
             let mut spans = vec![
-                Span::from(" Support cutoffs (weak,strong): ").fg(palette.accent),
+                Span::from(prompt).fg(palette.accent),
                 Span::from(format!("{input}▏")),
             ];
             match &app.message {
@@ -1660,6 +1668,12 @@ fn render_legend(frame: &mut Frame, canvas: Rect, app: &App, palette: &TreePalet
             Span::from(format!(" {name}")),
         ]));
     }
+    if app.view.is_collapsed() {
+        lines.push(Line::from(vec![
+            Span::from("Collapsed < ").dim(),
+            Span::from(app.symbols.collapse_label()),
+        ]));
+    }
     if lines.is_empty() {
         return;
     }
@@ -1715,6 +1729,12 @@ fn render_symbols_menu(
             SymbolMenuItem::Legend => format!("{} Show legend", check(symbols.show_legend)),
             SymbolMenuItem::Corner => {
                 format!("    Legend place: {}", symbols.legend_corner.label())
+            }
+            SymbolMenuItem::Collapse => {
+                format!("{} Collapse weak branches", check(symbols.collapse))
+            }
+            SymbolMenuItem::CollapseBelow => {
+                format!("    Collapse below: {}", symbols.collapse_label())
             }
         }
     };

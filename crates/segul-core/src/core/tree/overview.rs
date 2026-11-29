@@ -87,8 +87,9 @@ pub fn overview_kinds(view: &TreeView) -> Vec<OverviewKind> {
     if view.has_lengths() {
         kinds.push(OverviewKind::BranchLengths);
     }
-    let tree = view.tree();
-    if !support_values(tree).is_empty() {
+    // Collapsed branches still count, so support plots describe the tree
+    // as read.
+    if !support_values(view.source_tree()).is_empty() {
         kinds.push(OverviewKind::Support);
     }
     if view.has_heights() {
@@ -212,7 +213,7 @@ pub fn overview_plot(
             }
         }
         OverviewKind::Support => {
-            let values = support_values(view.tree());
+            let values = support_values(view.source_tree());
             let Some(range) = value_range(&values) else {
                 return empty;
             };
@@ -229,7 +230,7 @@ pub fn overview_plot(
                 hi: range.1,
                 note: {
                     let share = below as f64 * 100.0 / values.len() as f64;
-                    match support_part(view.tree()) {
+                    match support_part(view.source_tree()) {
                         (_, Some(name)) => format!("{name} · {share:.0}% below {cutoff}"),
                         (_, None) => format!("{share:.0}% below {cutoff}"),
                     }
@@ -331,7 +332,7 @@ fn support_part(tree: &Tree) -> (usize, Option<String>) {
     if parts.len() < 2 {
         return (0, None);
     }
-    let index = parts.index_of("UFboot").unwrap_or(0);
+    let index = parts.default_part();
     (index, Some(parts.names()[index].clone()))
 }
 
