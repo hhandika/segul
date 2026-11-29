@@ -11,13 +11,12 @@ use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent,
 use ratatui::layout::{Position, Rect};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_kinds};
 use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
-use segul_core::core::tree::view::{
-    Ladder, Segment, TreeScale, TreeView, count_trees, read_tree_at,
-};
+use segul_core::core::tree::view::{Ladder, TreeScale, TreeView, count_trees, read_tree_at};
 use segul_core::parser::tree::{NodeId, TreeFmt};
 use segul_core::timescale::Rank;
 
 use super::layers::Layers;
+use super::lines::LineLayout;
 use super::timescale::{MENU, MenuItem, TimescaleState};
 use super::units::{BarValues, UnitChoice, age_symbol, duration_symbol};
 
@@ -252,9 +251,14 @@ pub(super) struct App<'a> {
     pub(super) should_quit: bool,
     /// Rows and columns of the canvas in the last draw.
     pub(super) canvas_rows: usize,
+    pub(super) canvas_lines: usize,
     pub(super) canvas_cols: usize,
     /// Changes whenever rows change, so cached drawings can be refreshed.
     pub(super) layout_version: u64,
+    // Canvas lines of rows and nodes, with the layout version and spacing
+    // they were made for.
+    line_layout: LineLayout,
+    line_key: (u64, usize),
     /// Overview strip with the width, layout version, and mode it was made
     /// for.
     pub(super) overview: Option<(usize, u64, OverviewKind, OverviewPlot)>,
@@ -275,6 +279,7 @@ impl<'a> App<'a> {
         let scale = default_scale(&view);
         let tip_format = TipFormat::default();
         let name_width = fit_name_width(&view, &tip_format);
+        let line_layout = LineLayout::new(&view, 1);
         let mut app = Self {
             files,
             file_index: 0,
@@ -323,8 +328,11 @@ impl<'a> App<'a> {
             clipboard: None,
             should_quit: false,
             canvas_rows: 1,
+            canvas_lines: 1,
             canvas_cols: 1,
             layout_version: 0,
+            line_layout,
+            line_key: (0, 1),
             overview: None,
             overview_mode: OverviewKind::Profile,
             width_factor: 1.0,
@@ -425,6 +433,20 @@ impl<'a> App<'a> {
         let usable = self.virtual_cols().saturating_sub(2) as f64;
         let fraction = if span > 0.0 { (x - lo) / span } else { 1.0 };
         1 + (fraction * usable).round() as isize - self.left_col as isize
+    }
+
+    /// Lays out canvas lines again when rows or their spacing changed.
+    pub(super) fn refresh_lines(&mut self) {
+        let key = (self.layout_version, self.row_lines);
+        if self.line_key != key {
+            self.line_layout = LineLayout::new(&self.view, self.row_lines);
+            self.line_key = key;
+        }
+    }
+
+    /// Canvas lines of rows and nodes, as of the last refresh.
+    pub(super) fn lines(&self) -> &LineLayout {
+        &self.line_layout
     }
 
     pub(super) fn cursor_row(&self) -> usize {
@@ -1224,11 +1246,16 @@ impl<'a> App<'a> {
     }
 
     fn scroll_to_cursor(&mut self) {
-        let row = self.cursor_row();
-        if row < self.top_row {
-            self.top_row = row;
-        } else if row >= self.top_row + self.canvas_rows {
-            self.top_row = row + 1 - self.canvas_rows;
+        self.refresh_lines();
+        let lines = self.lines();
+        let line = lines
+            .node(self.cursor)
+            .unwrap_or_else(|| lines.row(self.cursor_row()));
+        let height = self.canvas_lines.max(1);
+        if line < lines.row(self.top_row) {
+            self.top_row = lines.row_at(line);
+        } else if line >= lines.row(self.top_row) + height {
+            self.top_row = lines.first_row_from(line + 1 - height);
         }
         let col = self.column(self.view.x(self.cursor, self.scale));
         let visible = self.tree_cols() as isize;
@@ -1241,8 +1268,11 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn clamp_scroll(&mut self) {
-        let rows = self.view.row_count();
-        self.top_row = self.top_row.min(rows.saturating_sub(self.canvas_rows));
+        self.refresh_lines();
+        let lines = self.lines();
+        // The last lines fill the view, without blank space below.
+        let last_top = lines.first_row_from(lines.total().saturating_sub(self.canvas_lines.max(1)));
+        self.top_row = self.top_row.min(last_top);
         let max_left = self.virtual_cols().saturating_sub(self.tree_cols());
         self.left_col = self.left_col.min(max_left);
     }
@@ -1644,50 +1674,44 @@ impl<'a> App<'a> {
     // branch picks the node it leads to; one on the line joining clades
     // picks their parent. Clicking the cursor again folds or unfolds it.
     fn click_canvas(&mut self, at: Position) {
+        self.refresh_lines();
         let canvas = self.areas.canvas;
-        let row = self.top_row + (at.y - canvas.y) as usize / self.row_lines;
-        if row >= self.view.row_count() {
+        let lines = self.lines();
+        let line = lines.row(self.top_row) + (at.y - canvas.y) as usize;
+        let row = lines.row_at(line);
+        if row >= self.view.row_count() || line >= lines.total() {
             self.clear_selection();
             return;
         }
         let col = (at.x - canvas.x) as isize;
-        let nearest = self
-            .view
-            .segments(row, 1, self.scale)
+        let tree = self.view.tree();
+        // Nodes on the clicked line, and lines joining clades across it.
+        let nearest = lines
+            .nodes_near(&self.view, row, row + 2)
             .into_iter()
-            .filter_map(|s| match s {
-                Segment::Branch {
-                    node,
-                    row: branch_row,
-                    from,
-                    to,
-                    ..
-                } => {
-                    if branch_row != row {
-                        return None;
-                    }
-                    let (start, end) = (self.column(from), self.column(to));
+            .flat_map(|node| {
+                let x = self.view.x(node, self.scale);
+                let mut hits = Vec::new();
+                if lines.node(node) == Some(line) {
+                    let end = self.column(x);
+                    let start = tree
+                        .parent(node)
+                        .map_or(end - 1, |p| self.column(self.view.x(p, self.scale)));
                     // Labels follow tips, so clicks on them pick the tip.
-                    let distance = if self.view.tree().is_leaf(node) && col > end {
+                    let distance = if tree.is_leaf(node) && col > end {
                         0
                     } else {
                         span_distance(col, start.min(end), start.max(end))
                     };
-                    Some((distance, (col - end).abs(), node))
+                    hits.push((distance, (col - end).abs(), node));
                 }
-                Segment::Connector {
-                    node,
-                    x,
-                    top,
-                    bottom,
-                    ..
-                } => {
-                    if !(top..=bottom).contains(&row) {
-                        return None;
-                    }
+                if let Some((top, bottom)) = lines.children(&self.view, node)
+                    && (top..=bottom).contains(&line)
+                {
                     let x = self.column(x);
-                    Some(((col - x).abs(), (col - x).abs(), node))
+                    hits.push(((col - x).abs(), (col - x).abs(), node));
                 }
+                hits
             })
             // Ties go to the node nearest the click, so a click on a node
             // picks it rather than the branches starting there.
@@ -1935,6 +1959,7 @@ mod test {
     fn app(files: &[PathBuf]) -> App<'_> {
         let mut app = App::new(files, TreeFmt::Auto, TreeView::new(open(&files[0])));
         app.canvas_rows = 3;
+        app.canvas_lines = 3;
         app.canvas_cols = 60;
         app
     }
@@ -2143,9 +2168,10 @@ mod test {
         assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_A"));
 
         // A click in the middle of a branch picks the clade it leads to.
-        app.areas.canvas = Rect::new(0, 0, 60, 5);
+        app.areas.canvas = Rect::new(0, 0, 60, 12);
         app.canvas_cols = 60;
         app.canvas_rows = 5;
+        app.canvas_lines = 12;
         app.top_row = 0;
         app.clear_selection();
         let clade = app.view.tree().parent(app.view.row_node(0)).unwrap();
@@ -2159,8 +2185,11 @@ mod test {
                 modifiers: KeyModifiers::NONE,
             });
         };
-        let row = app.view.row_of(clade).unwrap() as u16;
-        click(&mut app, (from + to) / 2, row);
+        app.refresh_lines();
+        let line_of = |app: &App, node| app.lines().node(node).unwrap() as u16;
+        // A, then the clade of A and B on its own line, then B.
+        assert_eq!(line_of(&app, clade), 1);
+        click(&mut app, (from + to) / 2, 1);
         assert!(app.is_selected);
         assert_eq!(app.cursor, clade);
         // The line joining the root's clades picks the root.
@@ -2169,8 +2198,22 @@ mod test {
         // A click on a node picks it, not the branches starting there.
         let primates = app.view.tree().parent(app.view.row_node(3)).unwrap();
         let at = app.column(app.view.x(primates, app.scale));
-        click(&mut app, at, 3);
+        let primates_line = line_of(&app, primates);
+        click(&mut app, at, primates_line);
         assert_eq!(app.cursor, primates);
+        // Blank lines below the last tip pick nothing.
+        click(&mut app, at, primates_line + 4);
+        assert!(!app.is_selected);
+
+        // With two lines per row, the clade still sits midway between A
+        // and B, and clicks there pick it.
+        app.row_lines = 2;
+        app.refresh_lines();
+        assert_eq!(line_of(&app, clade), 1);
+        click(&mut app, (from + to) / 2, 1);
+        assert_eq!(app.cursor, clade);
+        click(&mut app, (from + to) / 2, 0);
+        assert!(!app.is_selected);
     }
 
     #[test]
@@ -2370,6 +2413,24 @@ mod test {
         app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
         app.handle_key(key(KeyCode::Char('0')));
         assert_eq!(app.scale_bar_length, None);
+    }
+
+    #[test]
+    fn test_scroll_keeps_cursor_in_view() {
+        let files = [PathBuf::from("tests/files/trees/caterpillar.nwk")];
+        let mut app = app(&files);
+        app.canvas_lines = 4;
+        let rows = app.view.row_count();
+        for row in (0..rows).chain((0..rows).rev()) {
+            app.set_cursor(app.view.row_node(row));
+            let lines = app.lines();
+            let (top, line) = (lines.row(app.top_row), lines.row(row));
+            assert!(top <= line && line < top + 4, "row {row}");
+        }
+        // The view never scrolls past the last line.
+        app.scroll_rows(rows as isize);
+        let lines = app.lines();
+        assert!(lines.total() - lines.row(app.top_row) <= 4 + 1);
     }
 
     #[test]

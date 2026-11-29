@@ -1,6 +1,7 @@
 //! Interactive tree viewer in the terminal.
 mod app;
 mod layers;
+mod lines;
 mod timescale;
 mod ui;
 mod units;

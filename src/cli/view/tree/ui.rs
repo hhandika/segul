@@ -13,7 +13,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::color::{Colormap, Rgb, Theme, blend};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
-use segul_core::core::tree::view::{Segment, TreeScale};
+use segul_core::core::tree::view::TreeScale;
 use segul_core::helper::types::DataType;
 use segul_core::parser::tree::Rootedness;
 use segul_core::timescale::Rank;
@@ -69,16 +69,17 @@ impl TreePalette {
             (Theme::Dark, false) => Color::Cyan,
             _ => to_color(source.accent, is_truecolor),
         };
+        let background = match theme {
+            Theme::Dark => Rgb::new(0x1E, 0x1E, 0x1E),
+            Theme::Light => Rgb::WHITE,
+        };
         Self {
             accent,
             tertiary: to_color(source.tertiary, is_truecolor),
             bar: to_color(source.gap, is_truecolor),
             colormap,
             is_truecolor,
-            background: match theme {
-                Theme::Dark => Rgb::new(0x1E, 0x1E, 0x1E),
-                Theme::Light => Rgb::WHITE,
-            },
+            background,
         }
     }
 
@@ -156,9 +157,14 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     };
 
     app.refresh_bar_extent();
-    app.canvas_rows = (canvas.height as usize / app.row_lines).max(1);
+    app.refresh_lines();
+    app.canvas_lines = canvas.height as usize;
     app.canvas_cols = canvas.width as usize;
     app.clamp_scroll();
+    app.canvas_rows = app
+        .lines()
+        .rows_in(app.top_row, canvas.height as usize)
+        .max(1);
     app.areas.canvas = canvas;
     app.areas.overview = overview;
     app.areas.sidebar = if app.show_sidebar {
@@ -886,14 +892,16 @@ fn render_canvas(
     let view = &app.view;
     let tree = view.tree();
     let first = app.top_row;
-    let k = app.row_lines;
-    let rows = (area.height as usize / k).min(view.row_count().saturating_sub(first));
+    let layout = app.lines();
+    let top = layout.row(first);
+    let rows = layout.rows_in(first, area.height as usize);
     let width = area.width as usize;
-    let lines = (rows * k).min(area.height as usize);
-    // Canvas line of each row.
-    let line_of = |row: usize| (row - first) * k;
+    let lines = layout.total().saturating_sub(top).min(area.height as usize);
+    // Canvas line of a node, from the top of the view.
+    let line_of = |node| layout.node(node).map_or(-1, |l| l as isize - top as isize);
     let mut canvas = Canvas::new(width, lines);
-    let segments = view.segments(first, rows, app.scale);
+    // Nodes of the rows in view and one row past it, with their ancestors.
+    let nodes = layout.nodes_near(view, first, first + rows + 1);
     let style_of = |node| {
         let mut style = match app.layers.color_at(tree, node) {
             Some(t) => Style::new().fg(palette.colormap_at(t)),
@@ -933,76 +941,66 @@ fn render_canvas(
     }
 
     // Node bars, such as 95% HPD intervals, behind the branches.
-    for segment in &segments {
-        let Segment::Branch { node, row, .. } = *segment else {
+    for &node in &nodes {
+        let line = line_of(node);
+        if !(0..lines as isize).contains(&line) {
             continue;
-        };
+        }
         let Some((name, range)) = app.layers.bar_at(tree, node) else {
             continue;
         };
         let Some((from, to)) = view.interval_x(node, name, range, app.scale) else {
             continue;
         };
-        let y = area.y + line_of(row) as u16;
+        let y = area.y + line as u16;
         for col in app.column(from).max(0)..=app.column(to).min(width as isize - 1) {
             buf[(area.x + col as u16, y)].set_bg(palette.bar);
         }
     }
 
     // Branches and connectors.
-    for segment in &segments {
-        match *segment {
-            Segment::Connector {
-                node,
-                x,
-                top,
-                bottom,
-                ..
-            } => {
-                let col = app.column(x);
-                let style = style_of(node);
-                // Lines of the first and last child, which may lie outside
-                // the view.
-                let top_line = (top as isize - first as isize) * k as isize;
-                let bottom_line = (bottom as isize - first as isize) * k as isize;
-                for y in top_line.max(0)..=bottom_line.min(lines as isize - 1) {
-                    let mut line = 0;
-                    if y > top_line {
-                        line |= UP;
-                    }
-                    if y < bottom_line {
-                        line |= DOWN;
-                    }
-                    canvas.add(col, y as usize, line, style);
+    for &node in &nodes {
+        let style = style_of(node);
+        let x = view.x(node, app.scale);
+        // The line joining the clade's children, whose lines may lie
+        // outside the view.
+        if let Some((top_line, bottom_line)) = layout.children(view, node) {
+            let (top_line, bottom_line) = (
+                top_line as isize - top as isize,
+                bottom_line as isize - top as isize,
+            );
+            let col = app.column(x);
+            for y in top_line.max(0)..=bottom_line.min(lines as isize - 1) {
+                let mut line_bits = 0;
+                if y > top_line {
+                    line_bits |= UP;
                 }
+                if y < bottom_line {
+                    line_bits |= DOWN;
+                }
+                canvas.add(col, y as usize, line_bits, style);
             }
-            Segment::Branch {
-                node,
-                row,
-                from,
-                to,
-                ..
-            } => {
-                let end = app.column(to);
-                // The root gets a one-column stub.
-                let start = if tree.is_root(node) {
-                    end - 1
-                } else {
-                    app.column(from)
-                };
-                let style = style_of(node);
-                for col in start.max(0)..=end.min(width as isize - 1) {
-                    let mut line = 0;
-                    if col > start {
-                        line |= LEFT;
-                    }
-                    if col < end {
-                        line |= RIGHT;
-                    }
-                    if line != 0 {
-                        canvas.add(col, line_of(row), line, style);
-                    }
-                }
+        }
+        let line = line_of(node);
+        if !(0..lines as isize).contains(&line) {
+            continue;
+        }
+        let end = app.column(x);
+        // The root gets a one-column stub.
+        let start = match tree.parent(node) {
+            Some(parent) => app.column(view.x(parent, app.scale)),
+            None => end - 1,
+        };
+        for col in start.max(0)..=end.min(width as isize - 1) {
+            let mut line_bits = 0;
+            if col > start {
+                line_bits |= LEFT;
+            }
+            if col < end {
+                line_bits |= RIGHT;
+            }
+            if line_bits != 0 {
+                canvas.add(col, line as usize, line_bits, style);
             }
         }
     }
@@ -1011,27 +1009,25 @@ fn render_canvas(
     // Layer values on internal branches, right before the node, when they
     // fit on the branch.
     let label_style = Style::new().fg(palette.tertiary);
-    for segment in &segments {
-        let Segment::Branch {
-            node,
-            row,
-            from,
-            to,
-            ..
-        } = *segment
-        else {
+    for &node in &nodes {
+        let Some(parent) = tree.parent(node) else {
             continue;
         };
-        if tree.is_leaf(node) || tree.is_root(node) {
+        if tree.is_leaf(node) {
             continue;
         }
+        let line = line_of(node);
+        if !(0..lines as isize).contains(&line) {
+            continue;
+        }
+        let (from, to) = (view.x(parent, app.scale), view.x(node, app.scale));
         let Some(text) = app.layers.labels(tree, node, app.label_decimals) else {
             continue;
         };
         let (start, end) = (app.column(from), app.column(to));
         let len = text.chars().count() as isize;
         if end - start > len {
-            put_text(buf, area, end - len, line_of(row), &text, label_style);
+            put_text(buf, area, end - len, line as usize, &text, label_style);
         }
     }
 
@@ -1045,9 +1041,9 @@ fn render_canvas(
         .align_tips
         .then(|| app.column(view.x_range(app.scale).1) + 1);
     let leader_style = Style::new().dim();
-    for row in 0..rows {
-        let y = row * k;
-        let node = view.row_node(first + row);
+    for row in first..first + rows {
+        let node = view.row_node(row);
+        let y = layout.row(row) - top;
         let mut col = app.column(view.x(node, app.scale)) + 1;
         if let Some(aligned) = aligned_col {
             while col < aligned {
@@ -1629,11 +1625,16 @@ mod test {
         assert!(text.contains("Layers  1■Support  2□Lengths"));
         assert!(text.contains(" Taxon_A"));
         assert!(text.contains(" Taxon_E"));
-        // Support values sit on their branches.
-        assert!(text.contains("98┴────────────────────────── Taxon_B"));
-        // The root sits midway between its clades.
-        assert!(text.contains("─┤                              ┌─────── Taxon_C"));
+        // Support values sit on their branches, and every clade joins its
+        // children midway along the line linking them, even with two tips.
+        let lines: Vec<&str> = text.lines().collect();
+        let joint = lines.iter().position(|l| l.contains("98┤")).unwrap();
+        assert!(lines[joint - 1].contains("┌─") && lines[joint - 1].contains("Taxon_A"));
+        assert!(lines[joint + 1].contains("└─") && lines[joint + 1].contains("Taxon_B"));
+        let root = lines.iter().position(|l| l.contains("─┤")).unwrap();
+        assert_eq!(root, joint + 2, "{text}");
         assert!(text.contains("85┼"));
+        assert!(!text.contains('┴') && !text.contains('┬'), "{text}");
         // A ruler above the tree and a scale bar below, not a second ruler.
         assert!(text.contains("╵0.0"));
         assert!(!text.contains("╷0.0"));
@@ -1903,12 +1904,16 @@ mod test {
         let mut app = app(&files);
         let palette = palette();
 
-        // Two lines per row put a connector line between tips.
+        // Two lines per row put a line between tips, where their clade
+        // joins, midway along the line linking them.
         app.row_lines = 2;
         app.is_heavy = true;
         let text = screen(&mut app, &palette);
-        assert!(text.contains("98┻━━━━━━━━━━━━━━━━━━━━━━━━━━ Taxon_B"));
-        assert!(text.contains('┃'));
+        let lines: Vec<&str> = text.lines().collect();
+        let joint = lines.iter().position(|l| l.contains("98┫")).unwrap();
+        assert!(lines[joint - 1].contains("┏━") && lines[joint - 1].contains("Taxon_A"));
+        assert!(lines[joint + 1].contains("┗━") && lines[joint + 1].contains("Taxon_B"));
+        assert!(!text.contains("98┻"), "{text}");
 
         app.row_lines = 1;
         app.is_heavy = false;
@@ -1956,7 +1961,7 @@ mod test {
         app.show_scale_bar = false;
         app.label_decimals = Some(1);
         let text = screen(&mut app, &palette);
-        assert!(text.contains("98.0┴"));
+        assert!(text.contains("98.0┤"));
         assert!(text.contains("╵0.00"));
     }
 

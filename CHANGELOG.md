@@ -50,6 +50,7 @@ New Features:
 
 Bug Fixes:
 
+- `segul view tree` joins every clade to the exact middle of the line linking its children, including clades of two tips, instead of on its last child's line. A blank line goes between children only where a clade needs one to be centered. Clicks and scrolling follow the new layout.
 - `segul view tree` draws the scale bar as long as the axis says: its end marks were one column too close together, so short bars looked shorter than their length.
 - `segul run` replays `sequence rename` reports made with `--replace-id` instead of failing, and reports an unknown rename mode as an error.
 - Per-read mean quality scores now round to the nearest integer instead of truncating, and `mean_read_QScore` averages exact per-read means.
