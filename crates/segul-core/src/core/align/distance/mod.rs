@@ -42,6 +42,7 @@ use crate::helper::types::{DataType, InputFmt, SeqMatrix};
 use crate::helper::utils;
 use crate::report::spec::{AlignDistanceParams, DistanceGroupingSpec, TaskKind, canonical};
 use crate::report::{ReportContext, RunReportBuilder, report_path};
+pub use crate::stats::distance::MatrixTriangle;
 use crate::stats::distance::{self, BaseFreqs, DistanceModel, DistanceSummary, PairCounts};
 
 use group::{GroupAssignment, GroupDistances, SampleGrouping};
@@ -53,43 +54,6 @@ const LONG_TMP_DIR: &str = ".pairwise_long_tmp";
 const DEFAULT_PREFIX: &str = "distance";
 /// Locus name of the pooled rows in the long group table.
 const ALL_LOCI: &str = "all";
-
-/// Which part of the distance matrix to write.
-/// The diagonal is always written, see [`MatrixDiagonal`].
-#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
-pub enum MatrixTriangle {
-    /// Write both triangles.
-    #[default]
-    Full,
-    /// Write the lower triangle only. Cells above the diagonal are empty.
-    Lower,
-    /// Write the upper triangle only. Cells below the diagonal are empty.
-    Upper,
-}
-
-impl MatrixTriangle {
-    /// Check whether the cell at row `i` and column `j` is written.
-    fn includes(&self, i: usize, j: usize) -> bool {
-        match self {
-            Self::Full => true,
-            Self::Lower => j <= i,
-            Self::Upper => j >= i,
-        }
-    }
-}
-
-impl std::str::FromStr for MatrixTriangle {
-    type Err = String;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "full" => Ok(Self::Full),
-            "lower" => Ok(Self::Lower),
-            "upper" => Ok(Self::Upper),
-            _ => Err(format!("{} is not a valid matrix triangle", s)),
-        }
-    }
-}
 
 /// What to write on the diagonal of the sample and group matrices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

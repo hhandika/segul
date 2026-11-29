@@ -33,6 +33,7 @@ pub enum ReportStatistics {
     Trim(TrimStats),
     TreeInfer(TreeInferStats),
     TreeSummary(TreeSummaryStats),
+    TreeDistance(TreeDistanceStats),
     Counts(TaskCounts),
     Raw(Value),
 }
@@ -57,6 +58,7 @@ impl ReportStatistics {
             TaskKind::AlignTrim => Self::Trim(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
+            TaskKind::TreeDistance => Self::TreeDistance(serde_json::from_value(v)?),
             _ => match serde_json::from_value::<TaskCounts>(v.clone()) {
                 Ok(counts) => Self::Counts(counts),
                 Err(_) => Self::Raw(v),
@@ -83,6 +85,7 @@ impl ReportStatistics {
             Self::Trim(r) => serde_json::to_value(r),
             Self::TreeInfer(r) => serde_json::to_value(r),
             Self::TreeSummary(r) => serde_json::to_value(r),
+            Self::TreeDistance(r) => serde_json::to_value(r),
             Self::Counts(r) => serde_json::to_value(r),
             Self::Raw(v) => Ok(v.clone()),
         };
@@ -239,6 +242,36 @@ pub struct TreeSummaryStats {
     pub tree_height: Option<f64>,
     pub mcc_log_score: Option<f64>,
     pub per_file: Vec<TreeSummaryFileStats>,
+}
+
+/// Summary statistics for a single tree distance metric.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeDistanceMetricSummary {
+    pub metric: String,
+    pub pairs: usize,
+    pub undefined_pairs: usize,
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+    pub mean: Option<f64>,
+    pub median: Option<f64>,
+    pub sd: Option<f64>,
+}
+
+/// Summary statistics recorded inside `report.json` for `tree.distance`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeDistanceStats {
+    pub mode: String,
+    pub files_a: usize,
+    pub files_b: usize,
+    pub trees_a: usize,
+    pub trees_b: usize,
+    pub trees_burned_in: usize,
+    pub ntax: usize,
+    pub union_ntax: usize,
+    pub rooted: bool,
+    pub allow_partial_taxa: bool,
+    pub mean_shared_taxa: Option<f64>,
+    pub metrics: Vec<TreeDistanceMetricSummary>,
 }
 
 /// Concise counts for transform and utility tasks.

@@ -32,6 +32,7 @@ use super::report::{ReportCliParser, RunCliParser};
 use super::sequence::addition::AdditionParser;
 use super::sequence::filter::SequenceFilterParser;
 use super::tree::convert::TreeConvertParser;
+use super::tree::distance::TreeDistanceParser;
 use super::tree::infer::TreeInferParser;
 use super::tree::summary::TreeSummaryParser;
 use super::view::align::AlignViewParser;
@@ -150,6 +151,7 @@ fn match_tree_subcommand(
 ) {
     match subcommand {
         TreeSubcommand::Convert(args) => TreeConvertParser::new(args).convert(ctx),
+        TreeSubcommand::Distance(args) => TreeDistanceParser::new(args).compute(ctx, device),
         TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx, device),
         TreeSubcommand::Summary(args) => TreeSummaryParser::new(args).summarize(ctx),
     };

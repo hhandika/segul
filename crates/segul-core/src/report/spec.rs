@@ -54,6 +54,8 @@ pub enum TaskKind {
     SequenceTranspose,
     #[serde(rename = "tree.convert")]
     TreeConvert,
+    #[serde(rename = "tree.distance")]
+    TreeDistance,
     #[serde(rename = "tree.infer")]
     TreeInfer,
     #[serde(rename = "tree.summary")]
@@ -86,6 +88,7 @@ impl TaskKind {
             Self::SequenceTranslate => "sequence.translate",
             Self::SequenceTranspose => "sequence.transpose",
             Self::TreeConvert => "tree.convert",
+            Self::TreeDistance => "tree.distance",
             Self::TreeInfer => "tree.infer",
             Self::TreeSummary => "tree.summary",
         }
@@ -116,6 +119,7 @@ impl TaskKind {
             Self::SequenceTranslate => "Sequence translation",
             Self::SequenceTranspose => "Sequence transposition",
             Self::TreeConvert => "Tree format conversion",
+            Self::TreeDistance => "Tree distance",
             Self::TreeInfer => "Tree inference",
             Self::TreeSummary => "Tree summary",
         }
@@ -163,6 +167,7 @@ impl FromStr for TaskKind {
             "sequence.translate" => Ok(Self::SequenceTranslate),
             "sequence.transpose" => Ok(Self::SequenceTranspose),
             "tree.convert" => Ok(Self::TreeConvert),
+            "tree.distance" => Ok(Self::TreeDistance),
             "tree.infer" => Ok(Self::TreeInfer),
             "tree.summary" => Ok(Self::TreeSummary),
             _ => Err(format!("Unknown SEGUL task kind '{}'", s)),
@@ -170,7 +175,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 24 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all 25 SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),
@@ -195,6 +200,7 @@ pub enum TaskParameters {
     SequenceTranslate(SequenceTranslateParams),
     SequenceTranspose(SequenceTransposeParams),
     TreeConvert(TreeConvertParams),
+    TreeDistance(TreeDistanceParams),
     TreeInfer(TreeInferParams),
     TreeSummary(TreeSummaryParams),
 }
@@ -226,6 +232,7 @@ impl TaskParameters {
             TaskKind::SequenceTranslate => Self::SequenceTranslate(serde_json::from_value(v)?),
             TaskKind::SequenceTranspose => Self::SequenceTranspose(serde_json::from_value(v)?),
             TaskKind::TreeConvert => Self::TreeConvert(serde_json::from_value(v)?),
+            TaskKind::TreeDistance => Self::TreeDistance(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
         };
@@ -257,6 +264,7 @@ impl TaskParameters {
             Self::SequenceTranslate(p) => serde_json::to_value(p),
             Self::SequenceTranspose(p) => serde_json::to_value(p),
             Self::TreeConvert(p) => serde_json::to_value(p),
+            Self::TreeDistance(p) => serde_json::to_value(p),
             Self::TreeInfer(p) => serde_json::to_value(p),
             Self::TreeSummary(p) => serde_json::to_value(p),
         };
@@ -579,6 +587,20 @@ pub struct TreeSummaryParams {
     pub prefix: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeDistanceParams {
+    pub input_format: String,
+    pub mode: String,
+    pub metrics: Vec<String>,
+    pub burnin: String,
+    pub rooted_mode: String,
+    pub allow_partial_taxa: bool,
+    pub triangle: String,
+    pub diagonal: String,
+    pub long_format: bool,
+    pub prefix: Option<String>,
+}
+
 /// Canonical string helpers for `segul-core` enums so `report.json`
 /// parameters always match `FromStr` across CLI, SEGUI, and PySEGUL.
 pub mod canonical {
@@ -697,9 +719,9 @@ pub mod canonical {
         }
     }
 
-    #[cfg(feature = "align")]
-    pub fn matrix_triangle(t: crate::core::align::distance::MatrixTriangle) -> &'static str {
-        use crate::core::align::distance::MatrixTriangle;
+    #[cfg(any(feature = "align", feature = "tree"))]
+    pub fn matrix_triangle(t: crate::stats::distance::MatrixTriangle) -> &'static str {
+        use crate::stats::distance::MatrixTriangle;
         match t {
             MatrixTriangle::Full => "full",
             MatrixTriangle::Lower => "lower",

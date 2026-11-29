@@ -329,6 +329,52 @@ impl DistanceSummary {
     }
 }
 
+/// Which part of a distance matrix to write.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum MatrixTriangle {
+    /// Write both triangles.
+    #[default]
+    Full,
+    /// Write the lower triangle only. Cells above the diagonal are empty.
+    Lower,
+    /// Write the upper triangle only. Cells below the diagonal are empty.
+    Upper,
+}
+
+impl MatrixTriangle {
+    /// Check whether the cell at row `i` and column `j` is written.
+    pub fn includes(&self, i: usize, j: usize) -> bool {
+        match self {
+            Self::Full => true,
+            Self::Lower => j <= i,
+            Self::Upper => j >= i,
+        }
+    }
+}
+
+impl std::fmt::Display for MatrixTriangle {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Full => write!(f, "full"),
+            Self::Lower => write!(f, "lower"),
+            Self::Upper => write!(f, "upper"),
+        }
+    }
+}
+
+impl std::str::FromStr for MatrixTriangle {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "full" => Ok(Self::Full),
+            "lower" => Ok(Self::Lower),
+            "upper" => Ok(Self::Upper),
+            _ => Err(format!("{} is not a valid matrix triangle", s)),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use assert_approx_eq::assert_approx_eq;

@@ -2,6 +2,7 @@
 
 pub mod pairwise;
 pub mod parsimony;
+pub mod tree_distance;
 
 use cubecl::prelude::*;
 

@@ -1,9 +1,17 @@
-use segul_core::compute::{ComputeBackend, CpuBackend, PairSiteCounts};
+use std::sync::Arc;
+
+use segul_core::compute::{ComputeBackend, CpuBackend, PairSiteCounts, TreePairSplitResult};
+use segul_core::core::tree::distance::{
+    TreeDistanceMetric, TreeDistanceOptions, compute_target_distances,
+    compute_tree_distances_with_compute, compute_two_set_distances,
+};
 use segul_core::core::tree::estimate::{
     BranchSwap, DistanceMatrix, ParsimonyOptions, ParsimonySearch, TreeEstimateOptions, TreeMethod,
     estimate_matrix_with_compute, estimate_parsimony_with_compute,
 };
+use segul_core::core::tree::summary::RootedMode;
 use segul_core::helper::types::{DataType, SeqMatrix};
+use segul_core::parser::tree::{NewickParser, ParseOptions};
 use segul_core::stats::distance::{self, DistanceModel, INVALID, PairCounts};
 use segul_core::writer::tree::to_newick_string;
 use segul_gpu::kernels::pairwise::{pack_sequences, pad_weights};
@@ -416,4 +424,213 @@ fn test_gpu_end_to_end_distance_matrix_and_parsimony() {
         to_newick_string(&cpu_mp.tree, &Default::default()),
         to_newick_string(&gpu_mp.tree, &Default::default())
     );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cpu_tree_split_distances(
+    tree_offsets: &[u32],
+    split_ids: &[u32],
+    split_weights: &[f32],
+    tip_weights: &[f32],
+    n_taxa: usize,
+    pair_a: &[u32],
+    pair_b: &[u32],
+    weighted: bool,
+) -> Vec<TreePairSplitResult> {
+    pair_a
+        .iter()
+        .zip(pair_b.iter())
+        .map(|(&a, &b)| {
+            let mut ia = tree_offsets[a as usize] as usize;
+            let end_a = tree_offsets[a as usize + 1] as usize;
+            let mut ib = tree_offsets[b as usize] as usize;
+            let end_b = tree_offsets[b as usize + 1] as usize;
+            let mut shared = 0u32;
+            let mut wrf = 0.0f64;
+            let mut kf_sq = 0.0f64;
+            while ia < end_a && ib < end_b {
+                let sa = split_ids[ia];
+                let sb = split_ids[ib];
+                if sa == sb {
+                    shared += 1;
+                    if weighted {
+                        let d = f64::from(split_weights[ia]) - f64::from(split_weights[ib]);
+                        wrf += d.abs();
+                        kf_sq += d * d;
+                    }
+                    ia += 1;
+                    ib += 1;
+                } else if sa < sb {
+                    if weighted {
+                        let w = f64::from(split_weights[ia]);
+                        wrf += w.abs();
+                        kf_sq += w * w;
+                    }
+                    ia += 1;
+                } else {
+                    if weighted {
+                        let w = f64::from(split_weights[ib]);
+                        wrf += w.abs();
+                        kf_sq += w * w;
+                    }
+                    ib += 1;
+                }
+            }
+            if weighted {
+                while ia < end_a {
+                    let w = f64::from(split_weights[ia]);
+                    wrf += w.abs();
+                    kf_sq += w * w;
+                    ia += 1;
+                }
+                while ib < end_b {
+                    let w = f64::from(split_weights[ib]);
+                    wrf += w.abs();
+                    kf_sq += w * w;
+                    ib += 1;
+                }
+                let ba = a as usize * n_taxa;
+                let bb = b as usize * n_taxa;
+                for k in 0..n_taxa {
+                    let d = f64::from(tip_weights[ba + k]) - f64::from(tip_weights[bb + k]);
+                    wrf += d.abs();
+                    kf_sq += d * d;
+                }
+            }
+            TreePairSplitResult {
+                shared_splits: shared,
+                wrf,
+                kf_sq,
+            }
+        })
+        .collect()
+}
+
+#[test]
+fn test_gpu_tree_split_distances_equivalence_and_chunking() {
+    let config = GpuConfig {
+        max_pairs_per_chunk: 3,
+        ..GpuConfig::force_gpu()
+    };
+    let Some(gpu) = try_gpu_for_tests(config) else {
+        return;
+    };
+
+    // 4 trees over 5 taxa; tree 3 is a star tree with 0 internal splits
+    let tree_offsets = [0u32, 2, 4, 6, 6];
+    let split_ids = [0u32, 2, 0, 3, 1, 2];
+    let split_weights = [0.2f32, 0.5, 0.25, 0.7, 0.15, 0.4];
+    let tip_weights = [
+        0.1f32, 0.2, 0.3, 0.4, 0.5, // tree 0
+        0.1, 0.25, 0.3, 0.45, 0.5, // tree 1
+        0.2, 0.2, 0.35, 0.4, 0.55, // tree 2
+        0.1, 0.1, 0.1, 0.1, 0.1, // tree 3 (star)
+    ];
+    let pair_a = [0u32, 0, 0, 1, 1, 2];
+    let pair_b = [1u32, 2, 3, 2, 3, 3];
+
+    for weighted in [false, true] {
+        let expected = cpu_tree_split_distances(
+            &tree_offsets,
+            &split_ids,
+            &split_weights,
+            &tip_weights,
+            5,
+            &pair_a,
+            &pair_b,
+            weighted,
+        );
+        let actual = gpu
+            .tree_split_distances(
+                &tree_offsets,
+                &split_ids,
+                &split_weights,
+                &tip_weights,
+                5,
+                &pair_a,
+                &pair_b,
+                weighted,
+            )
+            .unwrap()
+            .expect("force_gpu should run");
+        assert_eq!(actual.len(), expected.len());
+        for (a, e) in actual.iter().zip(expected.iter()) {
+            assert_eq!(a.shared_splits, e.shared_splits);
+            if weighted {
+                assert!((a.wrf - e.wrf).abs() < 1e-4, "{} vs {}", a.wrf, e.wrf);
+                assert!(
+                    (a.kf_sq - e.kf_sq).abs() < 1e-4,
+                    "{} vs {}",
+                    a.kf_sq,
+                    e.kf_sq
+                );
+            }
+        }
+    }
+
+    // Also test empty split_ids (all star trees)
+    let star_offsets = [0u32, 0, 0];
+    let star_tips = [0.1f32, 0.2, 0.3, 0.2, 0.4, 0.3];
+    let actual_star = gpu
+        .tree_split_distances(&star_offsets, &[], &[], &star_tips, 3, &[0], &[1], true)
+        .unwrap()
+        .expect("force_gpu should run for star trees");
+    assert_eq!(actual_star[0].shared_splits, 0);
+    assert!((actual_star[0].wrf - 0.3).abs() < 1e-5);
+}
+
+#[test]
+fn test_gpu_tree_distance_end_to_end_modes() {
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::force_gpu()) else {
+        return;
+    };
+    let gpu: Arc<dyn ComputeBackend> = Arc::new(gpu);
+    let cpu: Arc<dyn ComputeBackend> = Arc::new(CpuBackend);
+
+    let parse =
+        |s: &str| NewickParser::parse_bytes(s.as_bytes(), &ParseOptions::default()).unwrap();
+    let trees = vec![
+        parse("(((A:0.1,B:0.2):0.3,C:0.4):0.5,(D:0.6,E:0.7):0.8);"),
+        parse("(((A:0.12,B:0.18):0.31,D:0.42):0.49,(C:0.61,E:0.68):0.82);"),
+        parse("((A:0.1,C:0.2):0.3,(B:0.4,(D:0.5,E:0.6):0.7):0.8);"),
+        parse("(A:0.1,B:0.2,C:0.3,D:0.4,E:0.5);"),
+    ];
+    let target = parse("(((A:0.1,B:0.2):0.3,C:0.4):0.5,(D:0.6,E:0.7):0.8);");
+
+    for rooted_mode in [RootedMode::Unrooted, RootedMode::Rooted] {
+        let opts = TreeDistanceOptions {
+            metrics: TreeDistanceMetric::ALL.to_vec(),
+            rooted_mode,
+            ..Default::default()
+        };
+        let cpu_all = compute_tree_distances_with_compute(&trees, &opts, Arc::clone(&cpu)).unwrap();
+        let gpu_all = compute_tree_distances_with_compute(&trees, &opts, Arc::clone(&gpu)).unwrap();
+        assert_eq!(cpu_all.pairs.len(), gpu_all.pairs.len());
+        for (c, g) in cpu_all.pairs.iter().zip(gpu_all.pairs.iter()) {
+            assert_eq!(c.rf, g.rf);
+            assert_eq!(c.nrf, g.nrf);
+            assert!((c.wrf.unwrap() - g.wrf.unwrap()).abs() < 1e-4);
+            assert!((c.kf.unwrap() - g.kf.unwrap()).abs() < 1e-4);
+        }
+
+        let cpu_tgt = compute_target_distances(&trees, &target, &opts, Arc::clone(&cpu)).unwrap();
+        let gpu_tgt = compute_target_distances(&trees, &target, &opts, Arc::clone(&gpu)).unwrap();
+        for (c, g) in cpu_tgt.pairs.iter().zip(gpu_tgt.pairs.iter()) {
+            assert_eq!(c.rf, g.rf);
+            assert_eq!(c.nrf, g.nrf);
+            assert!((c.wrf.unwrap() - g.wrf.unwrap()).abs() < 1e-4);
+            assert!((c.kf.unwrap() - g.kf.unwrap()).abs() < 1e-4);
+        }
+
+        let cpu_two =
+            compute_two_set_distances(&trees[..2], &trees[2..], &opts, Arc::clone(&cpu)).unwrap();
+        let gpu_two =
+            compute_two_set_distances(&trees[..2], &trees[2..], &opts, Arc::clone(&gpu)).unwrap();
+        for (c, g) in cpu_two.pairs.iter().zip(gpu_two.pairs.iter()) {
+            assert_eq!(c.rf, g.rf);
+            assert_eq!(c.nrf, g.nrf);
+            assert!((c.wrf.unwrap() - g.wrf.unwrap()).abs() < 1e-4);
+            assert!((c.kf.unwrap() - g.kf.unwrap()).abs() < 1e-4);
+        }
+    }
 }

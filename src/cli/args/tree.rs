@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{Args, Subcommand, builder};
 
+use segul_core::core::tree::distance::TreeMatrixDiagonal;
 use segul_core::core::tree::estimate::{
     BranchSwap, GapMode, ParsimonyBranchLengths, ParsimonySearch, TreeMethod,
 };
@@ -10,14 +11,19 @@ use segul_core::core::tree::summary::{
     BranchLengthStrategy, BurninSpec, MccScoring, SummaryMethod, SupportFormat, SupportPlacement,
 };
 use segul_core::parser::tree::{TreeFmt, TreeOutputFmt};
-use segul_core::stats::distance::DistanceModel;
+use segul_core::stats::distance::{DistanceModel, MatrixTriangle};
 
-use super::{CommonSeqInput, IOArgs};
+use super::{CommonSeqInput, IOArgs, PlotFlags};
 
 #[derive(Subcommand)]
 pub(crate) enum TreeSubcommand {
     #[command(about = "Convert phylogenetic tree formats", name = "convert")]
     Convert(TreeConvertArgs),
+    #[command(
+        about = "Compute pairwise distances between phylogenetic trees",
+        name = "distance"
+    )]
+    Distance(TreeDistanceArgs),
     #[command(
         about = "Infer phylogenetic trees from sequence alignments",
         name = "infer"
@@ -69,6 +75,99 @@ pub(crate) struct TreeConvertArgs {
     pub(crate) strip_annotations: bool,
     #[arg(long = "gzip", help = "Gzip-compress output tree files")]
     pub(crate) gzip: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct TreeDistanceArgs {
+    #[command(flatten)]
+    pub(crate) io: IOArgs,
+    #[arg(
+        short = 'f',
+        long = "input-format",
+        value_name = "TREE INPUT FORMAT",
+        help = "Specify input tree format",
+        default_value = "auto",
+        value_parser = builder::PossibleValuesParser::new([
+            "auto", "newick", "enewick", "nexus", "phyloxml", "nexml",
+        ])
+        .map(|x| x.parse::<TreeFmt>().expect("Invalid tree input format")),
+    )]
+    pub(crate) input_fmt: TreeFmt,
+    #[arg(
+        short = 'm',
+        long = "metric",
+        value_name = "METRIC",
+        help = "Tree distance metric (rf, nrf, wrf, kf, or all)",
+        default_value = "rf",
+        value_parser = builder::PossibleValuesParser::new(["rf", "nrf", "wrf", "kf", "all"]),
+    )]
+    pub(crate) metric: String,
+    #[arg(
+        long = "target",
+        value_name = "FILE",
+        help = "Compare every input tree against a reference target tree",
+        conflicts_with = "against"
+    )]
+    pub(crate) target: Option<PathBuf>,
+    #[arg(
+        long = "against",
+        value_name = "PATH",
+        help = "Compare input trees against trees in a second file or directory",
+        conflicts_with = "target"
+    )]
+    pub(crate) against: Option<PathBuf>,
+    #[arg(
+        long = "burnin",
+        value_name = "SPEC",
+        help = "Per-file burn-in trees to discard (count, percentage like '10%', or fraction)",
+        default_value = "0",
+        value_parser = |s: &str| s.parse::<BurninSpec>(),
+    )]
+    pub(crate) burnin: BurninSpec,
+    #[arg(
+        long = "rooted",
+        help = "Treat input trees as rooted clades",
+        conflicts_with = "unrooted"
+    )]
+    pub(crate) rooted: bool,
+    #[arg(
+        long = "unrooted",
+        help = "Treat input trees as unrooted bipartitions",
+        conflicts_with = "rooted"
+    )]
+    pub(crate) unrooted: bool,
+    #[arg(
+        long = "allow-partial-taxa",
+        help = "Prune each pair of trees to their shared taxa when taxon sets differ"
+    )]
+    pub(crate) allow_partial_taxa: bool,
+    #[arg(
+        long = "triangle",
+        help = "Write the full matrix, or only its lower or upper triangle",
+        default_value = "full",
+        value_parser = builder::PossibleValuesParser::new(["full", "lower", "upper"])
+            .map(|x| x.parse::<MatrixTriangle>().expect("Invalid matrix triangle")),
+    )]
+    pub(crate) triangle: MatrixTriangle,
+    #[arg(
+        long = "diagonal",
+        help = "Write zero, blank, or NA on the diagonal of square distance matrices",
+        default_value = "zero",
+        value_parser = builder::PossibleValuesParser::new(["zero", "blank", "na"])
+            .map(|x| x.parse::<TreeMatrixDiagonal>().expect("Invalid matrix diagonal")),
+    )]
+    pub(crate) diagonal: TreeMatrixDiagonal,
+    #[arg(
+        long = "long",
+        help = "Also write all pairwise distances as a long-format table"
+    )]
+    pub(crate) long: bool,
+    #[arg(short, long, help = "Output path", default_value = "Tree-Distance")]
+    pub(crate) output: PathBuf,
+    #[arg(long = "prefix", help = "Specify prefix for output files")]
+    pub(crate) prefix: Option<String>,
+    #[command(flatten)]
+    pub(crate) plot: PlotFlags,
 }
 
 #[derive(Args)]

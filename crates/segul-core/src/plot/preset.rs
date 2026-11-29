@@ -72,7 +72,7 @@ pub(super) fn file_label(path: &str) -> String {
         .to_string()
 }
 
-#[cfg(feature = "align")]
+#[cfg(any(feature = "align", feature = "tree"))]
 pub(super) fn histogram_spec(
     title: &str,
     x_label: &str,

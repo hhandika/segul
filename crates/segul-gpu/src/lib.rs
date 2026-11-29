@@ -9,7 +9,7 @@ pub mod kernels;
 
 use anyhow::Result;
 use cubecl::prelude::Client;
-use segul_core::compute::{ComputeBackend, ComputeDeviceInfo, PairSiteCounts};
+use segul_core::compute::{ComputeBackend, ComputeDeviceInfo, PairSiteCounts, TreePairSplitResult};
 
 pub use device::{GpuAdapterInfo, GpuBackendKind, compiled_backends, probe_devices};
 
@@ -18,6 +18,9 @@ pub const DEFAULT_PAIRWISE_WORK_THRESHOLD: usize = 2_000_000;
 
 /// Default minimum `edges * n_pat` before dispatching parsimony kernels to GPU.
 pub const DEFAULT_PARSIMONY_WORK_THRESHOLD: usize = 1_000_000;
+
+/// Default minimum `pairs * avg_edges` before dispatching tree distance kernels to GPU.
+pub const DEFAULT_TREE_DISTANCE_WORK_THRESHOLD: usize = 1_000_000;
 
 /// Default cap on pairs per kernel launch to stay safely below VRAM limits.
 pub const DEFAULT_MAX_PAIRS_PER_CHUNK: usize = 65_536;
@@ -35,6 +38,8 @@ pub struct GpuConfig {
     pub pairwise_work_threshold: usize,
     /// Minimum edge-pattern operations to offload Fitch parsimony scoring.
     pub parsimony_work_threshold: usize,
+    /// Minimum `pairs * avg_edges` to offload tree split distance computation.
+    pub tree_distance_work_threshold: usize,
     /// Maximum upper-triangular pairs evaluated in a single kernel launch.
     pub max_pairs_per_chunk: usize,
 }
@@ -47,6 +52,7 @@ impl Default for GpuConfig {
             force_gpu: false,
             pairwise_work_threshold: DEFAULT_PAIRWISE_WORK_THRESHOLD,
             parsimony_work_threshold: DEFAULT_PARSIMONY_WORK_THRESHOLD,
+            tree_distance_work_threshold: DEFAULT_TREE_DISTANCE_WORK_THRESHOLD,
             max_pairs_per_chunk: DEFAULT_MAX_PAIRS_PER_CHUNK,
         }
     }
@@ -159,6 +165,31 @@ impl ComputeBackend for GpuContext {
             edge_dirs,
             insert_states,
             pat_weights,
+        )
+    }
+
+    fn tree_split_distances(
+        &self,
+        tree_offsets: &[u32],
+        split_ids: &[u32],
+        split_weights: &[f32],
+        tip_weights: &[f32],
+        n_taxa: usize,
+        pair_a: &[u32],
+        pair_b: &[u32],
+        weighted: bool,
+    ) -> Result<Option<Vec<TreePairSplitResult>>> {
+        kernels::tree_distance::compute_tree_split_distances(
+            &self.client,
+            &self.config,
+            tree_offsets,
+            split_ids,
+            split_weights,
+            tip_weights,
+            n_taxa,
+            pair_a,
+            pair_b,
+            weighted,
         )
     }
 }

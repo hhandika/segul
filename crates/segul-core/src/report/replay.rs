@@ -859,11 +859,55 @@ fn execute_task(
                 .summarize_with_report(primary, output_dir, p.prefix.as_deref())?;
             Ok(report)
         }
+        #[cfg(feature = "tree")]
+        (TaskKind::TreeDistance, TaskParameters::TreeDistance(p)) => {
+            use crate::core::tree::distance::{
+                TreeDistance, TreeDistanceMetric, TreeDistanceOptions, TreeMatrixDiagonal,
+            };
+            use crate::core::tree::summary::{BurninSpec, RootedMode};
+            use crate::parser::tree::TreeFmt;
+            use crate::stats::distance::MatrixTriangle;
+
+            let input_fmt: TreeFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
+            let burnin: BurninSpec = p.burnin.parse().map_err(anyhow::Error::msg)?;
+            let rooted_mode: RootedMode = p.rooted_mode.parse().map_err(anyhow::Error::msg)?;
+            let triangle: MatrixTriangle = p.triangle.parse().map_err(anyhow::Error::msg)?;
+            let diagonal: TreeMatrixDiagonal = p.diagonal.parse().map_err(anyhow::Error::msg)?;
+            let metrics: Vec<TreeDistanceMetric> = p
+                .metrics
+                .iter()
+                .map(|m| m.parse::<TreeDistanceMetric>().map_err(anyhow::Error::msg))
+                .collect::<Result<Vec<_>>>()?;
+            let target_tree = aux_path(auxiliary, "target").map(Path::to_path_buf);
+            let against_paths: Vec<PathBuf> = auxiliary
+                .iter()
+                .filter(|(role, _)| role == "against")
+                .map(|(_, path)| path.clone())
+                .collect();
+            let options = TreeDistanceOptions {
+                metrics,
+                target_tree,
+                against_paths,
+                burnin,
+                rooted_mode,
+                allow_partial_taxa: p.allow_partial_taxa,
+                triangle,
+                diagonal,
+                long_format: p.long_format,
+            };
+            let (_, report) = TreeDistance::new(&input_fmt, options)
+                .with_report_context(ctx.clone())
+                .compute_with_report(primary, output_dir, p.prefix.as_deref())?;
+            Ok(report)
+        }
         _ => bail!("Task '{}' is not enabled in this build of segul-core", kind),
     }
 }
 
-#[cfg_attr(not(any(feature = "align", feature = "sequence")), allow(dead_code))]
+#[cfg_attr(
+    not(any(feature = "align", feature = "sequence", feature = "tree")),
+    allow(dead_code)
+)]
 fn aux_path<'a>(auxiliary: &'a [(String, PathBuf)], role: &str) -> Option<&'a Path> {
     auxiliary
         .iter()

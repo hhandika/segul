@@ -1,0 +1,228 @@
+mod utils;
+
+use std::env;
+use std::fs;
+
+use segul_core::report::{ReportStatistics, RunReport, TaskKind};
+
+#[test]
+fn test_tree_distance_all_vs_all_metrics_long_plot_and_replay() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/bootstrap_unrooted.nwk");
+    let out = tmp.path().join("boot_dist");
+
+    utils::segul(tmp.path())
+        .args(["--device", "cpu", "tree", "distance", "-i"])
+        .arg(&input)
+        .args([
+            "-m",
+            "all",
+            "--triangle",
+            "lower",
+            "--diagonal",
+            "na",
+            "--long",
+            "--plot",
+            "--plot-format",
+            "svg",
+            "--checksum",
+            "all",
+            "-o",
+        ])
+        .arg(&out)
+        .assert()
+        .success();
+
+    assert!(out.join("tree_distance_summary.csv").is_file());
+    assert!(out.join("tree_distance_rf.csv").is_file());
+    assert!(out.join("tree_distance_nrf.csv").is_file());
+    assert!(out.join("tree_distance_wrf.csv").is_file());
+    assert!(out.join("tree_distance_kf.csv").is_file());
+    assert!(out.join("tree_distance_pairwise_long.csv").is_file());
+    assert!(out.join("plots/matrix_rf.svg").is_file());
+    assert!(out.join("plots/dist-hist_rf.svg").is_file());
+    assert!(out.join("plots/matrix_kf.svg").is_file());
+
+    let rf_csv = fs::read_to_string(out.join("tree_distance_rf.csv")).unwrap();
+    let rf_lines: Vec<&str> = rf_csv.lines().collect();
+    assert_eq!(rf_lines.len(), 11);
+    let first_row: Vec<&str> = rf_lines[1].split(',').collect();
+    assert_eq!(first_row[1], "NA");
+    assert_eq!(first_row[2], "");
+
+    let long_csv = fs::read_to_string(out.join("tree_distance_pairwise_long.csv")).unwrap();
+    assert_eq!(long_csv.lines().count(), 46); // 1 header + 10*9/2 pairs
+
+    let rpath = out.join("report.json");
+    let report = RunReport::from_path(&rpath).unwrap();
+    assert_eq!(report.kind, TaskKind::TreeDistance);
+    let Some(ReportStatistics::TreeDistance(stats)) = report.typed_statistics().unwrap() else {
+        panic!("Expected TreeDistance statistics");
+    };
+    assert_eq!(stats.mode, "all-vs-all");
+    assert_eq!(stats.trees_a, 10);
+    assert!(!stats.rooted);
+    assert_eq!(stats.metrics.len(), 4);
+
+    utils::segul(tmp.path())
+        .args(["report", "verify"])
+        .arg(&rpath)
+        .assert()
+        .success();
+
+    let replay_out = tmp.path().join("boot_replay");
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&rpath)
+        .args(["--verify-inputs", "-o"])
+        .arg(&replay_out)
+        .assert()
+        .success();
+    assert_eq!(
+        rf_csv,
+        fs::read_to_string(replay_out.join("tree_distance_rf.csv")).unwrap()
+    );
+
+    utils::segul(tmp.path())
+        .args(["report", "methods"])
+        .arg(&rpath)
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("Tree distance"));
+}
+
+#[test]
+fn test_tree_distance_target_and_partial_taxa() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/gene_trees_partial.nwk");
+    let target = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/species_target.nwk");
+    let out = tmp.path().join("partial_target");
+
+    // Fails without --allow-partial-taxa
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .arg("--target")
+        .arg(&target)
+        .arg("-o")
+        .arg(tmp.path().join("should_fail"))
+        .assert()
+        .failure();
+
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .arg("--target")
+        .arg(&target)
+        .args([
+            "-m",
+            "all",
+            "--allow-partial-taxa",
+            "--unrooted",
+            "--plot",
+            "--plot-format",
+            "svg",
+            "-o",
+        ])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let target_csv = fs::read_to_string(out.join("tree_distance_target.csv")).unwrap();
+    let lines: Vec<&str> = target_csv.lines().collect();
+    assert_eq!(lines.len(), 5); // header + 4 gene trees
+    assert!(lines[1].ends_with(",4,1,1,1,0,0.000000,5.200000,2.408319"));
+    // Tree 2 shares only 3 taxa with target -> NA in unrooted mode
+    assert!(lines[2].ends_with(",3,0,0,0,NA,NA,NA,NA"));
+    // Tree 3 has RF=2 vs target
+    assert!(lines[3].contains(",4,1,1,0,2,1.000000,"));
+    // Tree 4 prunes to ((A,B),(C,D)) -> RF=0
+    assert!(lines[4].contains(",4,1,1,1,0,0.000000,"));
+
+    assert!(out.join("plots/target-dist_rf.svg").is_file());
+    assert!(out.join("plots/dist-hist_rf.svg").is_file());
+}
+
+#[test]
+fn test_tree_distance_two_set_file_and_dir_with_replay() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let set_a = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/bootstrap_unrooted.nwk");
+    let set_b_dir = tmp.path().join("against_dir");
+    fs::create_dir_all(&set_b_dir).unwrap();
+    let b1 = set_b_dir.join("ref1.nwk");
+    let b2 = set_b_dir.join("ref2.nwk");
+    fs::write(
+        &b1,
+        "((A:0.1,B:0.1):0.2,(C:0.1,D:0.1):0.2,(E:0.1,F:0.1):0.2);\n",
+    )
+    .unwrap();
+    fs::write(
+        &b2,
+        "((A:0.1,B:0.1):0.2,(C:0.1,E:0.1):0.2,(D:0.1,F:0.1):0.2);\n",
+    )
+    .unwrap();
+
+    let out = tmp.path().join("two_set");
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&set_a)
+        .arg("--against")
+        .arg(&set_b_dir)
+        .args(["-m", "rf", "--prefix", "cmp", "-o"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let mat = fs::read_to_string(out.join("cmp_rf.csv")).unwrap();
+    let rows: Vec<&str> = mat.lines().collect();
+    assert_eq!(rows.len(), 11);
+    assert_eq!(rows[0], ",ref1,ref2");
+
+    let rpath = out.join("cmp_report.json");
+    let replay_out = tmp.path().join("two_set_replay");
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&rpath)
+        .arg("-o")
+        .arg(&replay_out)
+        .assert()
+        .success();
+    assert_eq!(
+        mat,
+        fs::read_to_string(replay_out.join("cmp_rf.csv")).unwrap()
+    );
+}
+
+#[test]
+fn test_tree_distance_rooted_burnin() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/posterior_beast.trees");
+    let out = tmp.path().join("beast_dist");
+
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .args(["--rooted", "--burnin", "20%", "-m", "nrf", "-o"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    let rpath = out.join("report.json");
+    let report = RunReport::from_path(&rpath).unwrap();
+    let Some(ReportStatistics::TreeDistance(stats)) = report.typed_statistics().unwrap() else {
+        panic!("Expected TreeDistance statistics");
+    };
+    assert_eq!(stats.trees_a, 8);
+    assert_eq!(stats.trees_burned_in, 2);
+    assert!(stats.rooted);
+}

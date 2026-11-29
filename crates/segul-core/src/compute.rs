@@ -97,6 +97,18 @@ pub struct PairSiteCounts {
     pub transversions: usize,
 }
 
+/// Pairwise tree split counts and branch-length differences returned by
+/// [`ComputeBackend::tree_split_distances`].
+#[derive(Debug, Default, Clone, Copy, PartialEq)]
+pub struct TreePairSplitResult {
+    /// Exact count of shared nontrivial internal splits.
+    pub shared_splits: u32,
+    /// Weighted Robinson-Foulds distance (internal splits + terminal edges).
+    pub wrf: f64,
+    /// Sum of squared branch-length differences (internal splits + terminal edges).
+    pub kf_sq: f64,
+}
+
 /// Pluggable compute backend for accelerating data-parallel SEGUL kernels.
 ///
 /// Methods return `Ok(Some(...))` when handled by the backend, or `Ok(None)`
@@ -149,6 +161,23 @@ pub trait ComputeBackend: Send + Sync {
         _insert_states: &[u32],
         _pat_weights: &[u32],
     ) -> Result<Option<Vec<usize>>> {
+        Ok(None)
+    }
+
+    /// Compute pairwise tree split intersection counts and optional branch-length
+    /// differences from sorted CSR split arrays.
+    #[allow(clippy::too_many_arguments)]
+    fn tree_split_distances(
+        &self,
+        _tree_offsets: &[u32],
+        _split_ids: &[u32],
+        _split_weights: &[f32],
+        _tip_weights: &[f32],
+        _n_taxa: usize,
+        _pair_a: &[u32],
+        _pair_b: &[u32],
+        _weighted: bool,
+    ) -> Result<Option<Vec<TreePairSplitResult>>> {
         Ok(None)
     }
 }
@@ -208,6 +237,11 @@ mod tests {
         );
         assert!(
             cpu.fitch_batch_insert_extra(&[], 0, &[], &[], &[])
+                .unwrap()
+                .is_none()
+        );
+        assert!(
+            cpu.tree_split_distances(&[], &[], &[], &[], 0, &[], &[], false)
                 .unwrap()
                 .is_none()
         );

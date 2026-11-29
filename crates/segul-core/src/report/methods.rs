@@ -338,5 +338,17 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
             p.rooting,
             p.output_format
         ),
+        TaskParameters::TreeDistance(p) => format!(
+            "in={}, mode={}, metrics={}, burnin={}, rooted={}, partial_taxa={}, triangle={}, diagonal={}, long={}",
+            p.input_format,
+            p.mode,
+            p.metrics.join("+"),
+            p.burnin,
+            p.rooted_mode,
+            p.allow_partial_taxa,
+            p.triangle,
+            p.diagonal,
+            p.long_format
+        ),
     }
 }

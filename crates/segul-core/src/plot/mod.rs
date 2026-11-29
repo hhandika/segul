@@ -53,12 +53,15 @@ pub mod distance;
 pub mod maf;
 #[cfg(feature = "read")]
 pub mod read;
+#[cfg(feature = "tree")]
+pub mod tree;
 
 #[cfg(any(
     feature = "align",
     feature = "contig",
     feature = "maf",
-    feature = "read"
+    feature = "read",
+    feature = "tree"
 ))]
 mod preset;
 

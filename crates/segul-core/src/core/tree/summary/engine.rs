@@ -883,7 +883,7 @@ fn build_taxon_index(taxa: &TaxonTable) -> AHashMap<&str, usize> {
     map
 }
 
-fn resolve_rootedness(tree: &Tree, mode: RootedMode) -> Result<bool> {
+pub(crate) fn resolve_rootedness(tree: &Tree, mode: RootedMode) -> Result<bool> {
     match mode {
         RootedMode::Rooted => Ok(true),
         RootedMode::Unrooted => Ok(false),
@@ -898,7 +898,7 @@ fn resolve_rootedness(tree: &Tree, mode: RootedMode) -> Result<bool> {
     }
 }
 
-fn combine_opt_len(a: Option<f64>, b: Option<f64>) -> Option<f64> {
+pub(crate) fn combine_opt_len(a: Option<f64>, b: Option<f64>) -> Option<f64> {
     match (a, b) {
         (Some(x), Some(y)) => Some(x + y),
         (Some(x), None) => Some(x),
