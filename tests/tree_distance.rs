@@ -226,3 +226,51 @@ fn test_tree_distance_rooted_burnin() {
     assert_eq!(stats.trees_burned_in, 2);
     assert!(stats.rooted);
 }
+
+#[test]
+fn test_tree_distance_multi_metric_and_mixed_target_format() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/bootstrap_unrooted.nwk");
+    let out = tmp.path().join("multi_metric");
+
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .args(["-m", "rf,wrf", "-o"])
+        .arg(&out)
+        .assert()
+        .success();
+
+    assert!(out.join("tree_distance_rf.csv").is_file());
+    assert!(out.join("tree_distance_wrf.csv").is_file());
+    assert!(!out.join("tree_distance_kf.csv").is_file());
+
+    // Invalid metric still fails at CLI parse time
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .args(["-m", "foo", "-o"])
+        .arg(tmp.path().join("bad_metric"))
+        .assert()
+        .failure();
+
+    // Mixed input format (-f nexus) with Newick --target
+    let nex_input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/posterior_beast.trees");
+    let nwk_target = tmp.path().join("target.nwk");
+    fs::write(&nwk_target, "((A:0.1,B:0.1):0.2,(C:0.1,D:0.1):0.2);").unwrap();
+    let mixed_out = tmp.path().join("mixed_target");
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-f", "nexus", "-i"])
+        .arg(&nex_input)
+        .arg("--target")
+        .arg(&nwk_target)
+        .args(["--allow-partial-taxa", "-o"])
+        .arg(&mixed_out)
+        .assert()
+        .success();
+    assert!(mixed_out.join("tree_distance_target.csv").is_file());
+}

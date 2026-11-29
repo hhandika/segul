@@ -141,7 +141,10 @@ impl<'a> RenameParser<'a> {
     }
 
     fn parse_names(&self, id_path: &Path) -> Vec<(String, String)> {
-        delimited::parse_delimited_text(id_path)
+        delimited::try_parse_delimited_text(id_path).unwrap_or_else(|err| {
+            log::error!("{:#}", err);
+            std::process::exit(1);
+        })
     }
 
     fn print_rename_id_info(&self, id_path: &Path, id_count: &usize) {

@@ -634,3 +634,57 @@ fn test_gpu_tree_distance_end_to_end_modes() {
         }
     }
 }
+
+#[test]
+fn test_gpu_tree_split_distances_rejects_mismatched_buffers() {
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::force_gpu()) else {
+        return;
+    };
+
+    let tree_offsets = [0u32, 1, 2];
+    let split_ids = [0u32, 1];
+    let split_weights = [0.2f32, 0.4];
+    let tip_weights = [0.1f32, 0.2, 0.3, 0.4, 0.5, 0.6];
+
+    // Short split_weights when weighted=true
+    assert!(
+        gpu.tree_split_distances(
+            &tree_offsets,
+            &split_ids,
+            &[0.2f32],
+            &tip_weights,
+            3,
+            &[0],
+            &[1],
+            true,
+        )
+        .is_err()
+    );
+
+    // Short tip_weights when weighted=true
+    assert!(
+        gpu.tree_split_distances(
+            &tree_offsets,
+            &split_ids,
+            &split_weights,
+            &[0.1f32, 0.2],
+            3,
+            &[0],
+            &[1],
+            true,
+        )
+        .is_err()
+    );
+
+    // Out-of-bounds pair index
+    assert!(
+        gpu.tree_split_distances(&tree_offsets, &split_ids, &[], &[], 3, &[0], &[2], false)
+            .is_err()
+    );
+
+    // Out-of-bounds tree_offsets
+    assert!(
+        gpu.tree_split_distances(&[0u32, 1, 5], &split_ids, &[], &[], 3, &[0], &[1], false)
+            .is_err()
+    );
+}

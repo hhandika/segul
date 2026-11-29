@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use clap::builder::TypedValueParser as _;
 use clap::{ArgGroup, Args, Subcommand, builder};
 
-use segul_core::core::tree::distance::TreeMatrixDiagonal;
+use segul_core::core::tree::distance::{TreeMatrixDiagonal, parse_metric_selection};
 use segul_core::core::tree::estimate::{
     BranchSwap, GapMode, ParsimonyBranchLengths, ParsimonySearch, TreeMethod,
 };
@@ -155,9 +155,9 @@ pub(crate) struct TreeDistanceArgs {
         short = 'm',
         long = "metric",
         value_name = "METRIC",
-        help = "Tree distance metric (rf, nrf, wrf, kf, or all)",
+        help = "Tree distance metric (rf, nrf, wrf, kf, all, or comma-separated list)",
         default_value = "rf",
-        value_parser = builder::PossibleValuesParser::new(["rf", "nrf", "wrf", "kf", "all"]),
+        value_parser = parse_metric_arg,
     )]
     pub(crate) metric: String,
     #[arg(
@@ -684,4 +684,10 @@ fn parse_cutoff(text: &str) -> Result<f64, String> {
         .ok()
         .filter(|v| v.is_finite() && *v >= 0.0)
         .ok_or_else(|| format!("Invalid support cutoff: {text}"))
+}
+
+fn parse_metric_arg(text: &str) -> Result<String, String> {
+    parse_metric_selection(text)
+        .map(|_| text.to_string())
+        .map_err(|err| err.to_string())
 }

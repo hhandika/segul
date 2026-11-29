@@ -655,7 +655,7 @@ fn execute_task(
                 "id_map" | "replace_id" => {
                     let map_path = aux_path(auxiliary, "rename_map")
                         .context("Missing rename_map auxiliary input for sequence.rename")?;
-                    SeqRenamingParameters::RnId(delimited::parse_delimited_text(map_path))
+                    SeqRenamingParameters::RnId(delimited::try_parse_delimited_text(map_path)?)
                 }
                 "remove_str" => SeqRenamingParameters::RmStr(p.from.clone().unwrap_or_default()),
                 "remove_regex" => SeqRenamingParameters::RmRegex(
@@ -763,7 +763,7 @@ fn execute_task(
                 "id_map" => {
                     let map_path = aux_path(auxiliary, "rename_map")
                         .context("Missing rename_map auxiliary input for tree.rename")?;
-                    TreeRenameParameters::Map(delimited::parse_delimited_text(map_path))
+                    TreeRenameParameters::Map(delimited::try_parse_delimited_text(map_path)?)
                 }
                 "remove_str" => TreeRenameParameters::Rule(TipRename::Remove(from)),
                 "remove_regex" => {

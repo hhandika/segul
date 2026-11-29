@@ -143,7 +143,9 @@ impl<'a> TreeDistancePlotter<'a> {
     }
 
     fn histogram(&self, csv: &SummaryCsv) -> Result<PlotSpec> {
-        let values = if let Some(col_name) = self.find_metric_column(csv) {
+        let values = if is_target_table(csv)
+            && let Some(col_name) = self.find_metric_column(csv)
+        {
             csv.column_f64(col_name)?
                 .into_iter()
                 .filter(|v| v.is_finite())
@@ -196,14 +198,13 @@ impl<'a> TreeDistancePlotter<'a> {
         let rows = csv.column_at(0);
         let square = rows == cols;
         let mut out = Vec::new();
-        for (r, _) in rows.iter().enumerate() {
-            for c_idx in 0..cols.len() {
+        for c_idx in 0..cols.len() {
+            let raw = csv.column_at(c_idx + 1);
+            for (r, cell) in raw.iter().enumerate().take(rows.len()) {
                 if square && c_idx <= r {
                     continue;
                 }
-                let raw = csv.column_at(c_idx + 1);
-                if let Some(cell) = raw.get(r)
-                    && let Ok(val) = cell.parse::<f64>()
+                if let Ok(val) = cell.parse::<f64>()
                     && val.is_finite()
                 {
                     out.push(val);
@@ -212,14 +213,13 @@ impl<'a> TreeDistancePlotter<'a> {
         }
         // If matrix was upper/lower only on one side (e.g. lower triangle), fall back to off-diagonal
         if out.is_empty() && square {
-            for (r, _) in rows.iter().enumerate() {
-                for c_idx in 0..cols.len() {
+            for c_idx in 0..cols.len() {
+                let raw = csv.column_at(c_idx + 1);
+                for (r, cell) in raw.iter().enumerate().take(rows.len()) {
                     if r == c_idx {
                         continue;
                     }
-                    let raw = csv.column_at(c_idx + 1);
-                    if let Some(cell) = raw.get(r)
-                        && let Ok(val) = cell.parse::<f64>()
+                    if let Ok(val) = cell.parse::<f64>()
                         && val.is_finite()
                     {
                         out.push(val);
@@ -261,6 +261,10 @@ impl<'a> TreeDistancePlotter<'a> {
             .unwrap_or("distance")
             .to_string()
     }
+}
+
+fn is_target_table(csv: &SummaryCsv) -> bool {
+    csv.has_column("tree") && csv.has_column("splits_target")
 }
 
 #[cfg(test)]
@@ -313,5 +317,37 @@ mod test {
         assert_eq!(written_tgt.len(), 4);
         assert!(plots_dir.join("target-dist_rf.svg").is_file());
         assert!(plots_dir.join("target-dist_nrf.svg").is_file());
+    }
+
+    #[test]
+    fn test_histogram_matrix_with_metric_named_tree_and_lower_triangle() {
+        let dir = tempfile::TempDir::with_prefix("plot_tree_hist").unwrap();
+        let style = PlotStyle::default();
+
+        // Matrix where one tree is literally named "rf"
+        let named_rf = dir.path().join("named_rf.csv");
+        fs::write(&named_rf, ",rf,t2,t3\nrf,0,2,4\nt2,2,0,6\nt3,4,6,0\n").unwrap();
+        let csv_named = SummaryCsv::from_path(&named_rf).unwrap();
+        let plotter_named = TreeDistancePlotter::new(&named_rf, &style);
+        assert_eq!(
+            plotter_named.extract_matrix_values(&csv_named).unwrap(),
+            vec![2.0, 4.0, 6.0]
+        );
+        let hist_spec = plotter_named
+            .with_metric(TreeDistanceMetric::Rf)
+            .build(&TreeDistancePlot::DistanceHistogram)
+            .unwrap();
+        assert!(!hist_spec.series.is_empty());
+
+        // Lower-triangle square matrix (upper triangle blank)
+        let lower = dir.path().join("lower_rf.csv");
+        fs::write(&lower, ",t1,t2,t3\nt1,NA,,\nt2,2,NA,\nt3,4,6,NA\n").unwrap();
+        let csv_lower = SummaryCsv::from_path(&lower).unwrap();
+        assert_eq!(
+            TreeDistancePlotter::new(&lower, &style)
+                .extract_matrix_values(&csv_lower)
+                .unwrap(),
+            vec![2.0, 4.0, 6.0]
+        );
     }
 }

@@ -185,7 +185,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 25 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all 27 SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),

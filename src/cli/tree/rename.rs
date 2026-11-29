@@ -84,7 +84,10 @@ impl<'a> TreeRenameParser<'a> {
         let args = self.args;
         let to = args.replace_to.clone().unwrap_or_default();
         if let Some(path) = &args.replace_id {
-            let names = delimited::parse_delimited_text(path);
+            let names = delimited::try_parse_delimited_text(path).unwrap_or_else(|err| {
+                log::error!("{:#}", err);
+                std::process::exit(1);
+            });
             self.print_rename_id_info(path, names.len());
             TreeRenameParameters::Map(names)
         } else if let Some(text) = &args.remove {

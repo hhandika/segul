@@ -74,7 +74,7 @@ pub(crate) fn compute_from_files(
 
     if let Some(ref target_path) = options.target_tree {
         progress::check_cancelled(progress)?;
-        let target = parse_tree_file(target_path, input_fmt)?;
+        let target = parse_tree_file(target_path, TreeFmt::Auto)?;
         let mut target_vec = vec![LoadedTree {
             tree: target,
             meta: TreeEntryMeta {

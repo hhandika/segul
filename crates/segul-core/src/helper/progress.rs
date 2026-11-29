@@ -46,12 +46,14 @@ impl fmt::Display for Cancelled {
 
 impl std::error::Error for Cancelled {}
 
+#[allow(dead_code)]
 pub(crate) fn report_start(reporter: Option<&dyn ProgressReporter>, total_files: usize) {
     if let Some(reporter) = reporter {
         reporter.on_start(total_files);
     }
 }
 
+#[allow(dead_code)]
 pub(crate) fn report_stage(reporter: Option<&dyn ProgressReporter>, stage: &str) {
     if let Some(reporter) = reporter {
         reporter.on_stage(stage);
@@ -59,6 +61,7 @@ pub(crate) fn report_stage(reporter: Option<&dyn ProgressReporter>, stage: &str)
 }
 
 /// Returns [`Cancelled`] if the reporter asked to stop.
+#[allow(dead_code)]
 pub(crate) fn check_cancelled(reporter: Option<&dyn ProgressReporter>) -> Result<()> {
     match reporter {
         Some(reporter) if reporter.is_cancelled() => Err(Cancelled.into()),
@@ -69,6 +72,7 @@ pub(crate) fn check_cancelled(reporter: Option<&dyn ProgressReporter>) -> Result
 /// Runs `task` for one file, reporting when it starts and when it finishes
 /// successfully. Returns [`Cancelled`] without running it if the reporter
 /// asked to stop.
+#[allow(dead_code)]
 pub(crate) fn track<T>(
     reporter: Option<&dyn ProgressReporter>,
     path: &Path,
@@ -89,6 +93,7 @@ pub(crate) fn track<T>(
 /// Reporter for tests that lets the first `allowed_checks` cancel checks
 /// pass, then cancels, so a run stops partway through a file.
 #[cfg(test)]
+#[allow(dead_code)]
 pub(crate) struct CancelAfter {
     allowed_checks: usize,
     checks: std::sync::atomic::AtomicUsize,
@@ -96,6 +101,7 @@ pub(crate) struct CancelAfter {
 }
 
 #[cfg(test)]
+#[allow(dead_code)]
 impl CancelAfter {
     pub(crate) fn new(allowed_checks: usize) -> Self {
         Self {

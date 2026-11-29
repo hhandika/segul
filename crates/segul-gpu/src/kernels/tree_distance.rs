@@ -1,6 +1,6 @@
 //! GPU pairwise tree split intersection and weighted branch-length kernel.
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use cubecl::prelude::*;
 use segul_core::compute::TreePairSplitResult;
 
@@ -118,11 +118,63 @@ pub(crate) fn compute_tree_split_distances(
     if pair_a.is_empty() {
         return Ok(Some(Vec::new()));
     }
-    if pair_a.len() != pair_b.len() || tree_offsets.len() < 2 {
-        return Ok(None);
+    if pair_a.len() != pair_b.len() {
+        bail!(
+            "Mismatched tree pair index slices: pair_a={} vs pair_b={}",
+            pair_a.len(),
+            pair_b.len()
+        );
+    }
+    if tree_offsets.len() < 2 {
+        bail!("Invalid tree_offsets length: {}", tree_offsets.len());
     }
 
     let n_trees = tree_offsets.len() - 1;
+    u32::try_from(n_trees).context("Tree count exceeds u32::MAX")?;
+    u32::try_from(n_taxa).context("Taxon count exceeds u32::MAX")?;
+    if !tree_offsets.windows(2).all(|w| w[0] <= w[1]) {
+        bail!("tree_offsets must be non-decreasing");
+    }
+    let last_offset = *tree_offsets.last().expect("tree_offsets has >= 2 entries") as usize;
+    if last_offset > split_ids.len() {
+        bail!(
+            "tree_offsets end ({}) exceeds split_ids length ({})",
+            last_offset,
+            split_ids.len()
+        );
+    }
+    if let Some(&bad) = pair_a
+        .iter()
+        .chain(pair_b.iter())
+        .find(|&&idx| (idx as usize) >= n_trees)
+    {
+        bail!(
+            "Tree index {} in pair slice is out of bounds for {} trees",
+            bad,
+            n_trees
+        );
+    }
+    if weighted {
+        if split_weights.len() < split_ids.len() {
+            bail!(
+                "split_weights length ({}) is shorter than split_ids length ({})",
+                split_weights.len(),
+                split_ids.len()
+            );
+        }
+        let expected_tips = n_trees
+            .checked_mul(n_taxa)
+            .filter(|&total| u32::try_from(total).is_ok())
+            .context("Tip weight array length overflows u32")?;
+        if tip_weights.len() < expected_tips {
+            bail!(
+                "tip_weights length ({}) is shorter than expected n_trees * n_taxa ({})",
+                tip_weights.len(),
+                expected_tips
+            );
+        }
+    }
+
     let avg_edges = (split_ids.len() / n_trees.max(1)) + if weighted { n_taxa } else { 0 };
     let work = pair_a.len().saturating_mul(avg_edges.max(1));
     if !config.force_gpu && work < config.tree_distance_work_threshold {
