@@ -19,6 +19,7 @@ use segul_core::timescale::Rank;
 
 use super::layers::Layers;
 use super::timescale::{MENU, MenuItem, TimescaleState};
+use super::units::{BarValues, UnitChoice, age_symbol, duration_symbol};
 
 /// Columns per unit of tree width, as multiples of the screen width.
 pub(super) const ZOOM_LEVELS: [usize; 6] = [1, 2, 4, 8, 16, 32];
@@ -46,6 +47,13 @@ pub(super) enum Overlay {
     ItalicPattern(String),
     /// Timescale settings and citation, with the chosen entry.
     Timescale(usize),
+    /// Scale bar and axis settings, with the chosen entry.
+    ScaleBar(usize),
+    /// Custom unit for the scale bar or, with `is_axis`, the axis.
+    UnitText {
+        is_axis: bool,
+        input: String,
+    },
 }
 
 /// Find and replace prompt for tip names, applied as it is typed.
@@ -110,6 +118,38 @@ pub(super) enum ScaleBarAlign {
     Center,
     Right,
 }
+
+/// Entries in the scale bar menu, in order.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum ScaleMenuItem {
+    Show,
+    Values,
+    Unit,
+    CustomUnit,
+    AxisUnit,
+    CustomAxisUnit,
+    Length,
+    Decimals,
+    Label,
+    Place,
+    Align,
+    Ends,
+}
+
+pub(super) const SCALE_MENU: [ScaleMenuItem; 12] = [
+    ScaleMenuItem::Show,
+    ScaleMenuItem::Values,
+    ScaleMenuItem::Unit,
+    ScaleMenuItem::CustomUnit,
+    ScaleMenuItem::AxisUnit,
+    ScaleMenuItem::CustomAxisUnit,
+    ScaleMenuItem::Length,
+    ScaleMenuItem::Decimals,
+    ScaleMenuItem::Label,
+    ScaleMenuItem::Place,
+    ScaleMenuItem::Align,
+    ScaleMenuItem::Ends,
+];
 
 /// Tree width steps, as shares of the fitted width.
 const WIDTH_MIN: f64 = 0.5;
@@ -176,8 +216,14 @@ pub(super) struct App<'a> {
     /// Scale bar above the tree instead of below it.
     pub(super) scale_bar_top: bool,
     pub(super) scale_bar_align: ScaleBarAlign,
-    /// Scale bar length in tree units; `None` picks a round one.
+    /// Scale bar length in its own values; `None` picks a round one.
     pub(super) scale_bar_length: Option<f64>,
+    /// Values the scale bar measures, apart from the axis.
+    pub(super) scale_bar_values: BarValues,
+    pub(super) scale_bar_unit: UnitChoice,
+    pub(super) axis_unit: UnitChoice,
+    /// Decimals of the scale bar length; `None` picks them.
+    pub(super) scale_bar_decimals: Option<usize>,
     /// Decimals of layer values and of axis labels; `None` picks them.
     pub(super) label_decimals: Option<usize>,
     pub(super) axis_decimals: Option<usize>,
@@ -254,6 +300,10 @@ impl<'a> App<'a> {
             scale_bar_ends: false,
             scale_bar_label: ScaleBarLabel::Below,
             scale_bar_length: None,
+            scale_bar_values: BarValues::MatchTree,
+            scale_bar_unit: UnitChoice::Auto,
+            axis_unit: UnitChoice::Auto,
+            scale_bar_decimals: None,
             scale_bar_top: false,
             scale_bar_align: ScaleBarAlign::Center,
             label_decimals: None,
@@ -431,6 +481,8 @@ impl<'a> App<'a> {
             Overlay::Replace(_) => self.handle_replace_key(key),
             Overlay::ItalicPattern(_) => self.handle_italic_key(key),
             Overlay::Timescale(_) => self.handle_timescale_key(key),
+            Overlay::ScaleBar(_) => self.handle_scale_bar_key(key),
+            Overlay::UnitText { .. } => self.handle_unit_text_key(key),
         }
     }
 
@@ -447,44 +499,14 @@ impl<'a> App<'a> {
                     self.show_grid = !self.show_grid;
                     self.message = Some(on_off("Grid lines", self.show_grid));
                 }
-                KeyCode::Char('l' | 'L') => {
-                    self.show_scale_bar = !self.show_scale_bar;
-                    self.message = Some(on_off("Scale bar", self.show_scale_bar));
-                }
-                KeyCode::Char('e' | 'E') => {
-                    self.scale_bar_ends = !self.scale_bar_ends;
-                    self.message = Some(on_off("Scale bar end marks", self.scale_bar_ends));
-                }
-                KeyCode::Char('p' | 'P') => self.cycle_scale_bar_label(),
-                KeyCode::Char('v' | 'V') => {
-                    self.scale_bar_top = !self.scale_bar_top;
-                    self.message = Some(String::from(if self.scale_bar_top {
-                        "Scale bar above the tree"
-                    } else {
-                        "Scale bar below the tree"
-                    }));
-                }
-                KeyCode::Char('j' | 'J') => {
-                    self.scale_bar_align = match self.scale_bar_align {
-                        ScaleBarAlign::Left => ScaleBarAlign::Center,
-                        ScaleBarAlign::Center => ScaleBarAlign::Right,
-                        ScaleBarAlign::Right => ScaleBarAlign::Left,
-                    };
-                    self.message = Some(format!(
-                        "Scale bar on the {}",
-                        match self.scale_bar_align {
-                            ScaleBarAlign::Left => "left",
-                            ScaleBarAlign::Center => "center",
-                            ScaleBarAlign::Right => "right",
-                        }
-                    ));
-                }
+                KeyCode::Char('l' | 'L') => self.overlay = Overlay::ScaleBar(0),
+                KeyCode::Char('e' | 'E') => self.apply_scale_item(ScaleMenuItem::Ends, true),
+                KeyCode::Char('p' | 'P') => self.apply_scale_item(ScaleMenuItem::Label, true),
+                KeyCode::Char('v' | 'V') => self.apply_scale_item(ScaleMenuItem::Place, true),
+                KeyCode::Char('j' | 'J') => self.apply_scale_item(ScaleMenuItem::Align, true),
                 KeyCode::Char('+' | '=') => self.step_scale_bar(true),
                 KeyCode::Char('-' | '_') => self.step_scale_bar(false),
-                KeyCode::Char('0') => {
-                    self.scale_bar_length = None;
-                    self.message = Some(String::from("Scale bar length: auto"));
-                }
+                KeyCode::Char('0') => self.reset_scale_bar_length(),
                 KeyCode::Char('h' | 'H') => self.cycle_row_lines(),
                 KeyCode::Char('[') => self.step_width(-1.0),
                 KeyCode::Char(']') => self.step_width(1.0),
@@ -641,6 +663,206 @@ impl<'a> App<'a> {
         }
     }
 
+    fn handle_scale_bar_key(&mut self, key: KeyEvent) {
+        let Overlay::ScaleBar(index) = self.overlay else {
+            return;
+        };
+        let item = SCALE_MENU[index];
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
+            KeyCode::Up => self.overlay = Overlay::ScaleBar(index.saturating_sub(1)),
+            KeyCode::Down => {
+                self.overlay = Overlay::ScaleBar((index + 1).min(SCALE_MENU.len() - 1))
+            }
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => {
+                self.apply_scale_item(item, true)
+            }
+            KeyCode::Left => self.apply_scale_item(item, false),
+            KeyCode::Char('+' | '=') => self.step_scale_bar(true),
+            KeyCode::Char('-' | '_') => self.step_scale_bar(false),
+            KeyCode::Char('0') => self.reset_scale_bar_length(),
+            _ => (),
+        }
+    }
+
+    /// Changes a scale bar setting; `forward` is false for ← in the menu,
+    /// which shortens the bar.
+    pub(super) fn apply_scale_item(&mut self, item: ScaleMenuItem, forward: bool) {
+        match item {
+            ScaleMenuItem::Show => {
+                self.show_scale_bar = !self.show_scale_bar;
+                self.message = Some(on_off("Scale bar", self.show_scale_bar));
+            }
+            ScaleMenuItem::Values => {
+                self.scale_bar_values = self.scale_bar_values.next(&self.view);
+                // A length set in the old values means something else now.
+                self.scale_bar_length = None;
+                self.message = Some(format!(
+                    "Scale bar measures {}",
+                    self.scale_bar_values.label()
+                ));
+            }
+            ScaleMenuItem::Unit => {
+                self.scale_bar_unit = self.scale_bar_unit.next();
+                self.message = Some(format!(
+                    "Scale bar unit: {}",
+                    self.scale_bar_unit.label(self.scale_bar_auto_unit())
+                ));
+            }
+            ScaleMenuItem::AxisUnit => {
+                self.axis_unit = self.axis_unit.next();
+                self.message = Some(format!(
+                    "Axis unit: {}",
+                    self.axis_unit.label(self.axis_auto_unit())
+                ));
+            }
+            ScaleMenuItem::CustomUnit => {
+                self.overlay = Overlay::UnitText {
+                    is_axis: false,
+                    input: self.scale_bar_unit.custom_text(),
+                }
+            }
+            ScaleMenuItem::CustomAxisUnit => {
+                self.overlay = Overlay::UnitText {
+                    is_axis: true,
+                    input: self.axis_unit.custom_text(),
+                }
+            }
+            ScaleMenuItem::Length => self.step_scale_bar(forward),
+            ScaleMenuItem::Decimals => {
+                self.scale_bar_decimals = next_decimals(self.scale_bar_decimals);
+                self.message = Some(decimals_note("Scale bar", self.scale_bar_decimals));
+            }
+            ScaleMenuItem::Label => self.cycle_scale_bar_label(),
+            ScaleMenuItem::Place => {
+                self.scale_bar_top = !self.scale_bar_top;
+                self.message = Some(String::from(if self.scale_bar_top {
+                    "Scale bar above the tree"
+                } else {
+                    "Scale bar below the tree"
+                }));
+            }
+            ScaleMenuItem::Align => {
+                self.scale_bar_align = match self.scale_bar_align {
+                    ScaleBarAlign::Left => ScaleBarAlign::Center,
+                    ScaleBarAlign::Center => ScaleBarAlign::Right,
+                    ScaleBarAlign::Right => ScaleBarAlign::Left,
+                };
+                self.message = Some(format!(
+                    "Scale bar on the {}",
+                    match self.scale_bar_align {
+                        ScaleBarAlign::Left => "left",
+                        ScaleBarAlign::Center => "center",
+                        ScaleBarAlign::Right => "right",
+                    }
+                ));
+            }
+            ScaleMenuItem::Ends => {
+                self.scale_bar_ends = !self.scale_bar_ends;
+                self.message = Some(on_off("Scale bar end marks", self.scale_bar_ends));
+            }
+        }
+    }
+
+    // Typing a custom unit; Enter saves it, an empty one goes back to
+    // auto, and Esc returns to the menu unchanged.
+    fn handle_unit_text_key(&mut self, key: KeyEvent) {
+        let Overlay::UnitText { is_axis, input } = &mut self.overlay else {
+            return;
+        };
+        let is_axis = *is_axis;
+        let item = if is_axis {
+            ScaleMenuItem::CustomAxisUnit
+        } else {
+            ScaleMenuItem::CustomUnit
+        };
+        let menu = Overlay::ScaleBar(SCALE_MENU.iter().position(|i| *i == item).unwrap_or(0));
+        match key.code {
+            KeyCode::Esc => self.overlay = menu,
+            KeyCode::Enter => {
+                let unit = UnitChoice::parse(input);
+                let auto = if is_axis {
+                    self.axis_auto_unit()
+                } else {
+                    self.scale_bar_auto_unit()
+                };
+                let label = unit.label(auto);
+                if is_axis {
+                    self.axis_unit = unit;
+                    self.message = Some(format!("Axis unit: {label}"));
+                } else {
+                    self.scale_bar_unit = unit;
+                    self.message = Some(format!("Scale bar unit: {label}"));
+                }
+                self.overlay = menu;
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+            _ => (),
+        }
+    }
+
+    /// Values the scale bar measures now: the chosen ones, or the tree's
+    /// own when this tree lacks them.
+    pub(super) fn scale_bar_values_in_use(&self) -> BarValues {
+        match self.scale_bar_values.ratio(self.scale, &self.view) {
+            Some(_) => self.scale_bar_values,
+            None => BarValues::MatchTree,
+        }
+    }
+
+    /// Scale bar values per drawn unit; 1 when the bar matches the tree.
+    fn scale_bar_ratio(&self) -> f64 {
+        self.scale_bar_values
+            .ratio(self.scale, &self.view)
+            .filter(|r| r.is_finite() && *r > 0.0)
+            .unwrap_or(1.0)
+    }
+
+    /// Whether the scale bar measures other values than the axis, so its
+    /// length is only approximate.
+    pub(super) fn is_scale_bar_approximate(&self) -> bool {
+        (self.scale_bar_ratio() - 1.0).abs() > 1e-9
+    }
+
+    /// Time units for dated trees, whose branch lengths are times too.
+    pub(super) fn scale_bar_auto_unit(&self) -> Option<&'static str> {
+        self.view
+            .has_heights()
+            .then(|| duration_symbol(self.timescale.age.unit))
+    }
+
+    /// Ages for dated trees drawn by node age, durations for dated trees
+    /// drawn by length, and none for undated trees.
+    pub(super) fn axis_auto_unit(&self) -> Option<&'static str> {
+        if !self.view.has_heights() {
+            return None;
+        }
+        let unit = self.timescale.age.unit;
+        Some(match self.scale {
+            TreeScale::Height => age_symbol(unit),
+            _ => duration_symbol(unit),
+        })
+    }
+
+    pub(super) fn scale_bar_unit_text(&self) -> Option<String> {
+        self.scale_bar_unit.resolve(self.scale_bar_auto_unit())
+    }
+
+    pub(super) fn axis_unit_text(&self) -> Option<String> {
+        if self.scale == TreeScale::Cladogram {
+            return None;
+        }
+        self.axis_unit.resolve(self.axis_auto_unit())
+    }
+
+    fn reset_scale_bar_length(&mut self) {
+        self.scale_bar_length = None;
+        self.message = Some(String::from("Scale bar length: auto"));
+    }
+
     fn copy_citation(&mut self) {
         if let Some(loaded) = &self.timescale.chart {
             self.clipboard = Some(loaded.chart.cite());
@@ -657,12 +879,18 @@ impl<'a> App<'a> {
             && self.view.has_heights()
     }
 
+    /// Position across at canvas column `col`; the inverse of [`Self::column`].
+    pub(super) fn x_at(&self, col: f64) -> f64 {
+        let (lo, hi) = self.x_bounds();
+        let usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
+        lo + (col + self.left_col as f64 - 1.0) / usable * (hi - lo)
+    }
+
     /// Age in Ma at canvas column `col`, or `None` past the youngest tip.
     pub(super) fn age_ma_at(&self, col: usize) -> Option<f64> {
         let (lo, hi) = self.x_bounds();
         let usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
-        let fraction = (col as f64 + self.left_col as f64 - 1.0) / usable;
-        let age = self.view.age_at(lo + fraction * (hi - lo));
+        let age = self.view.age_at(self.x_at(col as f64));
         // Half a column of slack, so the tips' column still gets a band.
         let slack = (hi - lo) / usable / 2.0;
         (age >= -slack).then(|| self.timescale.age.to_ma(age.max(0.0)))
@@ -1227,10 +1455,15 @@ impl<'a> App<'a> {
         (per_col > 0.0 && per_col.is_finite()).then_some(per_col)
     }
 
-    /// Scale bar length: the one set, or a round length about a fifth of
-    /// the tree wide.
+    /// Scale bar values per canvas column, or `None` for cladograms.
+    pub(super) fn bar_units_per_col(&self) -> Option<f64> {
+        Some(self.units_per_col()? * self.scale_bar_ratio())
+    }
+
+    /// Scale bar length in its own values: the one set, or a round length
+    /// about a fifth of the tree wide.
     pub(super) fn scale_bar_length(&self) -> Option<f64> {
-        let per_col = self.units_per_col()?;
+        let per_col = self.bar_units_per_col()?;
         Some(
             self.scale_bar_length
                 .unwrap_or_else(|| nice_step(per_col * self.tree_cols() as f64 / 5.0)),
@@ -1246,8 +1479,12 @@ impl<'a> App<'a> {
         let next = next_round(length, longer);
         self.scale_bar_length = Some(next);
         self.show_scale_bar = true;
+        let unit = self
+            .scale_bar_unit_text()
+            .map(|u| format!(" {u}"))
+            .unwrap_or_default();
         self.message = Some(format!(
-            "Scale bar length: {next:.*}",
+            "Scale bar length: {next:.*}{unit}",
             length_decimals(next)
         ));
     }
@@ -2015,9 +2252,14 @@ mod test {
         // A top ruler and a centered scale bar with its length below.
         assert!(app.show_scale_bar && app.top_ruler && !app.bottom_ruler);
         assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
+        // Ctrl+K L opens the scale bar menu; its first entry shows or hides.
         chord(&mut app, 'l');
+        assert_eq!(app.overlay, Overlay::ScaleBar(0));
+        app.handle_key(key(KeyCode::Char(' ')));
         assert!(!app.show_scale_bar);
-        chord(&mut app, 'l');
+        app.handle_key(key(KeyCode::Char(' ')));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.overlay, Overlay::None);
         chord(&mut app, 'a');
         assert!(app.top_ruler && app.bottom_ruler);
         chord(&mut app, 'a');
@@ -2128,6 +2370,47 @@ mod test {
         app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
         app.handle_key(key(KeyCode::Char('0')));
         assert_eq!(app.scale_bar_length, None);
+    }
+
+    #[test]
+    fn test_scale_bar_units() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        // Dated trees: ages on the axis, durations on the bar.
+        assert_eq!(app.scale_bar_unit_text().as_deref(), Some("Myr"));
+        assert_eq!(app.axis_unit_text().as_deref(), Some("Ma"));
+        app.scale = TreeScale::Length;
+        assert_eq!(app.axis_unit_text().as_deref(), Some("Myr"));
+
+        // A custom unit typed in the menu.
+        let custom = SCALE_MENU
+            .iter()
+            .position(|i| *i == ScaleMenuItem::CustomUnit)
+            .unwrap();
+        app.overlay = Overlay::ScaleBar(custom);
+        app.handle_key(key(KeyCode::Enter));
+        for c in "gen".chars() {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Overlay::ScaleBar(custom));
+        assert_eq!(app.scale_bar_unit_text().as_deref(), Some("gen"));
+        // Cycling the unit leaves the custom one.
+        app.apply_scale_item(ScaleMenuItem::Unit, true);
+        assert_eq!(app.scale_bar_unit, UnitChoice::Auto);
+
+        // Undated trees have no unit unless one is picked.
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = self::app(&files);
+        assert_eq!(app.scale_bar_unit_text(), None);
+        assert_eq!(app.axis_unit_text(), None);
+        app.apply_scale_item(ScaleMenuItem::Unit, true);
+        app.apply_scale_item(ScaleMenuItem::Unit, true);
+        assert_eq!(app.scale_bar_unit_text().as_deref(), Some("subs/site"));
+        // Only branch lengths to measure, so the bar always matches.
+        app.apply_scale_item(ScaleMenuItem::Values, true);
+        assert_eq!(app.scale_bar_values, BarValues::Lengths);
+        assert!(!app.is_scale_bar_approximate());
     }
 
     #[test]

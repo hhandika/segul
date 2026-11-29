@@ -3,6 +3,7 @@ mod app;
 mod layers;
 mod timescale;
 mod ui;
+mod units;
 
 use std::io::{self, stdout};
 use std::path::{Path, PathBuf};
@@ -24,6 +25,7 @@ use crate::cli::{InputCli, args::view::ViewTreeArgs, collect_paths};
 use self::app::App;
 use self::timescale::TimescaleState;
 use self::ui::TreePalette;
+use self::units::{BarValues, UnitChoice};
 
 // How often to check for the tree count while it is being counted.
 const COUNT_POLL: Duration = Duration::from_millis(200);
@@ -66,6 +68,9 @@ impl<'a> TreeViewParser<'a> {
         let palette = TreePalette::new(theme, self.args.colormap);
         let mut app = App::new(&files, input_fmt, view);
         app.timescale = self.load_timescale(app.view.has_heights());
+        app.scale_bar_unit = UnitChoice::parse(&self.args.scale_bar_unit);
+        app.axis_unit = UnitChoice::parse(&self.args.axis_unit);
+        app.scale_bar_values = BarValues::parse(&self.args.scale_bar_values).unwrap_or_default();
         run(&mut app, &palette).expect("Failed running the tree viewer");
     }
 
@@ -73,8 +78,12 @@ impl<'a> TreeViewParser<'a> {
     // ICS for a newer chart in the background.
     fn load_timescale(&self, has_heights: bool) -> TimescaleState {
         let args = self.args;
+        let age = AgeScale::new(args.age_unit, args.tip_age);
         if args.timescale == "off" || !has_heights {
-            return TimescaleState::off();
+            // Units on the scale bar and axis still follow the age unit.
+            let mut state = TimescaleState::off();
+            state.age = age;
+            return state;
         }
         let mode = args.timescale.parse::<ChartMode>().unwrap_or_default();
         let cache_dir = timescale_cache_dir();
@@ -85,7 +94,6 @@ impl<'a> TreeViewParser<'a> {
                 std::process::exit(1);
             }
         };
-        let age = AgeScale::new(args.age_unit, args.tip_age);
         let mut state = TimescaleState::new(
             chart,
             args.timescale_theme,

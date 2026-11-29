@@ -158,6 +158,29 @@ pub(crate) struct ViewTreeArgs {
         default_value_t = 0.0
     )]
     pub(crate) tip_age: f64,
+    #[arg(
+        long = "scale-bar-values",
+        help = "Values the scale bar measures",
+        default_value = "match",
+        value_parser = builder::PossibleValuesParser::new([
+            "match", "height", "height-median", "length", "length-median",
+        ]),
+    )]
+    pub(crate) scale_bar_values: String,
+    #[arg(
+        long = "scale-bar-unit",
+        value_name = "UNIT",
+        help = "Scale bar unit: auto, none, or any text, such as subs/site or Myr",
+        default_value = "auto"
+    )]
+    pub(crate) scale_bar_unit: String,
+    #[arg(
+        long = "axis-unit",
+        value_name = "UNIT",
+        help = "Axis unit: auto, none, or any text, such as Ma",
+        default_value = "auto"
+    )]
+    pub(crate) axis_unit: String,
 }
 
 #[derive(Args)]

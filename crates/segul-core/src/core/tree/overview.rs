@@ -43,6 +43,17 @@ impl OverviewKind {
     pub fn is_position(self) -> bool {
         matches!(self, Self::Lineages | Self::TipDepths)
     }
+
+    /// Whether the plot's range is the tree's positions in `scale`, so
+    /// viewers can line it up with the tree. Node ages line up only in the
+    /// Height scale.
+    pub fn aligns_with(self, scale: TreeScale) -> bool {
+        match self {
+            Self::Lineages | Self::TipDepths => scale != TreeScale::Cladogram,
+            Self::NodeAges => scale == TreeScale::Height,
+            Self::Profile | Self::BranchLengths | Self::Support => false,
+        }
+    }
 }
 
 /// An overview ready to draw: bar heights from 0 to 1 over `lo..hi`.
@@ -56,6 +67,13 @@ pub struct OverviewPlot {
     pub hi: f64,
     /// A short note, such as the share of support below a cutoff.
     pub note: String,
+    /// What the bars measure, for the y-axis. Empty for the profile.
+    pub y_label: String,
+    /// Values at the bottom and top of the bars.
+    pub y_lo: f64,
+    pub y_hi: f64,
+    /// Bars are on a log scale.
+    pub y_log: bool,
 }
 
 /// Overviews `view` has data for, in the order viewers cycle them.
@@ -94,11 +112,17 @@ pub fn overview_plot(
         lo: 0.0,
         hi: 0.0,
         note: String::new(),
+        y_label: String::new(),
+        y_lo: 0.0,
+        y_hi: 0.0,
+        y_log: false,
     };
-    let counts = |values: &[f64], range| -> Vec<f64> {
-        histogram(values, bins, range)
-            .into_iter()
-            .map(f64::from)
+    // Wide bars, sized to the number of values, stretched over `bins`.
+    let counts = |values: &[f64], range, n: usize| -> Vec<f64> {
+        let coarse = histogram_bins(n, bins);
+        let counts = histogram(values, coarse, range);
+        (0..bins)
+            .map(|i| f64::from(counts[i * coarse / bins]))
             .collect()
     };
     match kind {
@@ -128,23 +152,45 @@ pub fn overview_plot(
                 lo,
                 hi,
                 note: format!("up to {max} lineages, log scale"),
+                y_label: String::from("Lineages"),
+                y_hi: max as f64,
+                y_log: true,
                 ..empty
             }
         }
         OverviewKind::TipDepths | OverviewKind::NodeAges => {
-            let values = if kind == OverviewKind::TipDepths {
-                tip_depths(view, scale)
-            } else {
-                node_ages(view)
+            let is_tips = kind == OverviewKind::TipDepths;
+            let aligns = kind.aligns_with(scale);
+            let values = match (is_tips, aligns) {
+                (true, _) => tip_depths(view, scale),
+                // Positions of the nodes, so the curve lines up with them.
+                (false, true) => node_ages(view)
+                    .into_iter()
+                    .map(|age| view.age_at(age))
+                    .collect(),
+                (false, false) => node_ages(view),
             };
-            let Some((lo, hi)) = value_range(&values) else {
+            let range = if aligns {
+                Some(view.x_range(scale))
+            } else {
+                value_range(&values)
+            };
+            let Some((lo, hi)) = range else {
                 return empty;
             };
+            let curve = density(&values, bins, (lo, hi));
+            let peak = curve.iter().copied().fold(0.0, f64::max);
             OverviewPlot {
-                bars: scale_to_max(density(&values, bins, (lo, hi)), None),
+                bars: scale_to_max(curve, None),
                 lo,
                 hi,
                 note: format!("{} values", values.len()),
+                y_label: String::from(if is_tips {
+                    "Tip density"
+                } else {
+                    "Node density"
+                }),
+                y_hi: peak,
                 ..empty
             }
         }
@@ -154,14 +200,17 @@ pub fn overview_plot(
             let Some(range) = value_range(&all) else {
                 return empty;
             };
-            let total = counts(&all, range);
+            let total = counts(&all, range, all.len());
             let max = total.iter().copied().fold(0.0, f64::max);
             OverviewPlot {
-                second: scale_to_max(counts(&internal, range), Some(max)),
+                second: scale_to_max(counts(&internal, range, all.len()), Some(max)),
                 bars: scale_to_max(total, None),
                 lo: range.0,
                 hi: range.1,
                 note: format!("{} tip, {} internal", tips.len(), internal.len()),
+                y_label: String::from("Branches"),
+                y_hi: max,
+                ..empty
             }
         }
         OverviewKind::Support => {
@@ -172,8 +221,12 @@ pub fn overview_plot(
             // Percentages run to 100; proportions to 1.
             let cutoff = if range.1 > 1.0 { 70.0 } else { 0.7 };
             let below = values.iter().filter(|&&v| v < cutoff).count();
+            let bars = counts(&values, range, values.len());
+            let max = bars.iter().copied().fold(0.0, f64::max);
             OverviewPlot {
-                bars: scale_to_max(counts(&values, range), None),
+                bars: scale_to_max(bars, None),
+                y_label: String::from("Nodes"),
+                y_hi: max,
                 lo: range.0,
                 hi: range.1,
                 note: format!(
@@ -184,6 +237,13 @@ pub fn overview_plot(
             }
         }
     }
+}
+
+// Histogram bars for `n` values drawn `bins` units wide: about the square
+// root of `n`, between 10 and 50, and at least 3 units each.
+fn histogram_bins(n: usize, bins: usize) -> usize {
+    let wanted = ((n as f64).sqrt().ceil() as usize).clamp(10, 50);
+    wanted.min(bins / 3).max(1).min(bins.max(1))
 }
 
 // `values` divided by `max`, or by their own largest value.
@@ -408,5 +468,47 @@ mod test {
         let ltt = overview_plot(&view, OverviewKind::Lineages, 6, TreeScale::Length);
         assert_eq!((ltt.lo, ltt.hi), (0.0, 3.0));
         assert!(ltt.bars.iter().cloned().fold(0.0, f64::max) <= 1.0);
+        assert_eq!(
+            (ltt.y_label.as_str(), ltt.y_hi, ltt.y_log),
+            ("Lineages", 3.0, true)
+        );
+        assert_eq!(branches.y_label, "Branches");
+        assert!(branches.y_hi >= 1.0);
+        // Tip depths span the tree, so viewers can line them up with it.
+        let tips = overview_plot(&view, OverviewKind::TipDepths, 6, TreeScale::Length);
+        assert_eq!((tips.lo, tips.hi), view.x_range(TreeScale::Length));
+        assert!(tips.y_hi > 0.0);
+    }
+
+    #[test]
+    fn test_histogram_bars_are_wide() {
+        assert_eq!(histogram_bins(30, 400), 10);
+        assert_eq!(histogram_bins(10_000, 400), 50);
+        assert_eq!(histogram_bins(30, 12), 4);
+        assert_eq!(histogram_bins(30, 0), 1);
+        let view = TreeView::new(parse_tree_str("((A:1,B:2)90:0.5,C:3)80;").unwrap());
+        let support = overview_plot(&view, OverviewKind::Support, 100, TreeScale::Length);
+        assert_eq!(support.bars.len(), 100);
+        // Ten bars, each spread over ten units.
+        assert!(
+            support
+                .bars
+                .chunks(10)
+                .all(|c| c.iter().all(|&b| b == c[0]))
+        );
+        assert_eq!(support.y_hi, 1.0);
+    }
+
+    #[test]
+    fn test_node_ages_line_up_on_heights() {
+        let path = Path::new("../../tests/files/trees/time_tree.nwk");
+        let view = TreeView::new(read_tree_at(path, TreeFmt::Auto, 0).unwrap());
+        assert!(OverviewKind::NodeAges.aligns_with(TreeScale::Height));
+        assert!(!OverviewKind::NodeAges.aligns_with(TreeScale::Length));
+        assert!(!OverviewKind::Support.aligns_with(TreeScale::Height));
+        let ages = overview_plot(&view, OverviewKind::NodeAges, 31, TreeScale::Height);
+        assert_eq!((ages.lo, ages.hi), view.x_range(TreeScale::Height));
+        // The root (age 3) sits at position 0, so the curve starts high.
+        assert!(ages.bars[0] > 0.5, "{:?}", ages.bars);
     }
 }

@@ -25,9 +25,11 @@ use crate::cli::view::{centered, count, truncate};
 use segul_core::timescale::band::RankSelection;
 
 use super::app::{
-    App, Overlay, ScaleBarAlign, ScaleBarLabel, SidebarTab, length_decimals, nice_step,
+    App, Overlay, SCALE_MENU, ScaleBarAlign, ScaleBarLabel, ScaleMenuItem, SidebarTab,
+    length_decimals, nice_step,
 };
 use super::timescale::{MENU, MenuItem};
+use super::units::BarValues;
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
@@ -195,6 +197,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         Overlay::Help => render_help(frame, area),
         Overlay::Files { query, index } => render_files(frame, area, app, query, *index, palette),
         Overlay::Timescale(index) => render_timescale_menu(frame, area, app, *index, palette),
+        Overlay::ScaleBar(index) => render_scale_bar_menu(frame, area, app, *index, palette),
         _ => (),
     }
 }
@@ -258,20 +261,38 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
 fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePalette) {
     let width = area.width as usize;
     let mode = app.overview_mode;
+    let aligns = mode.aligns_with(app.scale);
+    // Plots along the tree get a bar per column of the zoomed tree, so they
+    // stay sharp when zoomed. The others fit the strip, less the y-axis.
+    let y_axis = if mode == OverviewKind::Profile {
+        String::new()
+    } else {
+        overview_y_axis(app, mode)
+    };
+    let bins = if aligns {
+        app.virtual_cols().max(width)
+    } else {
+        width.saturating_sub(y_axis.chars().count() + 2).max(1)
+    };
     let is_fresh = matches!(
         &app.overview,
-        Some((w, v, m, _)) if *w == width && *v == app.layout_version && *m == mode
+        Some((w, v, m, _)) if *w == bins && *v == app.layout_version && *m == mode
     );
     if !is_fresh {
-        let strip = overview_plot(&app.view, mode, width, app.scale);
-        app.overview = Some((width, app.layout_version, mode, strip));
+        let strip = overview_plot(&app.view, mode, bins, app.scale);
+        app.overview = Some((bins, app.layout_version, mode, strip));
     }
     let Some((_, _, _, strip)) = &app.overview else {
         return;
     };
-    for (x, &value) in strip.bars.iter().enumerate() {
-        // At least one eighth, so every run of rows shows.
-        let level = ((value * 16.0).round() as usize).clamp(1, 16);
+    let draw = |buf: &mut Buffer, x: usize, value: f64, is_profile: bool| {
+        // The profile shows every run of rows, at least one eighth.
+        let level = (value * 16.0).round() as usize;
+        let level = if is_profile {
+            level.clamp(1, 16)
+        } else {
+            level.min(16)
+        };
         let top = if level > 8 { BARS[level - 8] } else { ' ' };
         let bottom = BARS[level.min(8)];
         let col = area.x + x as u16;
@@ -279,8 +300,33 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
         buf[(col, area.y + 1)]
             .set_char(bottom)
             .set_fg(palette.tertiary);
-    }
+    };
+    // Where the y-axis goes: after the tips for plots along the tree, at
+    // the end of the bars otherwise.
+    let axis_x = if aligns {
+        let offset = app.areas.canvas.x as isize - area.x as isize;
+        let span = strip.hi - strip.lo;
+        for x in 0..width {
+            let col = x as isize - offset;
+            if col < 0 {
+                continue;
+            }
+            let at = app.x_at(col as f64);
+            if span <= 0.0 || at < strip.lo || at > strip.hi {
+                continue;
+            }
+            let bin = (((at - strip.lo) / span) * bins as f64) as usize;
+            draw(buf, x, strip.bars[bin.min(bins - 1)], false);
+        }
+        (offset + app.column(strip.hi) + 1).clamp(0, width as isize) as usize
+    } else {
+        for (x, &value) in strip.bars.iter().enumerate().take(width) {
+            draw(buf, x, value, mode == OverviewKind::Profile);
+        }
+        strip.bars.len().min(width)
+    };
     if mode != OverviewKind::Profile {
+        render_y_axis(buf, area, axis_x, strip, &y_axis);
         render_overview_labels(
             buf,
             Rect {
@@ -290,6 +336,7 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
             },
             app,
             strip,
+            aligns,
         );
         return;
     }
@@ -307,18 +354,91 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
     }
 }
 
-// The plot's range at both ends and its name in the middle. Node heights
-// show ages for positions across.
-fn render_overview_labels(buf: &mut Buffer, area: Rect, app: &App, strip: &OverviewPlot) {
+// The y-axis title for `mode`, as wide as the label it draws, so the strip
+// can keep room for it.
+fn overview_y_axis(app: &App, mode: OverviewKind) -> String {
+    match &app.overview {
+        Some((_, _, m, strip)) if *m == mode => y_axis_title(strip),
+        // Room for a typical title until the plot is made.
+        _ => String::from("000 Branches"),
+    }
+}
+
+fn y_axis_title(strip: &OverviewPlot) -> String {
+    let scale = if strip.y_log { ", log" } else { "" };
+    format!("{} {}{scale}", format_axis_value(strip.y_hi), strip.y_label)
+}
+
+// The y-axis beside the bars at column `x`: the top value and title on the
+// top line, 0 on the bottom line.
+fn render_y_axis(buf: &mut Buffer, area: Rect, x: usize, strip: &OverviewPlot, title: &str) {
+    let width = area.width as usize;
+    let full = if strip.y_label.is_empty() {
+        title.to_string()
+    } else {
+        y_axis_title(strip)
+    };
+    let value = format_axis_value(strip.y_hi);
+    let fits = |text: &str| x + 1 + text.chars().count() <= width;
+    // The title after the tips when it fits, else the top value alone, else
+    // the title kept in view when the tips are past the right edge.
+    let (x, title) = if fits(&full) {
+        (x, full)
+    } else if fits(&value) {
+        (x, value)
+    } else {
+        (x.min(width.saturating_sub(full.chars().count() + 1)), full)
+    };
+    let style = Style::new().dim();
+    let room = width.saturating_sub(x);
+    // Clears bars under the axis when it is kept in view.
+    for col in x..width {
+        for y in [area.y, area.y + 1] {
+            buf[(area.x + col as u16, y)]
+                .set_char(' ')
+                .set_style(Style::new());
+        }
+    }
+    buf.set_stringn(area.x + x as u16, area.y, format!("┤{title}"), room, style);
+    buf.set_stringn(area.x + x as u16, area.y + 1, "┤0", room, style);
+}
+
+// Whole numbers for counts, a few significant digits for densities.
+fn format_axis_value(value: f64) -> String {
+    if value >= 10.0 || value == value.round() {
+        format!("{value:.0}")
+    } else if value >= 1.0 {
+        format!("{value:.1}")
+    } else {
+        let digits = (-value.log10().floor()) as usize + 1;
+        format!("{value:.digits$}")
+    }
+}
+
+// The plot's name in the middle, with its range at both ends unless it
+// lines up with the tree, whose rulers show the positions.
+fn render_overview_labels(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    strip: &OverviewPlot,
+    aligns: bool,
+) {
     let width = area.width as usize;
     let style = Style::new().dim();
     let mode = app.overview_mode;
-    let is_position = matches!(mode, OverviewKind::Lineages | OverviewKind::TipDepths);
-    let (lo, hi) = if is_position && app.scale == TreeScale::Height {
-        (app.view.age_at(strip.lo), app.view.age_at(strip.hi))
+    let title = if strip.note.is_empty() {
+        mode.name().to_string()
     } else {
-        (strip.lo, strip.hi)
+        format!("{} · {}", mode.name(), strip.note)
     };
+    if aligns {
+        let title = truncate(&title, width);
+        let start = width.saturating_sub(title.chars().count()) / 2;
+        buf.set_stringn(area.x + start as u16, area.y, &title, width, style);
+        return;
+    }
+    let (lo, hi) = (strip.lo, strip.hi);
     let format = |v: f64| {
         let digits = if v.abs() >= 100.0 {
             0
@@ -329,24 +449,20 @@ fn render_overview_labels(buf: &mut Buffer, area: Rect, app: &App, strip: &Overv
         };
         format!("{v:.digits$}")
     };
+    let plot_width = strip.bars.len().min(width);
     let (left, right) = (format(lo), format(hi));
-    buf.set_stringn(area.x, area.y, &left, width, style);
-    let right_x = width.saturating_sub(right.chars().count());
+    buf.set_stringn(area.x, area.y, &left, plot_width, style);
+    let right_x = plot_width.saturating_sub(right.chars().count());
     buf.set_stringn(
         area.x + right_x as u16,
         area.y,
         &right,
-        width - right_x,
+        plot_width - right_x,
         style,
     );
-    let title = if strip.note.is_empty() {
-        mode.name().to_string()
-    } else {
-        format!("{} · {}", mode.name(), strip.note)
-    };
-    let room = width.saturating_sub(left.chars().count() + right.chars().count() + 2);
+    let room = plot_width.saturating_sub(left.chars().count() + right.chars().count() + 2);
     let title = truncate(&title, room);
-    let start = width.saturating_sub(title.chars().count()) / 2;
+    let start = plot_width.saturating_sub(title.chars().count()) / 2;
     buf.set_stringn(area.x + start as u16, area.y, &title, room, style);
 }
 
@@ -493,20 +609,43 @@ fn render_ruler(buf: &mut Buffer, area: Rect, app: &App, edge: Edge) {
         Edge::Top => '╵',
         Edge::Bottom => '╷',
     };
+    // Labels that fit without touching the one before.
+    let mut labels = Vec::new();
     let mut free_from = 0isize;
     for (col, label) in axis_ticks(app, width) {
         if col >= free_from {
             let label = format!("{tick_mark}{label}");
-            let room = width - col as usize;
-            buf.set_stringn(
-                area.x + col as u16,
-                area.y,
-                &label,
-                room,
-                Style::new().dim(),
-            );
             free_from = col + label.chars().count() as isize + 1;
+            labels.push((col, label));
         }
+    }
+    // The unit follows the last label, on the top ruler or on the bottom
+    // one when it is alone. Labels near the edge make room for it.
+    let shows_unit = edge == Edge::Top || !app.top_ruler;
+    let mut unit = app.axis_unit_text().filter(|_| shows_unit);
+    if let Some(text) = &unit {
+        let unit_width = text.chars().count() as isize + 1;
+        while let Some((col, label)) = labels.last() {
+            if col + label.chars().count() as isize + unit_width <= width as isize {
+                break;
+            }
+            labels.pop();
+        }
+        if labels.is_empty() && unit_width > width as isize {
+            unit = None;
+        }
+    }
+    let style = Style::new().dim();
+    for (col, label) in &labels {
+        let room = width - *col as usize;
+        buf.set_stringn(area.x + *col as u16, area.y, label, room, style);
+    }
+    if let Some(unit) = unit {
+        let x = labels
+            .last()
+            .map_or(0, |(col, label)| *col as usize + label.chars().count() + 1);
+        let room = width.saturating_sub(x);
+        buf.set_stringn(area.x + x as u16, area.y, unit, room, style.italic());
     }
 }
 
@@ -557,17 +696,31 @@ fn render_scale_bar(buf: &mut Buffer, area: Rect, app: &App) {
         buf.set_stringn(area.x, area.y, "Cladogram", width, Style::new().dim());
         return;
     }
-    let (Some(per_col), Some(length)) = (app.units_per_col(), app.scale_bar_length()) else {
+    let (Some(per_col), Some(length)) = (app.bar_units_per_col(), app.scale_bar_length()) else {
         return;
     };
-    let cols = ((length / per_col).round() as usize).max(2);
-    let decimals = app.axis_decimals.unwrap_or_else(|| length_decimals(length));
+    // Columns between the bar's ends, as between axis ticks of the same
+    // length, so the bar spans one more character than that.
+    let span = ((length / per_col).round() as usize).max(1);
+    let cols = span + 1;
+    let decimals = app
+        .scale_bar_decimals
+        .unwrap_or_else(|| length_decimals(length));
     let bar = if app.scale_bar_ends {
-        format!("├{}┤", "─".repeat(cols.saturating_sub(2)))
+        format!("├{}┤", "─".repeat(cols - 2))
     } else {
         "─".repeat(cols)
     };
-    let label = format!("{length:.decimals$}");
+    let approx = if app.is_scale_bar_approximate() {
+        "≈"
+    } else {
+        ""
+    };
+    let unit = app
+        .scale_bar_unit_text()
+        .map(|u| format!(" {u}"))
+        .unwrap_or_default();
+    let label = format!("{approx}{length:.decimals$}{unit}");
     let style = Style::new().dim();
     let drawn = match app.scale_bar_label {
         ScaleBarLabel::Right => cols + 1 + label.chars().count(),
@@ -1009,6 +1162,14 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
             }
             Line::from(spans)
         }
+        Overlay::UnitText { is_axis, input } => {
+            let what = if *is_axis { "Axis" } else { "Scale bar" };
+            Line::from(vec![
+                Span::from(format!(" {what} unit: ")).fg(palette.accent),
+                Span::from(format!("{input}▏")),
+                Span::from("  Enter apply · empty for auto · Esc cancel").dim(),
+            ])
+        }
         _ => match &app.message {
             Some(message) => Line::from(format!(" {message}")).fg(palette.accent),
             None => Line::from(cursor_status(app)),
@@ -1118,9 +1279,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Row spacing, heavy lines, grid lines",
     ),
     (
-        "Ctrl+K ALEPVJ, + - 0",
-        "Ctrl+K ALEPVJ, + - 0",
-        "Rulers, scale bar: ends, label, place; length",
+        "Ctrl+K A / L, + - 0",
+        "Ctrl+K A / L, + - 0",
+        "Rulers, scale bar and unit settings; length",
     ),
     (
         "Ctrl+K [ ] / Z / D / . ,",
@@ -1301,6 +1462,105 @@ fn render_timescale_menu(
     frame.render_widget(citation, cite);
 }
 
+// Scale bar and axis settings, each with its current value.
+fn render_scale_bar_menu(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    index: usize,
+    palette: &TreePalette,
+) {
+    let check = |on: bool| if on { "[x]" } else { "[ ]" };
+    let length = match (app.scale_bar_length, app.scale_bar_length()) {
+        (_, None) => String::from("none for cladograms"),
+        (Some(length), _) => format!("{length:.*}", length_decimals(length)),
+        (None, Some(length)) => format!("auto ({length:.*})", length_decimals(length)),
+    };
+    let values = match app.scale_bar_values_in_use() {
+        BarValues::MatchTree => format!(
+            "match tree ({})",
+            BarValues::drawn(app.scale, &app.view).label()
+        ),
+        values => values.label().to_string(),
+    };
+    let entry = |item: &ScaleMenuItem| -> String {
+        match item {
+            ScaleMenuItem::Show => format!("{} Show scale bar", check(app.show_scale_bar)),
+            ScaleMenuItem::Values => format!("    Measures: {values}"),
+            ScaleMenuItem::Unit => format!(
+                "    Unit: {}",
+                app.scale_bar_unit.label(app.scale_bar_auto_unit())
+            ),
+            ScaleMenuItem::CustomUnit => String::from("    Custom unit…"),
+            ScaleMenuItem::AxisUnit => format!(
+                "    Axis unit: {}",
+                app.axis_unit.label(app.axis_auto_unit())
+            ),
+            ScaleMenuItem::CustomAxisUnit => String::from("    Custom axis unit…"),
+            ScaleMenuItem::Length => format!("    Length: {length}"),
+            ScaleMenuItem::Decimals => format!(
+                "    Decimals: {}",
+                app.scale_bar_decimals
+                    .map_or(String::from("auto"), |d| d.to_string())
+            ),
+            ScaleMenuItem::Label => format!(
+                "    Label: {}",
+                match app.scale_bar_label {
+                    ScaleBarLabel::Right => "right",
+                    ScaleBarLabel::Above => "above",
+                    ScaleBarLabel::Below => "below",
+                }
+            ),
+            ScaleMenuItem::Place => format!(
+                "    Place: {}",
+                if app.scale_bar_top {
+                    "above the tree"
+                } else {
+                    "below the tree"
+                }
+            ),
+            ScaleMenuItem::Align => format!(
+                "    Align: {}",
+                match app.scale_bar_align {
+                    ScaleBarAlign::Left => "left",
+                    ScaleBarAlign::Center => "center",
+                    ScaleBarAlign::Right => "right",
+                }
+            ),
+            ScaleMenuItem::Ends => format!("{} End marks", check(app.scale_bar_ends)),
+        }
+    };
+    let mut lines: Vec<Line> = SCALE_MENU
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let line = Line::from(format!(" {}", entry(item)));
+            if i == index {
+                line.fg(palette.accent).bold().reversed()
+            } else {
+                line
+            }
+        })
+        .collect();
+    if app.is_scale_bar_approximate() {
+        lines.push(Line::from(""));
+        lines.push(Line::from(" ≈ Scaled by tree depth; differs from the axis").dim());
+    }
+    let width = 56.min(area.width);
+    let height = (lines.len() as u16 + 2).min(area.height);
+    let popup = centered(area, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Scale bar ")
+        .title_bottom(
+            Line::from(" ↑↓ choose · ←→ change · 0 auto length · Esc close ").right_aligned(),
+        );
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    frame.render_widget(Paragraph::new(lines), inner);
+}
+
 // Lines `text` takes when wrapped at word boundaries to `width` columns.
 fn wrapped_line_count(text: &str, width: usize) -> usize {
     let width = width.max(1);
@@ -1329,6 +1589,8 @@ mod test {
     use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
     use segul_core::core::tree::view::{TreeView, read_tree_at};
     use segul_core::parser::tree::TreeFmt;
+
+    use crate::cli::view::tree::units::UnitChoice;
 
     fn app(files: &[PathBuf]) -> App<'_> {
         let tree = read_tree_at(&files[0], TreeFmt::Auto, 0).expect("Failed reading fixture");
@@ -1513,6 +1775,93 @@ mod test {
     }
 
     #[test]
+    fn test_scale_bar_matches_axis() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        app.scale_bar_ends = true;
+        app.scale_bar_label = ScaleBarLabel::Right;
+        app.scale_bar_length = Some(1.0);
+        let text = screen(&mut app, &palette);
+        let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+        let ruler = lines.iter().find(|l| l.contains(&'╵')).unwrap();
+        let ticks: Vec<usize> = (0..ruler.len()).filter(|&i| ruler[i] == '╵').collect();
+        // Ticks every 0.5, so a bar of 1 spans two steps between its ends.
+        let step = ticks[1] - ticks[0];
+        let bar = lines.iter().find(|l| l.contains(&'├')).unwrap();
+        let from = bar.iter().position(|&c| c == '├').unwrap();
+        let to = bar.iter().position(|&c| c == '┤').unwrap();
+        assert_eq!(to - from, 2 * step, "{text}");
+        // Units: ages on the axis, a duration on the bar.
+        assert!(text.contains("╵0.0 Ma"), "{text}");
+        assert!(text.contains("┤ 1 Myr"), "{text}");
+
+        app.scale_bar_unit = UnitChoice::Custom(String::from("generations"));
+        app.axis_unit = UnitChoice::None;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("┤ 1 generations"), "{text}");
+        assert!(!text.contains(" Ma"), "{text}");
+
+        app.overlay = Overlay::ScaleBar(0);
+        let text = screen(&mut app, &palette);
+        assert!(
+            text.contains("Measures: match tree (node heights)"),
+            "{text}"
+        );
+        assert!(text.contains("Unit: generations (custom)"), "{text}");
+    }
+
+    #[test]
+    fn test_scale_bar_other_values() {
+        // Median heights are 0.9 of the heights, so the bar is drawn 1/0.9
+        // as long and marked as approximate.
+        let tree = segul_core::parser::tree::parse_tree_str(
+            "((A:1,B:1)[&height=1,height_median=0.9]:2,C:3)[&height=3,height_median=2.7];",
+        )
+        .unwrap();
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = App::new(&files, TreeFmt::Auto, TreeView::new(tree));
+        let palette = palette();
+        app.scale_bar_label = ScaleBarLabel::Right;
+        app.scale_bar_length = Some(1.0);
+        app.scale_bar_ends = true;
+        app.scale_bar_values = BarValues::HeightMedians;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("┤ ≈1 Myr"), "{text}");
+        let lines: Vec<Vec<char>> = text.lines().map(|l| l.chars().collect()).collect();
+        let ruler = lines.iter().find(|l| l.contains(&'╵')).unwrap();
+        let ticks: Vec<usize> = (0..ruler.len()).filter(|&i| ruler[i] == '╵').collect();
+        let step = (ticks[1] - ticks[0]) as f64;
+        let bar = lines.iter().find(|l| l.contains(&'├')).unwrap();
+        let span = (bar.iter().position(|&c| c == '┤').unwrap()
+            - bar.iter().position(|&c| c == '├').unwrap()) as f64;
+        assert!((span - 2.0 * step / 0.9).abs() <= 1.0, "{text}");
+    }
+
+    #[test]
+    fn test_overview_lines_up_with_tree() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        app.overview_mode = OverviewKind::Lineages;
+        let palette = palette();
+        screen(&mut app, &palette);
+        let text = screen(&mut app, &palette);
+        // Short names leave no room for the title after the tips.
+        assert!(text.contains("┤3"), "{text}");
+        assert!(text.contains("┤0"), "{text}");
+        // The y-axis sits right after the tips: in the column after the
+        // youngest tip, which the ruler labels 0.
+        let lines: Vec<&str> = text.lines().collect();
+        let axis = lines[1].chars().position(|c| c == '┤').unwrap();
+        let tip = app.areas.canvas.x as isize + app.column(app.view.x_range(app.scale).1);
+        assert_eq!(axis as isize, tip + 1, "{text}");
+
+        app.overview_mode = OverviewKind::NodeAges;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Node age density"), "{text}");
+    }
+
+    #[test]
     fn test_render_time_tree() {
         let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
         let mut app = app(&files);
@@ -1575,6 +1924,7 @@ mod test {
         app.scale_bar_align = ScaleBarAlign::Left;
         app.scale_bar_ends = true;
         app.axis_decimals = Some(2);
+        app.scale_bar_decimals = Some(2);
         let text = screen(&mut app, &palette);
         assert!(text.contains("╵0.00") && text.contains("╷0.00"));
         assert!(text.contains(" ├─"));
