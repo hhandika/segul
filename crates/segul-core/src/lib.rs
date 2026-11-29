@@ -22,6 +22,7 @@
 //! 18. Sequence unique ID parsing
 //! 19. Plots of summary statistics with ColorBrewer, Okabe-Ito, and Paul Tol palettes
 //! 20. A shared color library with ColorBrewer and viridis colormaps and WCAG contrast checks
+//! 21. Geologic timescale (ICS chart) for dated trees
 //!
 //! ## Cargo features
 //!
@@ -39,6 +40,7 @@
 //! | `plot`     | Charts from summary statistics (SVG, PNG)                 |
 //! | `pdf`      | PDF output for charts (adds `plot`)                       |
 //! | `download` | Concurrent GenBank and ENA archive downloader             |
+//! | `timescale-update` | Download the latest geologic timescale chart (adds `tree`, `download`) |
 //!
 //! ```toml
 //! segul-core = { version = "0.24", default-features = false, features = ["read"] }
@@ -78,4 +80,6 @@ pub mod parser;
 pub mod plot;
 pub mod report;
 pub mod stats;
+#[cfg(feature = "tree")]
+pub mod timescale;
 pub mod writer;

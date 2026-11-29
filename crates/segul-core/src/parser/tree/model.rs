@@ -403,6 +403,20 @@ impl Tree {
         }
     }
 
+    /// Rename leaf labels. `rename` returns the new name, or `None` to keep
+    /// the old one. Renamed leaves store inline labels, so names from a
+    /// NEXUS TRANSLATE table no longer point to the shared taxon table.
+    pub(crate) fn rename_tips(&mut self, mut rename: impl FnMut(&str) -> Option<String>) {
+        let leaves: Vec<NodeId> = self.leaves().collect();
+        for id in leaves {
+            let Some(name) = self.label(id).and_then(&mut rename) else {
+                continue;
+            };
+            let quoted = self.is_quoted_label(id);
+            self.set_label(id, &name, quoted);
+        }
+    }
+
     /// Clear `id`'s inline or interned label.
     #[inline]
     pub(crate) fn clear_label(&mut self, id: NodeId) {

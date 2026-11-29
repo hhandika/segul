@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use clap::builder::TypedValueParser as _;
-use clap::{Args, Subcommand, builder};
+use clap::{ArgGroup, Args, Subcommand, builder};
 
 use segul_core::core::tree::estimate::{
     BranchSwap, GapMode, ParsimonyBranchLengths, ParsimonySearch, TreeMethod,
@@ -11,6 +11,7 @@ use segul_core::core::tree::summary::{
 };
 use segul_core::parser::tree::{TreeFmt, TreeOutputFmt};
 use segul_core::stats::distance::DistanceModel;
+use segul_core::timescale::ChartMode;
 
 use super::{CommonSeqInput, IOArgs};
 
@@ -25,6 +26,58 @@ pub(crate) enum TreeSubcommand {
     Infer(TreeInferArgs),
     #[command(about = "Build consensus and summary trees", name = "summary")]
     Summary(TreeSummaryArgs),
+    #[command(about = "Rename tip labels in tree files", name = "rename")]
+    Rename(TreeRenameArgs),
+    #[command(about = "Manage the geologic timescale chart", name = "timescale")]
+    Timescale {
+        #[command(subcommand)]
+        action: TimescaleAction,
+    },
+}
+
+#[derive(Subcommand)]
+pub(crate) enum TimescaleAction {
+    #[command(about = "Show the chart version, source, and license")]
+    Info(TimescaleChartArgs),
+    #[command(about = "Print the chart citation")]
+    Cite(TimescaleChartArgs),
+    #[command(about = "Download the latest chart from the ICS")]
+    Update {
+        #[arg(long, help = "Download even if the chart is up to date")]
+        force: bool,
+    },
+    #[command(about = "Check a timescale chart file")]
+    Validate {
+        #[arg(short, long, help = "Chart file (JSON)")]
+        input: PathBuf,
+    },
+    #[command(about = "Save the current chart as JSON")]
+    Export {
+        #[command(flatten)]
+        chart: TimescaleChartArgs,
+        #[arg(short, long, help = "Output file", default_value = "ics-chart.json")]
+        output: PathBuf,
+    },
+    #[command(about = "Convert an ICS chart.ttl file to JSON")]
+    Convert {
+        #[arg(short, long, help = "ICS chart file (Turtle)")]
+        input: PathBuf,
+        #[arg(long, help = "Data release tag, such as v2026-06.9")]
+        release: String,
+        #[arg(short, long, help = "Output file", default_value = "ics-chart.json")]
+        output: PathBuf,
+    },
+}
+
+#[derive(Args)]
+pub(crate) struct TimescaleChartArgs {
+    #[arg(
+        long = "timescale",
+        help = "Chart to use: auto (newest), bundled, or a JSON file",
+        default_value = "auto",
+        value_parser = |s: &str| s.parse::<ChartMode>(),
+    )]
+    pub(crate) mode: ChartMode,
 }
 
 #[derive(Args)]
@@ -359,5 +412,107 @@ pub(crate) struct TreeSummaryArgs {
     )]
     pub(crate) strip_annotations: bool,
     #[arg(long = "gzip", help = "Gzip-compress the output summary tree file")]
+    pub(crate) gzip: bool,
+}
+
+#[derive(Args)]
+#[command(group(
+    ArgGroup::new("rename")
+        .required(true)
+        .args([
+            "replace_id",
+            "remove",
+            "remove_re",
+            "remove_re_all",
+            "replace_from",
+            "replace_from_re",
+            "replace_from_re_all",
+        ])
+))]
+pub(crate) struct TreeRenameArgs {
+    #[command(flatten)]
+    pub(crate) io: IOArgs,
+    #[arg(
+        short = 'f',
+        long = "input-format",
+        value_name = "TREE INPUT FORMAT",
+        help = "Specify input tree format",
+        default_value = "auto",
+        value_parser = builder::PossibleValuesParser::new([
+            "auto", "newick", "enewick", "nexus", "phyloxml", "nexml",
+        ])
+        .map(|x| x.parse::<TreeFmt>().expect("Invalid tree input format")),
+    )]
+    pub(crate) input_fmt: TreeFmt,
+    #[arg(
+        short = 'F',
+        long = "output-format",
+        value_name = "TREE OUTPUT FORMAT",
+        help = "Specify output tree format",
+        default_value = "newick",
+        value_parser = builder::PossibleValuesParser::new([
+            "newick", "enewick", "nexus", "phyloxml", "nexml",
+        ])
+        .map(|x| x.parse::<TreeOutputFmt>().expect("Invalid tree output format")),
+    )]
+    pub(crate) output_fmt: TreeOutputFmt,
+    #[arg(short, long, help = "Output path", default_value = "Tree-Rename")]
+    pub(crate) output: PathBuf,
+    #[arg(long = "dry-run", help = "Dry run")]
+    pub(crate) dry_run: bool,
+    #[arg(long = "replace-id", help = "Rename using input IDs in a file")]
+    pub(crate) replace_id: Option<PathBuf>,
+    #[arg(long = "remove", help = "Remove matching input string")]
+    pub(crate) remove: Option<String>,
+    #[arg(
+        long = "remove-re",
+        help = "Remove first found matching input regular expression",
+        require_equals = true
+    )]
+    pub(crate) remove_re: Option<String>,
+    #[arg(
+        long = "remove-re-all",
+        help = "Remove all found matching input regular expression",
+        require_equals = true
+    )]
+    pub(crate) remove_re_all: Option<String>,
+    #[arg(
+        long = "replace-from",
+        help = "Replace matching input string with the output string",
+        require_equals = true,
+        requires = "replace_to"
+    )]
+    pub(crate) replace_from: Option<String>,
+    #[arg(
+        long = "replace-from-re",
+        help = "Replace first found matching input regular expression with the output string",
+        require_equals = true,
+        requires = "replace_to"
+    )]
+    pub(crate) replace_from_re: Option<String>,
+    #[arg(
+        long = "replace-from-re-all",
+        help = "Replace all found matching input regular expression with the output string",
+        require_equals = true,
+        requires = "replace_to"
+    )]
+    pub(crate) replace_from_re_all: Option<String>,
+    #[arg(
+        long = "replace-to",
+        help = "Output string for the replace options",
+        require_equals = true
+    )]
+    pub(crate) replace_to: Option<String>,
+    #[arg(
+        long = "no-translate",
+        help = "Omit NEXUS TRANSLATE block when writing NEXUS trees"
+    )]
+    pub(crate) no_translate: bool,
+    #[arg(
+        long = "strip-annotations",
+        help = "Strip bracket annotations and comments from output trees"
+    )]
+    pub(crate) strip_annotations: bool,
+    #[arg(long = "gzip", help = "Gzip-compress output tree files")]
     pub(crate) gzip: bool,
 }

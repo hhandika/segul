@@ -56,6 +56,8 @@ pub enum TaskKind {
     TreeConvert,
     #[serde(rename = "tree.infer")]
     TreeInfer,
+    #[serde(rename = "tree.rename")]
+    TreeRename,
     #[serde(rename = "tree.summary")]
     TreeSummary,
 }
@@ -87,6 +89,7 @@ impl TaskKind {
             Self::SequenceTranspose => "sequence.transpose",
             Self::TreeConvert => "tree.convert",
             Self::TreeInfer => "tree.infer",
+            Self::TreeRename => "tree.rename",
             Self::TreeSummary => "tree.summary",
         }
     }
@@ -117,6 +120,7 @@ impl TaskKind {
             Self::SequenceTranspose => "Sequence transposition",
             Self::TreeConvert => "Tree format conversion",
             Self::TreeInfer => "Tree inference",
+            Self::TreeRename => "Tree tip renaming",
             Self::TreeSummary => "Tree summary",
         }
     }
@@ -164,6 +168,7 @@ impl FromStr for TaskKind {
             "sequence.transpose" => Ok(Self::SequenceTranspose),
             "tree.convert" => Ok(Self::TreeConvert),
             "tree.infer" => Ok(Self::TreeInfer),
+            "tree.rename" => Ok(Self::TreeRename),
             "tree.summary" => Ok(Self::TreeSummary),
             _ => Err(format!("Unknown SEGUL task kind '{}'", s)),
         }
@@ -196,6 +201,7 @@ pub enum TaskParameters {
     SequenceTranspose(SequenceTransposeParams),
     TreeConvert(TreeConvertParams),
     TreeInfer(TreeInferParams),
+    TreeRename(TreeRenameParams),
     TreeSummary(TreeSummaryParams),
 }
 
@@ -227,6 +233,7 @@ impl TaskParameters {
             TaskKind::SequenceTranspose => Self::SequenceTranspose(serde_json::from_value(v)?),
             TaskKind::TreeConvert => Self::TreeConvert(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
+            TaskKind::TreeRename => Self::TreeRename(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
         };
         Ok(parsed)
@@ -258,6 +265,7 @@ impl TaskParameters {
             Self::SequenceTranspose(p) => serde_json::to_value(p),
             Self::TreeConvert(p) => serde_json::to_value(p),
             Self::TreeInfer(p) => serde_json::to_value(p),
+            Self::TreeRename(p) => serde_json::to_value(p),
             Self::TreeSummary(p) => serde_json::to_value(p),
         };
         v.context("Failed serializing task parameters")
@@ -529,6 +537,20 @@ pub struct SequenceTransposeParams {
 pub struct TreeConvertParams {
     pub input_format: String,
     pub output_format: String,
+    pub translate: bool,
+    pub strip_annotations: bool,
+    pub gzip: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeRenameParams {
+    pub input_format: String,
+    pub output_format: String,
+    pub dry_run: bool,
+    pub mode: String,
+    pub from: Option<String>,
+    pub to: Option<String>,
+    pub all_matches: bool,
     pub translate: bool,
     pub strip_annotations: bool,
     pub gzip: bool,

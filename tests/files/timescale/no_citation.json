@@ -1,0 +1,93 @@
+{
+  "schema_version": 1,
+  "source": {
+    "name": "International Chronostratigraphic Chart",
+    "publisher": "International Commission on Stratigraphy",
+    "chart_version": "2026-06",
+    "release": "v2026-06.9",
+    "modified": "2026-06-20",
+    "url": "https://stratigraphy.org/chart",
+    "data_url": "chart_sample.ttl",
+    "license": "CC BY 4.0",
+    "license_url": "https://creativecommons.org/licenses/by/4.0/",
+    "retrieved": "2026-11-28",
+    "sha256": ""
+  },
+  "citation": {
+    "text": "",
+    "doi": "10.18814/epiiugs/2025/025001"
+  },
+  "intervals": [
+    {
+      "id": "Phanerozoic",
+      "name": "Phanerozoic",
+      "rank": "eon",
+      "start_ma": 538.8,
+      "end_ma": 0,
+      "color": "#9AD9DD"
+    },
+    {
+      "id": "Cenozoic",
+      "name": "Cenozoic",
+      "rank": "era",
+      "start_ma": 66,
+      "end_ma": 0,
+      "color": "#F2F91D",
+      "parent": "Phanerozoic"
+    },
+    {
+      "id": "Quaternary",
+      "name": "Quaternary",
+      "rank": "period",
+      "start_ma": 2.58,
+      "end_ma": 0,
+      "color": "#F9F97F",
+      "parent": "Cenozoic"
+    },
+    {
+      "id": "Pleistocene",
+      "name": "Pleistocene",
+      "rank": "epoch",
+      "start_ma": 2.58,
+      "end_ma": 0.0117,
+      "color": "#FFF2AE",
+      "parent": "Quaternary"
+    },
+    {
+      "id": "Holocene",
+      "name": "Holocene",
+      "rank": "epoch",
+      "start_ma": 0.0117,
+      "end_ma": 0,
+      "color": "#FEEBD2",
+      "parent": "Quaternary"
+    },
+    {
+      "id": "Greenlandian",
+      "name": "Greenlandian",
+      "rank": "age",
+      "start_ma": 0.0117,
+      "end_ma": 0.0082,
+      "color": "#FEECDB",
+      "parent": "Holocene"
+    },
+    {
+      "id": "Northgrippian",
+      "name": "Northgrippian",
+      "rank": "age",
+      "start_ma": 0.0082,
+      "end_ma": 0.0042,
+      "color": "#FEEBD2",
+      "parent": "Holocene"
+    },
+    {
+      "id": "Meghalayan",
+      "name": "Meghalayan",
+      "rank": "age",
+      "start_ma": 0.0042,
+      "end_ma": 0,
+      "color": "#FDEDEC",
+      "parent": "Holocene"
+    }
+  ]
+}

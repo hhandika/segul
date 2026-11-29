@@ -4,6 +4,8 @@ use std::path::PathBuf;
 use clap::{Args, Subcommand, builder};
 use segul_core::color::Colormap;
 use segul_core::parser::tree::TreeFmt;
+use segul_core::timescale::band::{AgeUnit, RankSelection};
+use segul_core::timescale::theme::TimescaleTheme;
 
 use super::IOArgs;
 
@@ -118,6 +120,44 @@ pub(crate) struct ViewTreeArgs {
             .map(|x| x.parse::<Colormap>().expect("Invalid colormap")),
     )]
     pub(crate) colormap: Colormap,
+    #[arg(
+        long = "timescale",
+        value_name = "CHART",
+        help = "Geologic timescale for dated trees: auto (checks for updates), bundled, off, or a JSON file",
+        default_value = "auto"
+    )]
+    pub(crate) timescale: String,
+    #[arg(
+        long = "timescale-theme",
+        help = "Timescale colors",
+        default_value_t = TimescaleTheme::IcsAccessible,
+        value_parser = builder::PossibleValuesParser::new(["ics-accessible", "ics", "greyscale", "segul"])
+            .map(|x| x.parse::<TimescaleTheme>().expect("Invalid timescale theme")),
+    )]
+    pub(crate) timescale_theme: TimescaleTheme,
+    #[arg(
+        long = "timescale-ranks",
+        value_name = "RANKS",
+        help = "Timescale divisions: auto, or any of supereon,eon,era,period,subperiod,epoch,age",
+        default_value = "auto",
+        value_parser = |s: &str| s.parse::<RankSelection>(),
+    )]
+    pub(crate) timescale_ranks: RankSelection,
+    #[arg(
+        long = "age-unit",
+        help = "Units of node ages",
+        default_value_t = AgeUnit::Ma,
+        value_parser = builder::PossibleValuesParser::new(["ma", "ka", "years"])
+            .map(|x| x.parse::<AgeUnit>().expect("Invalid age unit")),
+    )]
+    pub(crate) age_unit: AgeUnit,
+    #[arg(
+        long = "tip-age",
+        value_name = "MA",
+        help = "Age of the youngest tip in Ma",
+        default_value_t = 0.0
+    )]
+    pub(crate) tip_age: f64,
 }
 
 #[derive(Args)]

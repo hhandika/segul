@@ -31,7 +31,9 @@ use super::sequence::addition::AdditionParser;
 use super::sequence::filter::SequenceFilterParser;
 use super::tree::convert::TreeConvertParser;
 use super::tree::infer::TreeInferParser;
+use super::tree::rename::TreeRenameParser;
 use super::tree::summary::TreeSummaryParser;
+use super::tree::timescale::TimescaleParser;
 use super::view::align::AlignViewParser;
 use super::view::summary::SummaryViewParser;
 use super::view::tree::TreeViewParser;
@@ -131,5 +133,7 @@ fn match_tree_subcommand(subcommand: &TreeSubcommand, ctx: &ReportContext) {
         TreeSubcommand::Convert(args) => TreeConvertParser::new(args).convert(ctx),
         TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx),
         TreeSubcommand::Summary(args) => TreeSummaryParser::new(args).summarize(ctx),
+        TreeSubcommand::Rename(args) => TreeRenameParser::new(args).rename(ctx),
+        TreeSubcommand::Timescale { action } => TimescaleParser::new(action).run(),
     };
 }

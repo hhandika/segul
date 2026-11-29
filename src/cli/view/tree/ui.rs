@@ -11,18 +11,23 @@ use ratatui::style::{Color, Style, Stylize};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
-use segul_core::color::{Colormap, Theme};
+use segul_core::color::{Colormap, Rgb, Theme, blend};
+use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
 use segul_core::core::tree::view::{Segment, TreeScale};
 use segul_core::helper::types::DataType;
 use segul_core::parser::tree::Rootedness;
+use segul_core::timescale::Rank;
+use segul_core::timescale::band::fit_label;
 
 use crate::cli::view::align::palette::{is_truecolor, to_color};
 use crate::cli::view::{centered, count, truncate};
 
+use segul_core::timescale::band::RankSelection;
+
 use super::app::{
-    App, Overlay, OverviewMode, ScaleBarAlign, ScaleBarLabel, SidebarTab, length_decimals,
-    nice_step,
+    App, Overlay, ScaleBarAlign, ScaleBarLabel, SidebarTab, length_decimals, nice_step,
 };
+use super::timescale::{MENU, MenuItem};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
@@ -48,6 +53,8 @@ pub(super) struct TreePalette {
     bar: Color,
     colormap: Colormap,
     is_truecolor: bool,
+    // Assumed terminal background, for timescale shading.
+    background: Rgb,
 }
 
 impl TreePalette {
@@ -66,7 +73,25 @@ impl TreePalette {
             bar: to_color(source.gap, is_truecolor),
             colormap,
             is_truecolor,
+            background: match theme {
+                Theme::Dark => Rgb::new(0x1E, 0x1E, 0x1E),
+                Theme::Light => Rgb::WHITE,
+            },
         }
+    }
+
+    fn rgb(&self, color: Rgb) -> Color {
+        to_color(color, self.is_truecolor)
+    }
+
+    // A timescale color faded into the background, for shading behind the tree.
+    fn shade(&self, color: Rgb) -> Color {
+        let alpha = if self.background == Rgb::WHITE {
+            0.4
+        } else {
+            0.22
+        };
+        self.rgb(blend(color, self.background, alpha))
     }
 
     fn colormap_at(&self, t: f64) -> Color {
@@ -98,7 +123,6 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     // Rulers above and below the tree, and the scale bar above or below
     // them: one line with its length on the right, two with the length
     // above or below.
-    let ruler_height = u16::from(app.show_rulers);
     let bar_height = match (app.show_scale_bar, app.scale_bar_label) {
         (false, _) => 0,
         (true, ScaleBarLabel::Right) => 1,
@@ -109,14 +133,20 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     } else {
         (0, bar_height)
     };
-    let [bar_top, ruler_top, canvas, ruler_bottom, bar_bottom] = Layout::vertical([
+    // Timescale rows depend only on the width, so find them before the layout.
+    app.canvas_cols = tree_area.width as usize;
+    let band_ranks = app.timescale_ranks();
+    let band_height = (band_ranks.len() as u16).min(tree_area.height.saturating_sub(3) / 2);
+    let [bar_top, ruler_top, canvas, ruler_bottom, bands, bar_bottom] = Layout::vertical([
         Constraint::Length(bar_above),
-        Constraint::Length(ruler_height),
+        Constraint::Length(u16::from(app.top_ruler)),
         Constraint::Min(1),
-        Constraint::Length(ruler_height),
+        Constraint::Length(u16::from(app.bottom_ruler)),
+        Constraint::Length(band_height),
         Constraint::Length(bar_below),
     ])
     .areas(tree_area);
+    let band_ranks = &band_ranks[band_ranks.len() - band_height as usize..];
     let scale_bar = if app.scale_bar_top {
         bar_top
     } else {
@@ -143,19 +173,28 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
-    if app.show_rulers {
+    if app.top_ruler {
         render_ruler(frame.buffer_mut(), ruler_top, app, Edge::Top);
+    }
+    if app.bottom_ruler {
         render_ruler(frame.buffer_mut(), ruler_bottom, app, Edge::Bottom);
     }
     if app.show_scale_bar {
         render_scale_bar(frame.buffer_mut(), scale_bar, app);
     }
-    render_canvas(frame.buffer_mut(), canvas, app, palette);
+    let shading = if app.timescale.shading {
+        band_ranks.last().copied()
+    } else {
+        None
+    };
+    render_canvas(frame.buffer_mut(), canvas, app, palette, shading);
+    render_bands(frame.buffer_mut(), bands, app, palette, band_ranks);
     render_status(frame, status, app, palette);
 
     match &app.overlay {
         Overlay::Help => render_help(frame, area),
         Overlay::Files { query, index } => render_files(frame, area, app, query, *index, palette),
+        Overlay::Timescale(index) => render_timescale_menu(frame, area, app, *index, palette),
         _ => (),
     }
 }
@@ -224,7 +263,7 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
         Some((w, v, m, _)) if *w == width && *v == app.layout_version && *m == mode
     );
     if !is_fresh {
-        let strip = app.overview_strip(mode, width);
+        let strip = overview_plot(&app.view, mode, width, app.scale);
         app.overview = Some((width, app.layout_version, mode, strip));
     }
     let Some((_, _, _, strip)) = &app.overview else {
@@ -241,7 +280,7 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
             .set_char(bottom)
             .set_fg(palette.tertiary);
     }
-    if mode != OverviewMode::Profile {
+    if mode != OverviewKind::Profile {
         render_overview_labels(
             buf,
             Rect {
@@ -270,16 +309,11 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreePa
 
 // The plot's range at both ends and its name in the middle. Node heights
 // show ages for positions across.
-fn render_overview_labels(
-    buf: &mut Buffer,
-    area: Rect,
-    app: &App,
-    strip: &super::app::OverviewStrip,
-) {
+fn render_overview_labels(buf: &mut Buffer, area: Rect, app: &App, strip: &OverviewPlot) {
     let width = area.width as usize;
     let style = Style::new().dim();
     let mode = app.overview_mode;
-    let is_position = matches!(mode, OverviewMode::Lineages | OverviewMode::TipDepths);
+    let is_position = matches!(mode, OverviewKind::Lineages | OverviewKind::TipDepths);
     let (lo, hi) = if is_position && app.scale == TreeScale::Height {
         (app.view.age_at(strip.lo), app.view.age_at(strip.hi))
     } else {
@@ -651,7 +685,51 @@ fn heavy_line_char(lines: u8) -> Option<char> {
     Some(c)
 }
 
-fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette) {
+// One row per rank, coarse to fine, with each interval in its color and
+// its name shortened to fit.
+fn render_bands(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette, ranks: &[Rank]) {
+    let Some(colors) = &app.timescale.colors else {
+        return;
+    };
+    let width = area.width as usize;
+    for (row, rank) in ranks.iter().enumerate() {
+        let y = area.y + row as u16;
+        let cells: Vec<Option<(&str, &str)>> = (0..width)
+            .map(|col| app.interval_at_col(col, *rank))
+            .collect();
+        let mut start = 0;
+        while start < width {
+            let id = cells[start].map(|c| c.0);
+            let end = (start..width)
+                .find(|&col| cells[col].map(|c| c.0) != id)
+                .unwrap_or(width);
+            if let (Some((_, name)), Some(color)) = (cells[start], id.and_then(|id| colors.get(id)))
+            {
+                let style = Style::new()
+                    .bg(palette.rgb(color.fill))
+                    .fg(palette.rgb(color.text));
+                for col in start..end {
+                    buf[(area.x + col as u16, y)].set_char(' ').set_style(style);
+                }
+                // Leave a space around the name when there is room.
+                let run = end - start;
+                let room = if run > 2 { run - 1 } else { run };
+                let label = fit_label(name, room);
+                let offset = (run - label.chars().count()) / 2;
+                buf.set_stringn(area.x + (start + offset) as u16, y, &label, run, style);
+            }
+            start = end;
+        }
+    }
+}
+
+fn render_canvas(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    palette: &TreePalette,
+    shading: Option<Rank>,
+) {
     let view = &app.view;
     let tree = view.tree();
     let first = app.top_row;
@@ -668,11 +746,27 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
             Some(t) => Style::new().fg(palette.colormap_at(t)),
             None => Style::new(),
         };
-        if node == app.cursor {
+        if app.is_selected && node == app.cursor {
             style = style.fg(palette.accent).bold();
         }
         style
     };
+
+    // Timescale shading, behind everything.
+    if let (Some(rank), Some(colors)) = (shading, &app.timescale.colors) {
+        for col in 0..width {
+            let Some(color) = app
+                .interval_at_col(col, rank)
+                .and_then(|(id, _)| colors.get(id))
+            else {
+                continue;
+            };
+            let bg = palette.shade(color.fill);
+            for y in 0..lines {
+                buf[(area.x + col as u16, area.y + y as u16)].set_bg(bg);
+            }
+        }
+    }
 
     // Grid lines at the axis steps, behind everything.
     if app.show_grid {
@@ -793,29 +887,48 @@ fn render_canvas(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette)
         Overlay::Find(_) => view.find_tips(&app.find_query),
         _ => Vec::new(),
     };
+    // Aligned names start after the farthest tip.
+    let aligned_col = app
+        .align_tips
+        .then(|| app.column(view.x_range(app.scale).1) + 1);
+    let leader_style = Style::new().dim();
     for row in 0..rows {
         let y = row * k;
         let node = view.row_node(first + row);
-        let col = app.column(view.x(node, app.scale)) + 1;
+        let mut col = app.column(view.x(node, app.scale)) + 1;
+        if let Some(aligned) = aligned_col {
+            while col < aligned {
+                col = put_text(buf, area, col, y, "┄", leader_style);
+            }
+        }
         let label = view.label(node).unwrap_or("");
         let mut name_style = Style::new();
-        if node == app.cursor {
+        if app.bold_names {
+            name_style = name_style.bold();
+        }
+        if app.is_selected && node == app.cursor {
             name_style = name_style.fg(palette.accent).bold();
         }
         if matches.contains(&node) {
             name_style = name_style.underlined();
         }
-        let mut col = if view.is_folded(node) {
+        if view.is_folded(node) {
+            name_style = name_style.fg(palette.accent);
             let tips = format!("▸ [+{} tips]", count(view.tips_below(node)));
-            let text = if label.is_empty() {
-                tips
+            col = put_text(buf, area, col, y, &tips, name_style);
+        }
+        let spans = app.tip_format.spans(label);
+        if !spans.is_empty() {
+            col = put_text(buf, area, col, y, " ", name_style);
+        }
+        for span in &spans {
+            let style = if span.is_italic {
+                name_style.italic()
             } else {
-                format!("{tips} {label}")
+                name_style
             };
-            put_text(buf, area, col, y, &text, name_style.fg(palette.accent))
-        } else {
-            put_text(buf, area, col, y, &format!(" {label}"), name_style)
-        };
+            col = put_text(buf, area, col, y, &span.text, style);
+        }
         if tree.is_leaf(node)
             && let Some(values) = app.layers.labels(tree, node, app.label_decimals)
         {
@@ -860,12 +973,51 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
                 Span::from("  Enter next · Shift+Enter previous · Esc close").dim(),
             ])
         }
+        Overlay::Replace(form) => {
+            let field = |text: &str, is_active: bool| {
+                if is_active {
+                    Span::from(format!("{text}▏"))
+                } else {
+                    Span::from(text.to_string()).dim()
+                }
+            };
+            let toggles = format!(
+                "  Ctrl+R regex {} · Ctrl+A all {} · Tab switch · Enter apply · Esc cancel",
+                if form.is_regex { "on" } else { "off" },
+                if form.is_all { "on" } else { "off" },
+            );
+            let mut spans = vec![
+                Span::from(" Find: ").fg(palette.accent),
+                field(&form.find, !form.is_replace_field),
+                Span::from("  Replace: ").fg(palette.accent),
+                field(&form.replace, form.is_replace_field),
+            ];
+            match &app.message {
+                Some(message) => spans.push(Span::from(format!("  {message}")).fg(palette.accent)),
+                None => spans.push(Span::from(toggles).dim()),
+            }
+            Line::from(spans)
+        }
+        Overlay::ItalicPattern(input) => {
+            let mut spans = vec![
+                Span::from(" Italic regex: ").fg(palette.accent),
+                Span::from(format!("{input}▏")),
+            ];
+            match &app.message {
+                Some(message) => spans.push(Span::from(format!("  {message}")).fg(palette.accent)),
+                None => spans.push(Span::from("  Enter apply · Esc italic off").dim()),
+            }
+            Line::from(spans)
+        }
         _ => match &app.message {
             Some(message) => Line::from(format!(" {message}")).fg(palette.accent),
             None => Line::from(cursor_status(app)),
         },
     };
     let mut right = Vec::new();
+    if let Some(note) = app.timescale.version_note() {
+        right.push(Span::from(format!("Ctrl+G {note} · ")).dim());
+    }
     if app.files.len() > 1 {
         right.push(Span::from("Ctrl+P Files · ").dim());
     }
@@ -875,6 +1027,9 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
 }
 
 fn cursor_status(app: &App) -> String {
+    if !app.is_selected {
+        return String::from(" Click a node or press an arrow key to select");
+    }
     let view = &app.view;
     let tree = view.tree();
     let node = app.cursor;
@@ -925,9 +1080,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Zoom in / out / fit",
     ),
     (
-        "r, R, Ctrl+R",
-        "r, R, Ctrl+R",
-        "Root on branch, at midpoint, original",
+        "r, R, Ctrl+R, t",
+        "r, R, Ctrl+R, t",
+        "Root on branch, midpoint, original; rotate",
     ),
     ("[ / ]", "[ / ]", "Previous / next tree in file"),
     (
@@ -935,7 +1090,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "Ctrl+F, fn+F3",
         "Find tip; Enter or F3 next, Shift back",
     ),
-    ("1 to 9", "1 to 9", "Show or hide a layer"),
+    (
+        "1 to 9, Ctrl+G",
+        "1 to 9, Ctrl+G",
+        "Show or hide a layer, geologic timescale",
+    ),
     ("F2 or Ctrl+K C", "Ctrl+K C", "Color branches by a layer"),
     (
         "F4 or Ctrl+K S",
@@ -964,11 +1123,15 @@ const HELP: &[(&str, &str, &str)] = &[
         "Rulers, scale bar: ends, label, place; length",
     ),
     (
-        "Ctrl+K [ ] / Z / D",
-        "Ctrl+K [ ] / Z / D",
-        "Tree width, ladderize, overview plot",
+        "Ctrl+K [ ] / Z / D / . ,",
+        "Ctrl+K [ ] / Z / D / . ,",
+        "Tree width, ladderize, overview, decimals",
     ),
-    ("Ctrl+K . / ,", "Ctrl+K . / ,", "Value / axis decimals"),
+    (
+        "Ctrl+K F / U / I / N / X",
+        "Ctrl+K F / U / I / N / X",
+        "Names: replace, spaces, italic, bold, align",
+    ),
     (
         "Ctrl+PgUp / PgDn, Ctrl+P",
         "Ctrl+fn+↑ / ↓, Ctrl+P",
@@ -977,12 +1140,12 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "Mouse",
         "Mouse",
-        "Click node · click again folds · wheel scrolls",
+        "Click branch · click again folds · wheel scrolls",
     ),
     (
-        "F1 or ?, Ctrl+Q or Esc",
-        "?, Ctrl+Q or Esc",
-        "Show this help, Quit",
+        "F1 or ?, Esc, Ctrl+Q",
+        "?, Esc, Ctrl+Q",
+        "Help; Esc clears selection, then Quit",
     ),
 ];
 
@@ -1063,6 +1226,98 @@ fn render_files(
     frame.render_widget(Paragraph::new(lines), list);
 }
 
+// Timescale settings, then the chart version, license, and citation.
+fn render_timescale_menu(
+    frame: &mut Frame,
+    area: Rect,
+    app: &App,
+    index: usize,
+    palette: &TreePalette,
+) {
+    let Some(loaded) = &app.timescale.chart else {
+        return;
+    };
+    let timescale = &app.timescale;
+    let chart = &loaded.chart;
+    let check = |on: bool| if on { "[x]" } else { "[ ]" };
+    let entry = |item: &MenuItem| -> String {
+        match item {
+            MenuItem::Show => format!("{} Show bands", check(timescale.show)),
+            MenuItem::Shading => format!("{} Shade behind the tree", check(timescale.shading)),
+            MenuItem::Theme => format!("    Colors: {}", timescale.theme.label()),
+            MenuItem::Unit => format!("    Node ages in: {}", timescale.age.unit.label()),
+            MenuItem::Auto => format!(
+                "{} Divisions: auto",
+                check(timescale.ranks == RankSelection::Auto)
+            ),
+            MenuItem::Rank(rank) => format!(
+                "  {} {}",
+                check(timescale.ranks.contains(*rank)),
+                rank.label()
+            ),
+        }
+    };
+    let width = 78.min(area.width);
+    let inner_width = width.saturating_sub(2) as usize;
+    let mut lines: Vec<Line> = MENU
+        .iter()
+        .enumerate()
+        .map(|(i, item)| {
+            let line = Line::from(format!(" {}", entry(item)));
+            if i == index {
+                line.fg(palette.accent).bold().reversed()
+            } else {
+                line
+            }
+        })
+        .collect();
+    lines.push(Line::from(""));
+    let source = &chart.source;
+    lines.push(Line::from(vec![
+        Span::from(format!(" {} v{}", source.name, source.chart_version)).bold(),
+        Span::from(format!(" ({}, {})", source.release, loaded.origin)).dim(),
+    ]));
+    lines.push(Line::from(format!(
+        " {} · {} · retrieved {}",
+        source.publisher, source.license, source.retrieved
+    )));
+    let citation_text = format!(" Cite: {}", chart.cite());
+    let citation_height = wrapped_line_count(&citation_text, inner_width) as u16;
+    let citation = Paragraph::new(citation_text).wrap(Wrap { trim: true });
+    let height = (lines.len() as u16 + citation_height + 2).min(area.height);
+    let popup = centered(area, width, height);
+    let block = Block::bordered()
+        .border_type(BorderType::Rounded)
+        .title(" Geologic timescale ")
+        .title_bottom(
+            Line::from(" ↑↓ choose · Space change · Y copy citation · Esc close ").right_aligned(),
+        );
+    let inner = block.inner(popup);
+    frame.render_widget(Clear, popup);
+    frame.render_widget(block, popup);
+    let [menu, cite] =
+        Layout::vertical([Constraint::Length(lines.len() as u16), Constraint::Min(1)]).areas(inner);
+    frame.render_widget(Paragraph::new(lines), menu);
+    frame.render_widget(citation, cite);
+}
+
+// Lines `text` takes when wrapped at word boundaries to `width` columns.
+fn wrapped_line_count(text: &str, width: usize) -> usize {
+    let width = width.max(1);
+    let mut lines = 1;
+    let mut used = 0;
+    for word in text.split_whitespace() {
+        let len = word.chars().count();
+        if used > 0 && used + 1 + len > width {
+            lines += 1 + len.saturating_sub(1) / width;
+            used = len % width;
+        } else {
+            used += len + usize::from(used > 0);
+        }
+    }
+    lines
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1071,6 +1326,7 @@ mod test {
 
     use ratatui::Terminal;
     use ratatui::backend::TestBackend;
+    use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
     use segul_core::core::tree::view::{TreeView, read_tree_at};
     use segul_core::parser::tree::TreeFmt;
 
@@ -1116,8 +1372,9 @@ mod test {
         // The root sits midway between its clades.
         assert!(text.contains("─┤                              ┌─────── Taxon_C"));
         assert!(text.contains("85┼"));
+        // A ruler above the tree and a scale bar below, not a second ruler.
         assert!(text.contains("╵0.0"));
-        assert!(text.contains("╷0.0"));
+        assert!(!text.contains("╷0.0"));
         assert!(text.contains("Taxon_A · Lengths 0.12"));
         assert!(text.contains("? Help"));
 
@@ -1135,6 +1392,37 @@ mod test {
         let text = screen(&mut app, &palette);
         assert!(text.contains("Keyboard shortcuts"));
         assert!(text.contains("Quit"));
+    }
+
+    #[test]
+    fn test_render_tip_names() {
+        let files = [PathBuf::from("tests/files/trees/simple.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        app.tip_format = TipFormat::new(
+            TipRename::Replace(String::from("Taxon"), String::from("Rattus")),
+            true,
+            ItalicRule::GenusSpecies,
+        )
+        .expect("Failed making tip format");
+        let text = screen(&mut app, &palette);
+        assert!(text.contains(" Rattus A"));
+        assert!(!text.contains("Taxon_B"));
+        // The cursor status keeps the name in the file.
+        assert!(text.contains("Taxon_A · Lengths"));
+
+        // Aligned names share a column after leaders.
+        app.align_tips = true;
+        let text = screen(&mut app, &palette);
+        let columns: Vec<usize> = ["Rattus A", "Rattus B", "Rattus E"]
+            .iter()
+            .map(|name| {
+                let line = text.lines().find(|l| l.contains(name)).expect("Name drawn");
+                line[..line.find(name).expect("Name drawn")].chars().count()
+            })
+            .collect();
+        assert!(columns.windows(2).all(|w| w[0] == w[1]));
+        assert!(text.contains("┄ Rattus"));
     }
 
     #[test]
@@ -1183,6 +1471,45 @@ mod test {
         };
         let text = screen(&mut app, &palette);
         assert!(text.contains("Open file (2)"));
+    }
+
+    fn with_timescale(app: &mut App, ranks: &str) {
+        let chart =
+            segul_core::timescale::resolve_chart(&segul_core::timescale::ChartMode::Bundled, None)
+                .unwrap();
+        app.timescale = super::super::timescale::TimescaleState::new(
+            chart,
+            Default::default(),
+            ranks.parse().unwrap(),
+            Default::default(),
+            None,
+        );
+    }
+
+    #[test]
+    fn test_render_timescale_bands() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        with_timescale(&mut app, "epoch");
+        let palette = palette();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Pleistocene"), "{text}");
+        assert!(text.contains("Ctrl+G ICS v"), "{text}");
+
+        app.timescale.show = false;
+        assert!(!screen(&mut app, &palette).contains("Pleistocene"));
+    }
+
+    #[test]
+    fn test_timescale_menu() {
+        let files = [PathBuf::from("tests/files/trees/time_tree.nwk")];
+        let mut app = app(&files);
+        with_timescale(&mut app, "auto");
+        app.overlay = Overlay::Timescale(0);
+        let text = screen(&mut app, &palette());
+        assert!(text.contains("Geologic timescale"), "{text}");
+        assert!(text.contains("Age (stage)"), "{text}");
+        assert!(text.contains("Cite:"), "{text}");
     }
 
     #[test]
@@ -1242,7 +1569,11 @@ mod test {
 
         // Rulers and a scale bar together.
         app.show_grid = false;
+        (app.top_ruler, app.bottom_ruler) = (true, true);
         app.show_scale_bar = true;
+        app.scale_bar_label = ScaleBarLabel::Right;
+        app.scale_bar_align = ScaleBarAlign::Left;
+        app.scale_bar_ends = true;
         app.axis_decimals = Some(2);
         let text = screen(&mut app, &palette);
         assert!(text.contains("╵0.00") && text.contains("╷0.00"));
@@ -1250,7 +1581,7 @@ mod test {
         assert!(text.contains("┤ 0.20"));
 
         // No rulers, no end marks, the length centered above the bar.
-        app.show_rulers = false;
+        (app.top_ruler, app.bottom_ruler) = (false, false);
         app.scale_bar_ends = false;
         app.scale_bar_label = ScaleBarLabel::Above;
         let text = screen(&mut app, &palette);
@@ -1271,7 +1602,7 @@ mod test {
         let bar = lines.iter().position(|l| l.starts_with(" ───")).unwrap();
         assert!(lines[bar + 1].contains("0.20"));
 
-        app.show_rulers = true;
+        (app.top_ruler, app.bottom_ruler) = (true, true);
         app.show_scale_bar = false;
         app.label_decimals = Some(1);
         let text = screen(&mut app, &palette);
@@ -1285,7 +1616,8 @@ mod test {
         let mut app = app(&files);
         let palette = palette();
         app.show_scale_bar = true;
-        app.show_rulers = false;
+        app.scale_bar_ends = true;
+        (app.top_ruler, app.bottom_ruler) = (false, false);
         app.scale_bar_top = true;
         app.scale_bar_align = ScaleBarAlign::Right;
         let text = screen(&mut app, &palette);
@@ -1304,15 +1636,37 @@ mod test {
         let files = [PathBuf::from("tests/files/trees/simple.nwk")];
         let mut app = app(&files);
         let palette = palette();
-        app.overview_mode = OverviewMode::Support;
+        app.overview_mode = OverviewKind::Support;
         let text = screen(&mut app, &palette);
         assert!(text.contains("Support · 0% below 70"));
         assert!(text.contains("85.0") && text.contains("98.0"));
-        app.overview_mode = OverviewMode::Lineages;
+        app.overview_mode = OverviewKind::Lineages;
         let text = screen(&mut app, &palette);
         assert!(text.contains("Lineages through time"));
         // The view marker only shows for the row profile.
         assert!(!text.contains('━'));
+    }
+
+    #[test]
+    fn test_render_without_selection() {
+        let files = [PathBuf::from("tests/files/trees/simple.nwk")];
+        let mut app = app(&files);
+        let palette = palette();
+        app.is_selected = false;
+        let mut terminal =
+            Terminal::new(TestBackend::new(80, 24)).expect("Failed creating terminal");
+        terminal
+            .draw(|frame| render(frame, &mut app, &palette))
+            .expect("Failed drawing");
+        let buffer = terminal.backend().buffer();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Click a node or press an arrow key to select"));
+        // No branch or name takes the accent color.
+        let accented = (0..buffer.area.height)
+            .flat_map(|y| (0..buffer.area.width).map(move |x| (x, y)))
+            .filter(|&(x, y)| y > 5 && y < 22 && buffer[(x, y)].fg == palette.accent)
+            .count();
+        assert_eq!(accented, 0);
     }
 
     #[test]

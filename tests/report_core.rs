@@ -460,3 +460,57 @@ fn test_sequence_id_replay() {
     .unwrap();
     assert_eq!(report1.outputs.files.len(), replayed.outputs.files.len());
 }
+
+#[test]
+fn test_sequence_rename_id_map_replay() {
+    use segul_core::core::sequence::rename::{SeqRenamingParameters, SequenceRenaming};
+    use segul_core::helper::finder::SeqFileFinder;
+    use segul_core::helper::types::{DataType, InputFmt, OutputFmt};
+    use segul_core::parser::delimited;
+    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::spec::SequenceRenameParams;
+
+    let tmp = TempDir::new().unwrap();
+    let out1 = tmp.path().join("r1");
+    let out2 = tmp.path().join("r2");
+    let files = SeqFileFinder::new(PathBuf::from("tests/files/alignments").as_path())
+        .find(&InputFmt::Nexus);
+    let map = PathBuf::from("tests/files/delimited.csv");
+    let opts = SeqRenamingParameters::RnId(delimited::parse_delimited_text(&map));
+    // Mode as written by the CLI and SEGUI.
+    let params = SequenceRenameParams {
+        input_format: "nexus".to_string(),
+        datatype: "dna".to_string(),
+        output_format: "nexus".to_string(),
+        dry_run: false,
+        mode: "replace_id".to_string(),
+        from: None,
+        to: None,
+        all_matches: false,
+    };
+    let ctx = ReportContext::new(FrontendInfo::cli("0.25.0"), ChecksumMode::All);
+    let auxiliary = vec![(String::from("rename_map"), map)];
+    let report1 = SequenceRenaming::new(
+        &InputFmt::Nexus,
+        &DataType::Dna,
+        &out1,
+        &OutputFmt::Nexus,
+        &opts,
+    )
+    .with_report_context(ctx)
+    .rename_with_report(&files, params, &auxiliary)
+    .unwrap();
+
+    let replayed = replay_report(
+        &out1.join("report.json"),
+        &ReplayOptions {
+            output_dir: Some(out2),
+            input_base: None,
+            frontend: FrontendInfo::cli("0.25.0"),
+            checksum_mode: Some(ChecksumMode::All),
+            verify_inputs: true,
+        },
+    )
+    .unwrap();
+    assert_eq!(report1.outputs.files.len(), replayed.outputs.files.len());
+}

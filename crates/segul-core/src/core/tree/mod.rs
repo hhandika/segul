@@ -3,6 +3,8 @@
 pub mod convert;
 pub mod estimate;
 pub mod overview;
+pub mod rename;
 pub mod shape;
 pub mod summary;
+pub mod tip_label;
 pub mod view;

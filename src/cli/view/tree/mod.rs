@@ -1,6 +1,7 @@
 //! Interactive tree viewer in the terminal.
 mod app;
 mod layers;
+mod timescale;
 mod ui;
 
 use std::io::{self, stdout};
@@ -14,9 +15,14 @@ use segul_core::color::Theme;
 use segul_core::core::tree::view::{TreeView, read_tree_at};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
 
+use segul_core::timescale::band::AgeScale;
+use segul_core::timescale::{ChartMode, resolve_chart};
+
+use crate::cli::tree::timescale::timescale_cache_dir;
 use crate::cli::{InputCli, args::view::ViewTreeArgs, collect_paths};
 
 use self::app::App;
+use self::timescale::TimescaleState;
 use self::ui::TreePalette;
 
 // How often to check for the tree count while it is being counted.
@@ -59,7 +65,38 @@ impl<'a> TreeViewParser<'a> {
         let theme = self.args.theme.parse::<Theme>().unwrap_or(Theme::Dark);
         let palette = TreePalette::new(theme, self.args.colormap);
         let mut app = App::new(&files, input_fmt, view);
+        app.timescale = self.load_timescale(app.view.has_heights());
         run(&mut app, &palette).expect("Failed running the tree viewer");
+    }
+
+    // The timescale is only loaded for dated trees. Auto mode also checks
+    // ICS for a newer chart in the background.
+    fn load_timescale(&self, has_heights: bool) -> TimescaleState {
+        let args = self.args;
+        if args.timescale == "off" || !has_heights {
+            return TimescaleState::off();
+        }
+        let mode = args.timescale.parse::<ChartMode>().unwrap_or_default();
+        let cache_dir = timescale_cache_dir();
+        let chart = match resolve_chart(&mode, cache_dir.as_deref()) {
+            Ok(chart) => chart,
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+        };
+        let age = AgeScale::new(args.age_unit, args.tip_age);
+        let mut state = TimescaleState::new(
+            chart,
+            args.timescale_theme,
+            args.timescale_ranks.clone(),
+            age,
+            cache_dir,
+        );
+        if mode == ChartMode::Auto {
+            state.start_update();
+        }
+        state
     }
 
     fn glob_paths(&self, dir: &str, input_fmt: &TreeFmt) -> Vec<PathBuf> {

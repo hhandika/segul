@@ -9,30 +9,90 @@ use std::thread;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
-use segul_core::core::tree::overview::{
-    branch_lengths, density, histogram, lineages_through_time, node_ages, support_values,
-    tip_depths, value_range,
-};
+use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_kinds};
+use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
 use segul_core::core::tree::view::{
     Ladder, Segment, TreeScale, TreeView, count_trees, read_tree_at,
 };
 use segul_core::parser::tree::{NodeId, TreeFmt};
+use segul_core::timescale::Rank;
 
 use super::layers::Layers;
+use super::timescale::{MENU, MenuItem, TimescaleState};
 
 /// Columns per unit of tree width, as multiples of the screen width.
 pub(super) const ZOOM_LEVELS: [usize; 6] = [1, 2, 4, 8, 16, 32];
 const JUMP_COLUMNS: usize = 10;
+/// Columns a click may land from a node and still pick it.
+const CLICK_COLUMNS: isize = 2;
 const MIN_NAME_WIDTH: u16 = 6;
 const MAX_NAME_WIDTH: u16 = 60;
+/// Columns each timescale interval needs, on average, for auto divisions.
+const MIN_BAND_COLUMNS: f64 = 6.0;
 
 /// Popups and prompts over the tree.
 #[derive(Debug, PartialEq)]
 pub(super) enum Overlay {
     None,
     Find(String),
-    Files { query: String, index: usize },
+    Files {
+        query: String,
+        index: usize,
+    },
     Help,
+    /// Find and replace in tip names.
+    Replace(ReplaceForm),
+    /// Regex for italic text in tip names.
+    ItalicPattern(String),
+    /// Timescale settings and citation, with the chosen entry.
+    Timescale(usize),
+}
+
+/// Find and replace prompt for tip names, applied as it is typed.
+#[derive(Debug, PartialEq)]
+pub(super) struct ReplaceForm {
+    pub(super) find: String,
+    pub(super) replace: String,
+    /// Typing goes to the replace field instead of the find field.
+    pub(super) is_replace_field: bool,
+    pub(super) is_regex: bool,
+    /// Regex replaces all matches, not only the first.
+    pub(super) is_all: bool,
+    // Rename to go back to on Esc.
+    previous: TipRename,
+}
+
+impl ReplaceForm {
+    fn from_rename(rename: &TipRename) -> Self {
+        let (find, replace, is_regex, is_all) = match rename {
+            TipRename::None => (String::new(), String::new(), false, true),
+            TipRename::Remove(find) => (find.clone(), String::new(), false, true),
+            TipRename::Replace(find, to) => (find.clone(), to.clone(), false, true),
+            TipRename::RemoveRegex(find, all) => (find.clone(), String::new(), true, *all),
+            TipRename::ReplaceRegex(find, to, all) => (find.clone(), to.clone(), true, *all),
+        };
+        Self {
+            find,
+            replace,
+            is_replace_field: false,
+            is_regex,
+            is_all,
+            previous: rename.clone(),
+        }
+    }
+
+    /// The rename the fields describe; an empty find clears it.
+    pub(super) fn rename(&self) -> TipRename {
+        let find = self.find.clone();
+        let to = self.replace.clone();
+        match (self.find.is_empty(), self.is_regex, to.is_empty()) {
+            (true, _, _) => TipRename::None,
+            (_, true, true) => TipRename::RemoveRegex(find, self.is_all),
+            (_, true, false) => TipRename::ReplaceRegex(find, to, self.is_all),
+            (_, false, true) => TipRename::Remove(find),
+            (_, false, false) => TipRename::Replace(find, to),
+        }
+    }
 }
 
 /// Where the scale bar shows its length.
@@ -49,45 +109,6 @@ pub(super) enum ScaleBarAlign {
     Left,
     Center,
     Right,
-}
-
-/// What the overview strip plots.
-#[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum OverviewMode {
-    /// Mean tip depth along the rows, with the rows in view.
-    Profile,
-    /// Lineages through time, on a log scale.
-    Lineages,
-    /// Density of tip distances from the root.
-    TipDepths,
-    /// Histogram of branch lengths.
-    BranchLengths,
-    /// Histogram of support values.
-    Support,
-    /// Density of node ages in time trees.
-    NodeAges,
-}
-
-impl OverviewMode {
-    pub(super) fn name(self) -> &'static str {
-        match self {
-            Self::Profile => "Tip depth along rows",
-            Self::Lineages => "Lineages through time",
-            Self::TipDepths => "Tip depth density",
-            Self::BranchLengths => "Branch lengths",
-            Self::Support => "Support",
-            Self::NodeAges => "Node age density",
-        }
-    }
-}
-
-/// A plotted overview: bar heights from 0 to 1, and the range across.
-#[derive(Debug, Clone, PartialEq)]
-pub(super) struct OverviewStrip {
-    pub(super) bars: Vec<f64>,
-    pub(super) lo: f64,
-    pub(super) hi: f64,
-    pub(super) note: String,
 }
 
 /// Tree width steps, as shares of the fitted width.
@@ -132,6 +153,9 @@ pub(super) struct App<'a> {
     /// Named clades, for the sidebar.
     pub(super) clades: Vec<NodeId>,
     pub(super) cursor: NodeId,
+    /// Whether the cursor node is selected and drawn highlighted. Clearing
+    /// keeps the cursor, so the next move starts from it.
+    pub(super) is_selected: bool,
     pub(super) top_row: usize,
     pub(super) left_col: usize,
     pub(super) zoom: usize,
@@ -142,7 +166,8 @@ pub(super) struct App<'a> {
     pub(super) is_heavy: bool,
     /// Axis parts, each shown or hidden: rulers above and below the tree,
     /// faint lines through the tree at each step, and a scale bar.
-    pub(super) show_rulers: bool,
+    pub(super) top_ruler: bool,
+    pub(super) bottom_ruler: bool,
     pub(super) show_grid: bool,
     pub(super) show_scale_bar: bool,
     /// Draw end marks on the scale bar.
@@ -156,6 +181,13 @@ pub(super) struct App<'a> {
     /// Decimals of layer values and of axis labels; `None` picks them.
     pub(super) label_decimals: Option<usize>,
     pub(super) axis_decimals: Option<usize>,
+    /// How tip names are renamed and styled for display.
+    pub(super) tip_format: TipFormat,
+    pub(super) bold_names: bool,
+    /// Tip names line up after the farthest tip, with leaders.
+    pub(super) align_tips: bool,
+    // Last italic pattern, to edit again.
+    italic_pattern: String,
     pub(super) show_sidebar: bool,
     pub(super) sidebar_tab: SidebarTab,
     /// Columns for tip names: the longest name, until resized.
@@ -179,21 +211,24 @@ pub(super) struct App<'a> {
     pub(super) layout_version: u64,
     /// Overview strip with the width, layout version, and mode it was made
     /// for.
-    pub(super) overview: Option<(usize, u64, OverviewMode, OverviewStrip)>,
-    pub(super) overview_mode: OverviewMode,
+    pub(super) overview: Option<(usize, u64, OverviewKind, OverviewPlot)>,
+    pub(super) overview_mode: OverviewKind,
     /// Tree width as a share of the fitted width, times the zoom.
     pub(super) width_factor: f64,
     // Positions node bars reach, with what they were found for.
     bar_extent: Option<(f64, f64)>,
     bar_extent_key: Option<(Option<String>, TreeScale, u64)>,
     pub(super) areas: Areas,
+    /// Geologic timescale bands for dated trees.
+    pub(super) timescale: TimescaleState,
 }
 
 impl<'a> App<'a> {
     pub(super) fn new(files: &'a [PathBuf], input_fmt: TreeFmt, view: TreeView) -> Self {
         let layers = Layers::for_tree(view.tree(), None);
         let scale = default_scale(&view);
-        let name_width = fit_name_width(&view);
+        let tip_format = TipFormat::default();
+        let name_width = fit_name_width(&view, &tip_format);
         let mut app = Self {
             files,
             file_index: 0,
@@ -204,6 +239,7 @@ impl<'a> App<'a> {
             counter: None,
             clades: view.named_clades(),
             cursor: view.row_node(0),
+            is_selected: true,
             view,
             top_row: 0,
             left_col: 0,
@@ -211,16 +247,21 @@ impl<'a> App<'a> {
             scale,
             row_lines: 1,
             is_heavy: false,
-            show_rulers: true,
+            top_ruler: true,
+            bottom_ruler: false,
             show_grid: false,
-            show_scale_bar: false,
-            scale_bar_ends: true,
-            scale_bar_label: ScaleBarLabel::Right,
+            show_scale_bar: true,
+            scale_bar_ends: false,
+            scale_bar_label: ScaleBarLabel::Below,
             scale_bar_length: None,
             scale_bar_top: false,
-            scale_bar_align: ScaleBarAlign::Left,
+            scale_bar_align: ScaleBarAlign::Center,
             label_decimals: None,
             axis_decimals: None,
+            tip_format,
+            bold_names: false,
+            align_tips: false,
+            italic_pattern: String::new(),
             show_sidebar: false,
             sidebar_tab: SidebarTab::Trees,
             name_width,
@@ -235,11 +276,12 @@ impl<'a> App<'a> {
             canvas_cols: 1,
             layout_version: 0,
             overview: None,
-            overview_mode: OverviewMode::Profile,
+            overview_mode: OverviewKind::Profile,
             width_factor: 1.0,
             bar_extent: None,
             bar_extent_key: None,
             areas: Areas::default(),
+            timescale: TimescaleState::off(),
         };
         app.count_trees();
         app
@@ -249,13 +291,16 @@ impl<'a> App<'a> {
         &self.files[self.file_index]
     }
 
-    /// Whether trees are still being counted.
+    /// Whether trees are still being counted or the timescale checked.
     pub(super) fn is_counting(&self) -> bool {
-        self.counter.is_some()
+        self.counter.is_some() || self.timescale.is_updating()
     }
 
-    /// Picks up the tree count when the background count finishes.
+    /// Picks up the tree count and timescale update when they finish.
     pub(super) fn poll_count(&mut self) {
+        if let Some(note) = self.timescale.poll_update() {
+            self.message = Some(note);
+        }
         if let Some(rx) = &self.counter {
             match rx.try_recv() {
                 Ok(count) => {
@@ -383,6 +428,9 @@ impl<'a> App<'a> {
             }
             Overlay::Find(_) => self.handle_find_key(key),
             Overlay::Files { .. } => self.handle_files_key(key),
+            Overlay::Replace(_) => self.handle_replace_key(key),
+            Overlay::ItalicPattern(_) => self.handle_italic_key(key),
+            Overlay::Timescale(_) => self.handle_timescale_key(key),
         }
     }
 
@@ -394,10 +442,7 @@ impl<'a> App<'a> {
             self.is_chord = false;
             match key.code {
                 KeyCode::Char('b' | 'B') => self.cycle_bar(),
-                KeyCode::Char('a' | 'A') => {
-                    self.show_rulers = !self.show_rulers;
-                    self.message = Some(on_off("Rulers", self.show_rulers));
-                }
+                KeyCode::Char('a' | 'A') => self.cycle_rulers(),
                 KeyCode::Char('g' | 'G') => {
                     self.show_grid = !self.show_grid;
                     self.message = Some(on_off("Grid lines", self.show_grid));
@@ -460,21 +505,46 @@ impl<'a> App<'a> {
                 KeyCode::Char('r' | 'R') => self.root_on_cursor(),
                 KeyCode::Char('s' | 'S') => self.toggle_scale(),
                 KeyCode::Char('t' | 'T') => self.toggle_sidebar_tab(),
+                KeyCode::Char('x' | 'X') => {
+                    self.align_tips = !self.align_tips;
+                    self.message = Some(on_off("Aligned names", self.align_tips));
+                }
+                KeyCode::Char('n' | 'N') => {
+                    self.bold_names = !self.bold_names;
+                    self.message = Some(on_off("Bold names", self.bold_names));
+                }
+                KeyCode::Char('u' | 'U') => {
+                    let spaces = !self.tip_format.spaces();
+                    let rename = self.tip_format.rename().clone();
+                    let italic = self.tip_format.italic().clone();
+                    self.message = Some(match self.set_tip_format(rename, spaces, italic) {
+                        Ok(()) => on_off("Underscores as spaces", spaces),
+                        Err(e) => e,
+                    });
+                }
+                KeyCode::Char('i' | 'I') => self.cycle_italic(),
+                KeyCode::Char('f' | 'F') => {
+                    self.overlay =
+                        Overlay::Replace(ReplaceForm::from_rename(self.tip_format.rename()));
+                }
                 _ => self.message = Some(String::from("Unknown chord")),
             }
             return;
         }
         let page = self.canvas_rows.saturating_sub(1).max(1) as isize;
         match key.code {
+            // Esc clears the selection first, then quits.
+            KeyCode::Esc if self.is_selected => self.clear_selection(),
             KeyCode::Esc => self.should_quit = true,
             KeyCode::Char('q') if ctrl => self.should_quit = true,
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
                 self.message = Some(String::from(
-                    "Ctrl+K: C color · B bars · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · T list · R M O root",
+                    "Ctrl+K: C color · B bars · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · F I U N X names · T list · R M O root · Ctrl+G timescale",
                 ));
             }
             KeyCode::Char('f') if ctrl => self.overlay = Overlay::Find(String::new()),
+            KeyCode::Char('g') if ctrl => self.open_timescale(),
             KeyCode::Char('p') if ctrl => {
                 self.overlay = Overlay::Files {
                     query: String::new(),
@@ -489,6 +559,7 @@ impl<'a> App<'a> {
             KeyCode::Char('-' | '_') => self.zoom_by(-1, None),
             KeyCode::Char('r') => self.root_on_cursor(),
             KeyCode::Char('R') => self.root_at_midpoint(),
+            KeyCode::Char('t') => self.rotate_cursor(),
             KeyCode::Char(' ') | KeyCode::Enter => self.toggle_fold(),
             KeyCode::Char('*') => self.unfold_all(),
             KeyCode::Char('[') => self.step_tree(-1),
@@ -524,6 +595,115 @@ impl<'a> App<'a> {
         }
     }
 
+    fn open_timescale(&mut self) {
+        if !self.timescale.is_loaded() {
+            self.message = Some(String::from("Timescale is off"));
+            return;
+        }
+        self.overlay = Overlay::Timescale(0);
+        if !self.view.has_heights() {
+            self.message = Some(String::from("Timescale bands need a dated tree"));
+        } else if self.scale != TreeScale::Height {
+            self.message = Some(String::from(
+                "Timescale bands show with node ages (Ctrl+K S)",
+            ));
+        }
+    }
+
+    fn handle_timescale_key(&mut self, key: KeyEvent) {
+        let Overlay::Timescale(index) = self.overlay else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc | KeyCode::Char('q') => self.overlay = Overlay::None,
+            KeyCode::Char('g') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                self.overlay = Overlay::None
+            }
+            KeyCode::Up => self.overlay = Overlay::Timescale(index.saturating_sub(1)),
+            KeyCode::Down => self.overlay = Overlay::Timescale((index + 1).min(MENU.len() - 1)),
+            KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
+                self.apply_timescale_item(MENU[index])
+            }
+            KeyCode::Char('y' | 'c') => self.copy_citation(),
+            _ => (),
+        }
+    }
+
+    fn apply_timescale_item(&mut self, item: MenuItem) {
+        let timescale = &mut self.timescale;
+        match item {
+            MenuItem::Show => timescale.show = !timescale.show,
+            MenuItem::Shading => timescale.shading = !timescale.shading,
+            MenuItem::Theme => timescale.set_theme(timescale.theme.next()),
+            MenuItem::Unit => timescale.cycle_unit(),
+            MenuItem::Auto => timescale.ranks = segul_core::timescale::band::RankSelection::Auto,
+            MenuItem::Rank(rank) => timescale.ranks.toggle(rank),
+        }
+    }
+
+    fn copy_citation(&mut self) {
+        if let Some(loaded) = &self.timescale.chart {
+            self.clipboard = Some(loaded.chart.cite());
+            self.message = Some(String::from("Copied timescale citation"));
+        }
+    }
+
+    /// Whether timescale bands are drawn: a chart is loaded and shown, and
+    /// the tree is drawn by node age.
+    pub(super) fn timescale_active(&self) -> bool {
+        self.timescale.is_loaded()
+            && self.timescale.show
+            && self.scale == TreeScale::Height
+            && self.view.has_heights()
+    }
+
+    /// Age in Ma at canvas column `col`, or `None` past the youngest tip.
+    pub(super) fn age_ma_at(&self, col: usize) -> Option<f64> {
+        let (lo, hi) = self.x_bounds();
+        let usable = self.virtual_cols().saturating_sub(2).max(1) as f64;
+        let fraction = (col as f64 + self.left_col as f64 - 1.0) / usable;
+        let age = self.view.age_at(lo + fraction * (hi - lo));
+        // Half a column of slack, so the tips' column still gets a band.
+        let slack = (hi - lo) / usable / 2.0;
+        (age >= -slack).then(|| self.timescale.age.to_ma(age.max(0.0)))
+    }
+
+    /// Ranks drawn as band rows, coarse to fine. Empty when bands are off.
+    pub(super) fn timescale_ranks(&self) -> Vec<Rank> {
+        let Some(loaded) = self
+            .timescale
+            .chart
+            .as_ref()
+            .filter(|_| self.timescale_active())
+        else {
+            return Vec::new();
+        };
+        let ages: Vec<f64> = (0..self.canvas_cols)
+            .filter_map(|col| self.age_ma_at(col))
+            .collect();
+        let young = ages.iter().copied().fold(f64::INFINITY, f64::min);
+        let old = ages.iter().copied().fold(0.0, f64::max);
+        if ages.is_empty() {
+            return Vec::new();
+        }
+        self.timescale.ranks.resolve(
+            &loaded.chart,
+            young,
+            old,
+            ages.len() as f64,
+            MIN_BAND_COLUMNS,
+        )
+    }
+
+    /// Interval id and name of `rank` at canvas column `col`.
+    pub(super) fn interval_at_col(&self, col: usize, rank: Rank) -> Option<(&str, &str)> {
+        let chart = &self.timescale.chart.as_ref()?.chart;
+        let age = self.age_ma_at(col)?;
+        chart
+            .interval_at(rank, age)
+            .map(|i| (i.id.as_str(), i.name.as_str()))
+    }
+
     fn handle_find_key(&mut self, key: KeyEvent) {
         let Overlay::Find(input) = &mut self.overlay else {
             return;
@@ -544,6 +724,92 @@ impl<'a> App<'a> {
                     self.go_to_node(tip);
                 }
             }
+            _ => (),
+        }
+    }
+
+    fn handle_replace_key(&mut self, key: KeyEvent) {
+        let Overlay::Replace(form) = &mut self.overlay else {
+            return;
+        };
+        let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        match key.code {
+            KeyCode::Esc => {
+                let previous = form.previous.clone();
+                self.overlay = Overlay::None;
+                // The previous rename was valid when it was set.
+                let _ = self.apply_rename(previous);
+                return;
+            }
+            KeyCode::Enter => {
+                let rename = form.rename();
+                match self.apply_rename(rename.clone()) {
+                    Ok(()) => {
+                        self.overlay = Overlay::None;
+                        self.message = Some(String::from(if rename == TipRename::None {
+                            "Names as in the file"
+                        } else {
+                            "Names renamed"
+                        }));
+                    }
+                    Err(e) => self.message = Some(e),
+                }
+                return;
+            }
+            KeyCode::Tab | KeyCode::BackTab | KeyCode::Up | KeyCode::Down => {
+                form.is_replace_field = !form.is_replace_field;
+                return;
+            }
+            KeyCode::Char('r') if ctrl => form.is_regex = !form.is_regex,
+            KeyCode::Char('a') if ctrl => form.is_all = !form.is_all,
+            KeyCode::Backspace => {
+                if form.is_replace_field {
+                    form.replace.pop();
+                } else {
+                    form.find.pop();
+                }
+            }
+            KeyCode::Char(c) if !ctrl => {
+                if form.is_replace_field {
+                    form.replace.push(c);
+                } else {
+                    form.find.push(c);
+                }
+            }
+            _ => return,
+        }
+        // Rename as it is typed; a bad regex keeps the last good names.
+        let rename = form.rename();
+        if let Err(e) = self.apply_rename(rename) {
+            self.message = Some(e);
+        }
+    }
+
+    fn handle_italic_key(&mut self, key: KeyEvent) {
+        let Overlay::ItalicPattern(input) = &mut self.overlay else {
+            return;
+        };
+        match key.code {
+            KeyCode::Esc => {
+                self.overlay = Overlay::None;
+                self.set_italic(ItalicRule::Off);
+            }
+            KeyCode::Enter => {
+                let pattern = input.clone();
+                let rule = if pattern.is_empty() {
+                    ItalicRule::Off
+                } else {
+                    ItalicRule::Pattern(pattern.clone())
+                };
+                if self.set_italic(rule) {
+                    self.italic_pattern = pattern;
+                    self.overlay = Overlay::None;
+                }
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
             _ => (),
         }
     }
@@ -628,12 +894,18 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn move_row(&mut self, delta: isize) {
+        if self.reselect() {
+            return;
+        }
         let last = self.view.row_count().saturating_sub(1);
         let row = offset(self.cursor_row(), delta, last);
         self.set_cursor(self.view.row_node(row));
     }
 
     fn go_parent(&mut self) {
+        if self.reselect() {
+            return;
+        }
         match self.view.tree().parent(self.cursor) {
             Some(parent) => self.set_cursor(parent),
             None => self.message = Some(String::from("At the root")),
@@ -642,6 +914,9 @@ impl<'a> App<'a> {
 
     // Opens a folded clade, or moves to the first child.
     fn go_child(&mut self) {
+        if self.reselect() {
+            return;
+        }
         if self.view.is_folded(self.cursor) {
             self.toggle_fold();
         } else if let Some(child) = self.view.tree().first_child(self.cursor) {
@@ -651,10 +926,36 @@ impl<'a> App<'a> {
 
     pub(super) fn set_cursor(&mut self, id: NodeId) {
         self.cursor = id;
+        self.is_selected = true;
         self.scroll_to_cursor();
     }
 
     /// Unfolds clades hiding `id`, then moves to it and centers it.
+    /// Hides the selection; the cursor stays for the next move.
+    pub(super) fn clear_selection(&mut self) {
+        self.is_selected = false;
+        self.message = Some(String::from("Selection cleared"));
+    }
+
+    // Selects the cursor again after the selection was cleared, without
+    // moving. Returns whether it did.
+    fn reselect(&mut self) -> bool {
+        if self.is_selected {
+            return false;
+        }
+        self.is_selected = true;
+        self.scroll_to_cursor();
+        true
+    }
+
+    // Whether a node is selected for an action, with a note when not.
+    fn has_selection(&mut self) -> bool {
+        if !self.is_selected {
+            self.message = Some(String::from("Select a node first"));
+        }
+        self.is_selected
+    }
+
     pub(super) fn go_to_node(&mut self, id: NodeId) {
         if self.view.row_of(id).is_none() {
             self.view.reveal(id);
@@ -669,6 +970,9 @@ impl<'a> App<'a> {
 
     /// Folds or unfolds the clade at the cursor. On a tip, folds its parent.
     pub(super) fn toggle_fold(&mut self) {
+        if !self.has_selection() {
+            return;
+        }
         let tree = self.view.tree();
         let target = if tree.is_leaf(self.cursor) {
             match tree.parent(self.cursor) {
@@ -780,8 +1084,25 @@ impl<'a> App<'a> {
     }
 
     fn root_on_cursor(&mut self) {
+        if !self.has_selection() {
+            return;
+        }
         let result = self.view.root_on(self.cursor);
         self.after_root(result, "Rooted on the selected branch");
+    }
+
+    // Flips the order of the clades below the selected node.
+    fn rotate_cursor(&mut self) {
+        if !self.has_selection() {
+            return;
+        }
+        if !self.view.rotate(self.cursor) {
+            self.message = Some(String::from("Tips have no clades to rotate"));
+            return;
+        }
+        self.layout_version += 1;
+        self.go_to_node(self.cursor);
+        self.message = Some(String::from("Rotated the selected branch"));
     }
 
     fn root_at_midpoint(&mut self) {
@@ -866,23 +1187,8 @@ impl<'a> App<'a> {
     }
 
     /// Overview plots the tree has data for.
-    pub(super) fn overview_modes(&self) -> Vec<OverviewMode> {
-        let tree = self.view.tree();
-        let mut modes = vec![
-            OverviewMode::Profile,
-            OverviewMode::Lineages,
-            OverviewMode::TipDepths,
-        ];
-        if self.view.has_lengths() {
-            modes.push(OverviewMode::BranchLengths);
-        }
-        if !support_values(tree).is_empty() {
-            modes.push(OverviewMode::Support);
-        }
-        if self.view.has_heights() {
-            modes.push(OverviewMode::NodeAges);
-        }
-        modes
+    pub(super) fn overview_modes(&self) -> Vec<OverviewKind> {
+        overview_kinds(&self.view)
     }
 
     fn cycle_overview(&mut self) {
@@ -890,107 +1196,6 @@ impl<'a> App<'a> {
         let at = modes.iter().position(|&m| m == self.overview_mode);
         self.overview_mode = modes[at.map_or(0, |i| (i + 1) % modes.len())];
         self.message = Some(format!("Overview: {}", self.overview_mode.name()));
-    }
-
-    /// Plot of `mode` in `bins` bars, for the overview strip.
-    pub(super) fn overview_strip(&self, mode: OverviewMode, bins: usize) -> OverviewStrip {
-        let view = &self.view;
-        let scale = self.scale;
-        let empty = OverviewStrip {
-            bars: vec![0.0; bins],
-            lo: 0.0,
-            hi: 0.0,
-            note: String::new(),
-        };
-        let scaled = |values: Vec<f64>| -> Vec<f64> {
-            let max = values.iter().copied().fold(0.0, f64::max);
-            values
-                .into_iter()
-                .map(|v| if max > 0.0 { v / max } else { 0.0 })
-                .collect()
-        };
-        let counts = |values: &[f64], range| -> Vec<f64> {
-            histogram(values, bins, range)
-                .into_iter()
-                .map(f64::from)
-                .collect()
-        };
-        match mode {
-            OverviewMode::Profile => OverviewStrip {
-                bars: view.overview(bins, scale),
-                ..empty
-            },
-            OverviewMode::Lineages => {
-                let steps = lineages_through_time(view, scale);
-                let (lo, hi) = view.x_range(scale);
-                let max = steps.iter().map(|s| s.1).max().unwrap_or(0);
-                let bars = (0..bins)
-                    .map(|i| {
-                        let x = lo + (hi - lo) * (i as f64 + 0.5) / bins as f64;
-                        // Lineages alive at `x`: the last change at or before it.
-                        let count = steps
-                            .iter()
-                            .take_while(|s| s.0 <= x)
-                            .last()
-                            .map_or(0, |s| s.1);
-                        ((count + 1) as f64).ln() / ((max + 1) as f64).ln().max(f64::MIN_POSITIVE)
-                    })
-                    .collect();
-                OverviewStrip {
-                    bars,
-                    lo,
-                    hi,
-                    note: format!("up to {max} lineages, log scale"),
-                }
-            }
-            OverviewMode::TipDepths | OverviewMode::NodeAges => {
-                let values = if mode == OverviewMode::TipDepths {
-                    tip_depths(view, scale)
-                } else {
-                    node_ages(view)
-                };
-                let Some((lo, hi)) = value_range(&values) else {
-                    return empty;
-                };
-                OverviewStrip {
-                    bars: scaled(density(&values, bins, (lo, hi))),
-                    lo,
-                    hi,
-                    note: format!("{} values", values.len()),
-                }
-            }
-            OverviewMode::BranchLengths => {
-                let (tips, internal) = branch_lengths(view.tree());
-                let all: Vec<f64> = tips.iter().chain(&internal).copied().collect();
-                let Some(range) = value_range(&all) else {
-                    return empty;
-                };
-                OverviewStrip {
-                    bars: scaled(counts(&all, range)),
-                    lo: range.0,
-                    hi: range.1,
-                    note: format!("{} tip, {} internal", tips.len(), internal.len()),
-                }
-            }
-            OverviewMode::Support => {
-                let values = support_values(view.tree());
-                let Some(range) = value_range(&values) else {
-                    return empty;
-                };
-                // Percentages run to 100; proportions to 1.
-                let cutoff = if range.1 > 1.0 { 70.0 } else { 0.7 };
-                let below = values.iter().filter(|&&v| v < cutoff).count();
-                OverviewStrip {
-                    bars: scaled(counts(&values, range)),
-                    lo: range.0,
-                    hi: range.1,
-                    note: format!(
-                        "{:.0}% below {cutoff}",
-                        below as f64 * 100.0 / values.len() as f64
-                    ),
-                }
-            }
-        }
     }
 
     // One, two, or three lines per row.
@@ -1048,6 +1253,20 @@ impl<'a> App<'a> {
     }
 
     // Length right of the scale bar, centered above it, or below it.
+    // Top ruler, then rulers above and below, then none.
+    fn cycle_rulers(&mut self) {
+        (self.top_ruler, self.bottom_ruler) = match (self.top_ruler, self.bottom_ruler) {
+            (true, false) => (true, true),
+            (true, true) => (false, false),
+            _ => (true, false),
+        };
+        self.message = Some(String::from(match (self.top_ruler, self.bottom_ruler) {
+            (true, false) => "Ruler above the tree",
+            (true, true) => "Rulers above and below the tree",
+            _ => "Rulers off",
+        }));
+    }
+
     fn cycle_scale_bar_label(&mut self) {
         self.scale_bar_label = match self.scale_bar_label {
             ScaleBarLabel::Right => ScaleBarLabel::Above,
@@ -1075,6 +1294,68 @@ impl<'a> App<'a> {
             Some(name) => format!("Branches colored by {name}"),
             None => String::from("Branch colors off"),
         });
+    }
+
+    // Genus and species, with subspecies, the first two words, a pattern,
+    // then off.
+    fn cycle_italic(&mut self) {
+        let next = match self.tip_format.italic() {
+            ItalicRule::Off => ItalicRule::GenusSpecies,
+            ItalicRule::GenusSpecies => ItalicRule::WithSubspecies,
+            ItalicRule::WithSubspecies => ItalicRule::FirstWords(2),
+            ItalicRule::FirstWords(_) => {
+                self.overlay = Overlay::ItalicPattern(self.italic_pattern.clone());
+                return;
+            }
+            ItalicRule::Pattern(_) => ItalicRule::Off,
+        };
+        self.set_italic(next);
+    }
+
+    // Sets the italic rule with a note. Returns whether it worked.
+    fn set_italic(&mut self, italic: ItalicRule) -> bool {
+        let note = match &italic {
+            ItalicRule::Off => String::from("Italic names off"),
+            ItalicRule::GenusSpecies => String::from("Italic genus and species"),
+            ItalicRule::WithSubspecies => String::from("Italic genus, species, and subspecies"),
+            ItalicRule::FirstWords(n) => format!("Italic first {n} words"),
+            ItalicRule::Pattern(p) => format!("Italic text matching {p}"),
+        };
+        let rename = self.tip_format.rename().clone();
+        let spaces = self.tip_format.spaces();
+        match self.set_tip_format(rename, spaces, italic) {
+            Ok(()) => {
+                self.message = Some(note);
+                true
+            }
+            Err(e) => {
+                self.message = Some(e);
+                false
+            }
+        }
+    }
+
+    fn apply_rename(&mut self, rename: TipRename) -> Result<(), String> {
+        let spaces = self.tip_format.spaces();
+        let italic = self.tip_format.italic().clone();
+        self.set_tip_format(rename, spaces, italic)
+    }
+
+    // Replaces the tip format and refits the names. Keeps the old format
+    // when a pattern is invalid.
+    fn set_tip_format(
+        &mut self,
+        rename: TipRename,
+        spaces: bool,
+        italic: ItalicRule,
+    ) -> Result<(), String> {
+        let format = TipFormat::new(rename, spaces, italic).map_err(|e| format!("{e:#}"))?;
+        self.tip_format = format;
+        if !self.is_name_width_set {
+            self.name_width = fit_name_width(&self.view, &self.tip_format);
+            self.clamp_scroll();
+        }
+        Ok(())
     }
 
     fn toggle_sidebar_tab(&mut self) {
@@ -1113,18 +1394,23 @@ impl<'a> App<'a> {
     }
 
     fn copy_subtree(&mut self) {
+        if !self.has_selection() {
+            return;
+        }
         let newick = self.view.subtree_newick(self.cursor);
         let tips = self.view.tips_below(self.cursor);
         self.clipboard = Some(newick);
         self.message = Some(format!("Copied subtree of {tips} tip(s) as Newick"));
     }
 
-    // The node on the clicked row nearest the click. Clicking the cursor
-    // again folds or unfolds it.
+    // The node whose branch is nearest the click on its row. A click on a
+    // branch picks the node it leads to; one on the line joining clades
+    // picks their parent. Clicking the cursor again folds or unfolds it.
     fn click_canvas(&mut self, at: Position) {
         let canvas = self.areas.canvas;
         let row = self.top_row + (at.y - canvas.y) as usize / self.row_lines;
         if row >= self.view.row_count() {
+            self.clear_selection();
             return;
         }
         let col = (at.x - canvas.x) as isize;
@@ -1133,25 +1419,53 @@ impl<'a> App<'a> {
             .segments(row, 1, self.scale)
             .into_iter()
             .filter_map(|s| match s {
-                Segment::Branch { node, to, .. } => Some((node, self.column(to))),
-                Segment::Connector { .. } => None,
+                Segment::Branch {
+                    node,
+                    row: branch_row,
+                    from,
+                    to,
+                    ..
+                } => {
+                    if branch_row != row {
+                        return None;
+                    }
+                    let (start, end) = (self.column(from), self.column(to));
+                    // Labels follow tips, so clicks on them pick the tip.
+                    let distance = if self.view.tree().is_leaf(node) && col > end {
+                        0
+                    } else {
+                        span_distance(col, start.min(end), start.max(end))
+                    };
+                    Some((distance, (col - end).abs(), node))
+                }
+                Segment::Connector {
+                    node,
+                    x,
+                    top,
+                    bottom,
+                    ..
+                } => {
+                    if !(top..=bottom).contains(&row) {
+                        return None;
+                    }
+                    let x = self.column(x);
+                    Some(((col - x).abs(), (col - x).abs(), node))
+                }
             })
-            .min_by_key(|&(node, node_col)| {
-                // Labels follow tips, so clicks on them pick the tip.
-                let distance = if self.view.tree().is_leaf(node) && col > node_col {
-                    0
-                } else {
-                    (col - node_col).abs()
-                };
-                (distance, -node_col)
-            })
-            .map(|(node, _)| node);
-        if let Some(node) = nearest {
-            if node == self.cursor && !self.view.tree().is_leaf(node) {
-                self.toggle_fold();
-            } else {
-                self.set_cursor(node);
+            // Ties go to the node nearest the click, so a click on a node
+            // picks it rather than the branches starting there.
+            .min_by_key(|&(distance, to_end, _)| (distance, to_end))
+            // Clicks away from every branch clear the selection.
+            .filter(|&(distance, _, _)| distance <= CLICK_COLUMNS)
+            .map(|(_, _, node)| node);
+        match nearest {
+            Some(node) if node == self.cursor && self.is_selected => {
+                if !self.view.tree().is_leaf(node) {
+                    self.toggle_fold();
+                }
             }
+            Some(node) => self.set_cursor(node),
+            None => self.clear_selection(),
         }
     }
 
@@ -1171,13 +1485,14 @@ impl<'a> App<'a> {
     fn jump_overview(&mut self, column: u16) {
         let area = self.areas.overview;
         // Only the row profile maps across to rows.
-        if area.width == 0 || self.overview_mode != OverviewMode::Profile {
+        if area.width == 0 || self.overview_mode != OverviewKind::Profile {
             return;
         }
         let x = column.saturating_sub(area.x) as usize;
         let rows = self.view.row_count();
         let row = (x * rows / area.width as usize).min(rows.saturating_sub(1));
         self.cursor = self.view.row_node(row);
+        self.is_selected = true;
         self.top_row = row.saturating_sub(self.canvas_rows / 2);
         self.clamp_scroll();
     }
@@ -1250,7 +1565,7 @@ impl<'a> App<'a> {
         self.clades = view.named_clades();
         self.cursor = view.row_node(0);
         if !self.is_name_width_set {
-            self.name_width = fit_name_width(&view);
+            self.name_width = fit_name_width(&view, &self.tip_format);
         }
         self.view = view;
         self.top_row = 0;
@@ -1259,13 +1574,14 @@ impl<'a> App<'a> {
     }
 }
 
-// Room for the longest tip name, with a space before it and one after.
-fn fit_name_width(view: &TreeView) -> u16 {
+// Room for the longest tip name as shown, with a space before it and one
+// after.
+fn fit_name_width(view: &TreeView, format: &TipFormat) -> u16 {
     let tree = view.tree();
     let longest = tree
         .leaves()
         .filter_map(|id| tree.label(id))
-        .map(|label| label.chars().count())
+        .map(|label| format.display(label).chars().count())
         .max()
         .unwrap_or(0);
     u16::try_from(longest + 2)
@@ -1342,6 +1658,17 @@ fn is_ctrl(key: &KeyEvent, c: char) -> bool {
 }
 
 // `value + delta`, kept within 0 and `max`.
+// Columns from `col` to the span `start..=end`, or 0 inside it.
+fn span_distance(col: isize, start: isize, end: isize) -> isize {
+    if col < start {
+        start - col
+    } else if col > end {
+        col - end
+    } else {
+        0
+    }
+}
+
 fn offset(value: usize, delta: isize, max: usize) -> usize {
     value.saturating_add_signed(delta).min(max)
 }
@@ -1350,6 +1677,7 @@ fn offset(value: usize, delta: isize, max: usize) -> usize {
 mod test {
     use super::*;
 
+    use segul_core::core::tree::overview::overview_plot;
     use segul_core::parser::tree::Tree;
 
     const SIMPLE: &str = "tests/files/trees/simple.nwk";
@@ -1517,8 +1845,95 @@ mod test {
         assert_eq!(app.overlay, Overlay::Help);
         app.handle_key(key(KeyCode::Esc));
         assert!(!app.should_quit);
+        // Esc clears the selection first, then quits.
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.is_selected && !app.should_quit);
         app.handle_key(key(KeyCode::Esc));
         assert!(app.should_quit);
+    }
+
+    #[test]
+    fn test_clear_selection() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        app.handle_key(key(KeyCode::Down));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.is_selected);
+        app.handle_key(with(KeyCode::Char('c'), KeyModifiers::CONTROL));
+        assert_eq!(app.message.as_deref(), Some("Select a node first"));
+        assert_eq!(app.clipboard, None);
+        // The first arrow reselects without moving.
+        app.handle_key(key(KeyCode::Down));
+        assert!(app.is_selected);
+        assert_eq!(cursor_label(&app), "Taxon_B");
+        app.handle_key(key(KeyCode::Down));
+        assert_eq!(cursor_label(&app), "Taxon_C");
+        // A click far from every node clears it; one on a name selects.
+        app.areas.canvas = Rect::new(0, 0, 60, 3);
+        app.top_row = 0;
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 3,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(!app.is_selected);
+        app.handle_mouse(MouseEvent {
+            kind: MouseEventKind::Down(MouseButton::Left),
+            column: 58,
+            row: 0,
+            modifiers: KeyModifiers::NONE,
+        });
+        assert!(app.is_selected);
+        assert_eq!(cursor_label(&app), "Taxon_A");
+    }
+
+    #[test]
+    fn test_rotate_and_branch_clicks() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(
+            app.message.as_deref(),
+            Some("Tips have no clades to rotate")
+        );
+        let root = app.view.tree().root();
+        app.set_cursor(root);
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(app.message.as_deref(), Some("Rotated the selected branch"));
+        assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_C"));
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_A"));
+
+        // A click in the middle of a branch picks the clade it leads to.
+        app.areas.canvas = Rect::new(0, 0, 60, 5);
+        app.canvas_cols = 60;
+        app.canvas_rows = 5;
+        app.top_row = 0;
+        app.clear_selection();
+        let clade = app.view.tree().parent(app.view.row_node(0)).unwrap();
+        let (from, to) = (app.column(0.0), app.column(app.view.x(clade, app.scale)));
+        assert!(to - from > 4);
+        let click = |app: &mut App, column: isize, row: u16| {
+            app.handle_mouse(MouseEvent {
+                kind: MouseEventKind::Down(MouseButton::Left),
+                column: column as u16,
+                row,
+                modifiers: KeyModifiers::NONE,
+            });
+        };
+        let row = app.view.row_of(clade).unwrap() as u16;
+        click(&mut app, (from + to) / 2, row);
+        assert!(app.is_selected);
+        assert_eq!(app.cursor, clade);
+        // The line joining the root's clades picks the root.
+        click(&mut app, from, 2);
+        assert_eq!(app.cursor, app.view.tree().root());
+        // A click on a node picks it, not the branches starting there.
+        let primates = app.view.tree().parent(app.view.row_node(3)).unwrap();
+        let at = app.column(app.view.x(primates, app.scale));
+        click(&mut app, at, 3);
+        assert_eq!(app.cursor, primates);
     }
 
     #[test]
@@ -1597,18 +2012,26 @@ mod test {
         assert!(app.is_heavy);
         chord(&mut app, 'g');
         assert!(app.show_grid);
+        // A top ruler and a centered scale bar with its length below.
+        assert!(app.show_scale_bar && app.top_ruler && !app.bottom_ruler);
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
         chord(&mut app, 'l');
-        assert!(app.show_scale_bar && app.show_rulers);
+        assert!(!app.show_scale_bar);
+        chord(&mut app, 'l');
         chord(&mut app, 'a');
-        assert!(!app.show_rulers);
+        assert!(app.top_ruler && app.bottom_ruler);
+        chord(&mut app, 'a');
+        assert!(!app.top_ruler && !app.bottom_ruler);
         assert_eq!(app.message.as_deref(), Some("Rulers off"));
+        chord(&mut app, 'a');
+        assert!(app.top_ruler && !app.bottom_ruler);
         chord(&mut app, 'e');
-        assert!(!app.scale_bar_ends);
-        chord(&mut app, 'p');
-        assert_eq!(app.scale_bar_label, ScaleBarLabel::Above);
-        chord(&mut app, 'p');
+        assert!(app.scale_bar_ends);
         chord(&mut app, 'p');
         assert_eq!(app.scale_bar_label, ScaleBarLabel::Right);
+        chord(&mut app, 'p');
+        chord(&mut app, 'p');
+        assert_eq!(app.scale_bar_label, ScaleBarLabel::Below);
         chord(&mut app, '.');
         assert_eq!(app.label_decimals, Some(0));
         assert_eq!(app.message.as_deref(), Some("Value decimals: 0"));
@@ -1616,6 +2039,75 @@ mod test {
             chord(&mut app, ',');
         }
         assert_eq!(app.axis_decimals, None);
+    }
+
+    #[test]
+    fn test_tip_name_keys() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App, c: char| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char(c)));
+        };
+        let typed = |app: &mut App, text: &str| {
+            for c in text.chars() {
+                app.handle_key(key(KeyCode::Char(c)));
+            }
+        };
+        chord(&mut app, 'x');
+        assert!(app.align_tips);
+        chord(&mut app, 'n');
+        assert!(app.bold_names);
+        assert_eq!(app.message.as_deref(), Some("Bold names on"));
+        chord(&mut app, 'u');
+        assert!(app.tip_format.spaces());
+        assert_eq!(app.tip_format.display("Taxon_A"), "Taxon A");
+
+        // Italic rules cycle, then ask for a pattern.
+        chord(&mut app, 'i');
+        assert_eq!(app.tip_format.italic(), &ItalicRule::GenusSpecies);
+        chord(&mut app, 'i');
+        chord(&mut app, 'i');
+        assert_eq!(app.tip_format.italic(), &ItalicRule::FirstWords(2));
+        chord(&mut app, 'i');
+        assert_eq!(app.overlay, Overlay::ItalicPattern(String::new()));
+        typed(&mut app, "[");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.overlay, Overlay::ItalicPattern(_)));
+        assert!(
+            app.message
+                .as_deref()
+                .unwrap()
+                .starts_with("Failed parsing")
+        );
+        app.handle_key(key(KeyCode::Backspace));
+        typed(&mut app, "A$");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Overlay::None);
+        assert_eq!(
+            app.tip_format.italic(),
+            &ItalicRule::Pattern(String::from("A$"))
+        );
+
+        // Regex replace applies as it is typed; Esc goes back.
+        chord(&mut app, 'f');
+        app.handle_key(with(KeyCode::Char('r'), KeyModifiers::CONTROL));
+        typed(&mut app, "^Taxon_(\\w)$");
+        app.handle_key(key(KeyCode::Tab));
+        typed(&mut app, "T$1");
+        assert_eq!(app.tip_format.display("Taxon_A"), "TA");
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.tip_format.rename(), &TipRename::None);
+
+        chord(&mut app, 'f');
+        typed(&mut app, "Taxon_");
+        app.handle_key(key(KeyCode::Enter));
+        assert_eq!(app.overlay, Overlay::None);
+        assert_eq!(app.message.as_deref(), Some("Names renamed"));
+        assert_eq!(app.tip_format.display("Taxon_A"), "A");
+        // Search and copies keep the names in the file.
+        assert_eq!(cursor_label(&app), "Taxon_A");
+        assert_eq!(app.name_width, MIN_NAME_WIDTH);
     }
 
     #[test]
@@ -1648,12 +2140,13 @@ mod test {
         };
         chord(&mut app, 'v');
         assert!(app.scale_bar_top);
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
+        chord(&mut app, 'j');
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Right);
+        assert_eq!(app.message.as_deref(), Some("Scale bar on the right"));
+        chord(&mut app, 'j');
         chord(&mut app, 'j');
         assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
-        assert_eq!(app.message.as_deref(), Some("Scale bar on the center"));
-        chord(&mut app, 'j');
-        chord(&mut app, 'j');
-        assert_eq!(app.scale_bar_align, ScaleBarAlign::Left);
     }
 
     #[test]
@@ -1682,11 +2175,11 @@ mod test {
         assert_eq!(app.view.label(app.view.row_node(0)), Some("Taxon_A"));
 
         let modes = app.overview_modes();
-        assert!(modes.contains(&OverviewMode::Support));
-        assert!(!modes.contains(&OverviewMode::NodeAges));
+        assert!(modes.contains(&OverviewKind::Support));
+        assert!(!modes.contains(&OverviewKind::NodeAges));
         chord(&mut app, 'd');
-        assert_eq!(app.overview_mode, OverviewMode::Lineages);
-        let strip = app.overview_strip(OverviewMode::Support, 10);
+        assert_eq!(app.overview_mode, OverviewKind::Lineages);
+        let strip = overview_plot(&app.view, OverviewKind::Support, 10, app.scale);
         assert_eq!(strip.bars.len(), 10);
         assert_eq!((strip.lo, strip.hi), (85.0, 98.0));
         assert_eq!(strip.note, "0% below 70");

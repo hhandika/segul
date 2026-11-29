@@ -127,6 +127,8 @@ pub struct TreeView {
     // Children of each internal node as in the file, kept once the view is
     // ladderized.
     file_order: Option<Vec<(NodeId, Vec<NodeId>)>>,
+    // Whether a clade was rotated since the last ladderize.
+    is_rotated: bool,
 }
 
 impl TreeView {
@@ -203,6 +205,7 @@ impl TreeView {
             height_top,
             ladder: Ladder::None,
             file_order: None,
+            is_rotated: false,
         };
         view.layout_rows();
         view
@@ -217,16 +220,11 @@ impl TreeView {
     /// with [`Ladder::None`]. Ties keep the file order. Node ids, folds, and
     /// positions across stay; only rows move.
     pub fn ladderize(&mut self, order: Ladder) {
-        if order == self.ladder {
+        if order == self.ladder && !self.is_rotated {
             return;
         }
-        let file_order = self.file_order.get_or_insert_with(|| {
-            self.tree
-                .preorder()
-                .filter(|&id| !self.tree.is_leaf(id))
-                .map(|id| (id, self.tree.children(id).collect()))
-                .collect()
-        });
+        self.keep_file_order();
+        let file_order = self.file_order.as_ref().expect("Failed keeping file order");
         for (parent, children) in file_order.iter() {
             let mut sorted = children.clone();
             match order {
@@ -241,9 +239,43 @@ impl TreeView {
             self.tree.set_children(*parent, &sorted);
         }
         self.ladder = order;
+        self.is_rotated = false;
         // Tip search lists names in row order.
         self.search_names = OnceLock::new();
         self.layout_rows();
+    }
+
+    /// Reverses the order of the clades below `id`, swapping them when there
+    /// are two. Node ids, folds, and positions across stay; only rows move.
+    /// Ladderizing again goes back to sorted or file order. Returns whether
+    /// anything changed: tips have nothing to rotate.
+    pub fn rotate(&mut self, id: NodeId) -> bool {
+        if self.tree.child_count(id) < 2 {
+            return false;
+        }
+        self.keep_file_order();
+        let mut children: Vec<NodeId> = self.tree.children(id).collect();
+        children.reverse();
+        self.tree.set_children(id, &children);
+        self.is_rotated = true;
+        self.search_names = OnceLock::new();
+        self.layout_rows();
+        true
+    }
+
+    // Keeps the children of each internal node as in the file, before the
+    // first reorder.
+    fn keep_file_order(&mut self) {
+        if self.file_order.is_some() {
+            return;
+        }
+        let tree = &self.tree;
+        self.file_order = Some(
+            tree.preorder()
+                .filter(|&id| !tree.is_leaf(id))
+                .map(|id| (id, tree.children(id).collect()))
+                .collect(),
+        );
     }
 
     /// Smallest and largest position of every bar `layer` draws in `scale`,
@@ -1196,6 +1228,28 @@ mod test {
             LayerValue::Text(String::from("north")).format(Some(2)),
             "north"
         );
+    }
+
+    #[test]
+    fn test_rotate() {
+        let mut view = view("((A:1,(B:1,C:1):1):1,(D:1,E:1):1);");
+        let file = row_labels(&view);
+        let root = view.tree().root();
+        assert!(view.rotate(root));
+        assert_eq!(row_labels(&view), ["D", "E", "A", "B", "C"]);
+        assert!(view.rotate(root));
+        assert_eq!(row_labels(&view), file);
+        let tip = view.row_node(0);
+        assert!(!view.rotate(tip));
+        // Ladderizing, even to the current order, drops rotations.
+        view.rotate(root);
+        view.ladderize(Ladder::None);
+        assert_eq!(row_labels(&view), file);
+        view.ladderize(Ladder::Decreasing);
+        let sorted = row_labels(&view);
+        view.rotate(root);
+        view.ladderize(Ladder::Decreasing);
+        assert_eq!(row_labels(&view), sorted);
     }
 
     #[test]
