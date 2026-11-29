@@ -22,6 +22,7 @@ tree = []
 plot = ["dep:plotters", "dep:resvg", "dep:usvg"]
 pdf = ["plot", "dep:svg2pdf"]
 download = ["dep:reqwest", "dep:tokio", "dep:md-5"]
+timescale-update = ["tree", "download", "dep:oxttl", "dep:oxrdf"]
 
 [dependencies]
 ahash.workspace = true
@@ -60,6 +61,8 @@ reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 sha2.workspace = true
+oxttl = { workspace = true, optional = true }
+oxrdf = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

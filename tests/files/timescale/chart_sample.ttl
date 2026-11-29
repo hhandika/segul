@@ -1,0 +1,216 @@
+PREFIX cs: <https://data.stratigraphy.org/def/chart>
+PREFIX dcterms: <http://purl.org/dc/terms/>
+PREFIX ds: <https://data.stratigraphy.org/data/gts>
+PREFIX gssp: <https://data.stratigraphy.org/data/gssps/>
+PREFIX gts: <http://resource.geosciml.org/ontology/timescale/gts#>
+PREFIX gtsd: <https://data.stratigraphy.org/data/gts/>
+PREFIX owl: <http://www.w3.org/2002/07/owl#>
+PREFIX rank: <http://resource.geosciml.org/ontology/timescale/rank/>
+PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
+PREFIX schema: <https://schema.org/>
+PREFIX sh: <http://www.w3.org/ns/shacl#>
+PREFIX skos: <http://www.w3.org/2004/02/skos/core#>
+PREFIX strat: <https://data.stratigraphy.org/data/strat/>
+PREFIX time: <http://www.w3.org/2006/time#>
+PREFIX vis: <https://data.stratigraphy.org/data/vis/>
+PREFIX xsd: <http://www.w3.org/2001/XMLSchema#>
+
+dcterms:bibliographicCitation
+    skos:prefLabel
+        "Cite: Cohen K, Harper D, Gibbard P, Car N. The ICS international chronostratigraphic chart this decade. Episodes 2025;48:105-115. https://doi.org/10.18814/epiiugs/2025/025001. Modified 2024-12."@en ;
+.
+
+gtsd:Greenlandian
+    a skos:Concept ;
+    gts:rank rank:Age ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Holocene ;
+    skos:definition
+        "A time period from 0.0117 to 0.0082 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "q5"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Greenlandian"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 0.0117 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0.0082 ;
+        ] ;
+    sh:order 3 ;
+    schema:color "#FEECDB"^^gtsd:RGBHex ;
+.
+
+gtsd:Meghalayan
+    a skos:Concept ;
+    gts:rank rank:Age ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Holocene ;
+    skos:definition
+        "A time period from 0.0042 to 0 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "q7"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Meghalayan"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 0.0042 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0 ;
+        ] ;
+    sh:order 1 ;
+    schema:color "#FDEDEC"^^gtsd:RGBHex ;
+.
+
+gtsd:Northgrippian
+    a skos:Concept ;
+    gts:rank rank:Age ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Holocene ;
+    skos:definition
+        "A time period from 0.0082 to 0.0042 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "q6"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Northgrippian"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 0.0082 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0.0042 ;
+        ] ;
+    sh:order 2 ;
+    schema:color "#FDECE4"^^gtsd:RGBHex ;
+.
+
+gtsd:Quaternary
+    a skos:Concept ;
+    gts:rank rank:Period ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Cenozoic ;
+    skos:definition
+        "A time period from 2.58 to 0 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "Q"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Quaternary"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 2.58 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0 ;
+        ] ;
+    sh:order 10 ;
+    schema:color "#F9F97F"^^gtsd:RGBHex ;
+.
+
+gtsd:Cenozoic
+    a skos:Concept ;
+    gts:rank rank:Era ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Phanerozoic ;
+    skos:definition
+        "A time period from 66.00 to 0 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "CZ"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Cenozoic"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 66.00 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0 ;
+        ] ;
+    sh:order 32 ;
+    schema:color "#F2F91D"^^gtsd:RGBHex ;
+.
+
+gtsd:Holocene
+    a skos:Concept ;
+    gts:rank rank:Epoch ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:broader gtsd:Quaternary ;
+    skos:definition
+        "A time period from 0.0117 to 0 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "Q2"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Holocene"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 0.0117 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0 ;
+        ] ;
+    sh:order 4 ;
+    schema:color "#FEEBD2"^^gtsd:RGBHex ;
+.
+
+gtsd:Phanerozoic
+    a skos:Concept ;
+    gts:rank rank:Eon ;
+    gts:ratifiedGSSP true ;
+    rdfs:isDefinedBy ds: ;
+    skos:definition
+        "A time period from 538.8 to 0 million years ago"@en ;
+    skos:inScheme cs: ;
+    skos:notation "PH"^^gtsd:ccgmShortCode ;
+    skos:prefLabel
+        "Phanerozoic"@en ;
+    time:hasBeginning
+        [
+            gtsd:inMYA 538.8 ;
+            schema:marginOfError 0.6 ;
+        ] ;
+    time:hasEnd
+        [
+            gtsd:inMYA 0 ;
+        ] ;
+    sh:order 156 ;
+    schema:color "#9AD9DD"^^gtsd:RGBHex ;
+.
+
+cs:
+    a skos:ConceptScheme ;
+    dcterms:conformsTo <https://w3id.org/profile/vocpub/5.1> ;
+    dcterms:created "2024-11-26"^^xsd:date ;
+    dcterms:creator <https://linked.data.gov.au/org/ics> ;
+    dcterms:modified "2026-06-20"^^xsd:date ;
+    dcterms:publisher <https://linked.data.gov.au/org/ics> ;
+    owl:versionIRI gtsd:2026-06 ;
+    owl:versionInfo "2026-06" ;
+    skos:definition "This is a SKOS vocabulary presentation of the time units of the International Chronostratigraphic Chart represented as SKOS Concepts. Beginning and End ages are given for each unit in units of Millions of Years Ago (MYA)."@en ;
+    skos:historyNote "This vocabulary uses IRIs originally created for the Geologic Timescale (2020) data (see http://resource.geosciml.org/vocabulary/timescale/)" ;
+    skos:prefLabel
+        "International Chronostratigraphic Chart"@en ;
+    skos:versionInfo """2026-06: Strati2026 version of the Chart with updates indicated in element changeNotes
+
+2024-12: Updated Chart to include:
+
+* ratification of the Valanginian GSSP
+* numeric age of Valanginian updated to 137.05 +/- 0.2
+
+2023-09: updated form of the Geologic Timescale (2020) (see http://resource.geosciml.org/vocabulary/timescale/) to match the 2023-09 Chart, as released at https://stratigraphy.org/chart in late 2023.""" ;
+    schema:citation "https://stratigraphy.org/chart"^^xsd:anyURI ;
+    schema:copyrightHolder <https://linked.data.gov.au/org/ics> ;
+    schema:copyrightNotice "(c) International Commission on Stratigraphy, 2024"@en ;
+    schema:license <https://creativecommons.org/licenses/by/4.0/> ;
+.

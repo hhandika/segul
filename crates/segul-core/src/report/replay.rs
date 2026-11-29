@@ -651,7 +651,8 @@ fn execute_task(
             let datatype: DataType = p.datatype.parse().map_err(anyhow::Error::msg)?;
             let output_fmt: OutputFmt = p.output_format.parse().map_err(anyhow::Error::msg)?;
             let opts = match p.mode.as_str() {
-                "id_map" => {
+                // CLI and SEGUI reports write "replace_id".
+                "id_map" | "replace_id" => {
                     let map_path = aux_path(auxiliary, "rename_map")
                         .context("Missing rename_map auxiliary input for sequence.rename")?;
                     SeqRenamingParameters::RnId(delimited::parse_delimited_text(map_path))
@@ -670,7 +671,7 @@ fn execute_task(
                     p.to.clone().unwrap_or_default(),
                     p.all_matches,
                 ),
-                _ => SeqRenamingParameters::None,
+                mode => bail!("Unknown sequence.rename mode '{mode}'"),
             };
             SequenceRenaming::new(&input_fmt, &datatype, output_dir, &output_fmt, &opts)
                 .with_report_context(ctx.clone())
@@ -704,6 +705,28 @@ fn execute_task(
                 .transpose_with_report(primary)
         }
         #[cfg(feature = "tree")]
+        (TaskKind::TreeCollapse, TaskParameters::TreeCollapse(p)) => {
+            use crate::core::tree::collapse::{CollapseRule, TreeCollapse};
+            use crate::parser::tree::{TreeFmt, TreeOutputFmt};
+            use crate::writer::tree::TreeWriteOptions;
+            let input_fmt: TreeFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
+            let output_fmt: TreeOutputFmt = p.output_format.parse().map_err(anyhow::Error::msg)?;
+            let mut rule = CollapseRule::new(p.cutoff);
+            if let Some(name) = &p.support_value {
+                rule = rule.with_part_name(name);
+            }
+            let write_opts = TreeWriteOptions {
+                use_translate: p.translate,
+                write_annotations: !p.strip_annotations,
+                gzip: p.gzip,
+                ..Default::default()
+            };
+            TreeCollapse::new(&input_fmt, &output_fmt, output_dir, &rule)
+                .with_write_options(write_opts)
+                .with_report_context(ctx.clone())
+                .collapse_with_report(primary)
+        }
+        #[cfg(feature = "tree")]
         (TaskKind::TreeConvert, TaskParameters::TreeConvert(p)) => {
             use crate::core::tree::convert::TreeConversion;
             use crate::parser::tree::{ParseOptions, TreeFmt, TreeOutputFmt};
@@ -725,6 +748,48 @@ fn execute_task(
                 .with_write_options(write_opts)
                 .with_report_context(ctx.clone())
                 .convert_with_report(primary, output_dir)
+        }
+        #[cfg(feature = "tree")]
+        (TaskKind::TreeRename, TaskParameters::TreeRename(p)) => {
+            use crate::core::tree::rename::{TipRename, TreeRenameParameters, TreeRenaming};
+            use crate::parser::delimited;
+            use crate::parser::tree::{ParseOptions, TreeFmt, TreeOutputFmt};
+            use crate::writer::tree::TreeWriteOptions;
+            let input_fmt: TreeFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
+            let output_fmt: TreeOutputFmt = p.output_format.parse().map_err(anyhow::Error::msg)?;
+            let from = p.from.clone().unwrap_or_default();
+            let to = p.to.clone().unwrap_or_default();
+            let opts = match p.mode.as_str() {
+                "id_map" => {
+                    let map_path = aux_path(auxiliary, "rename_map")
+                        .context("Missing rename_map auxiliary input for tree.rename")?;
+                    TreeRenameParameters::Map(delimited::parse_delimited_text(map_path))
+                }
+                "remove_str" => TreeRenameParameters::Rule(TipRename::Remove(from)),
+                "remove_regex" => {
+                    TreeRenameParameters::Rule(TipRename::RemoveRegex(from, p.all_matches))
+                }
+                "replace_str" => TreeRenameParameters::Rule(TipRename::Replace(from, to)),
+                "replace_regex" => {
+                    TreeRenameParameters::Rule(TipRename::ReplaceRegex(from, to, p.all_matches))
+                }
+                mode => bail!("Unknown tree.rename mode '{mode}'"),
+            };
+            let parse_opts = ParseOptions {
+                parse_annotations: !p.strip_annotations,
+                ..Default::default()
+            };
+            let write_opts = TreeWriteOptions {
+                use_translate: p.translate,
+                write_annotations: !p.strip_annotations,
+                gzip: p.gzip,
+                ..Default::default()
+            };
+            TreeRenaming::new(&input_fmt, &output_fmt, output_dir, &opts)
+                .with_parse_options(parse_opts)
+                .with_write_options(write_opts)
+                .with_report_context(ctx.clone())
+                .rename_with_report(primary, p.dry_run, auxiliary)
         }
         #[cfg(feature = "tree")]
         (TaskKind::TreeInfer, TaskParameters::TreeInfer(p)) => {

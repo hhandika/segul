@@ -311,9 +311,20 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
                 p.input_format, p.output_format, p.datatype
             )
         }
+        TaskParameters::TreeCollapse(p) => format!(
+            "in={}, out={}, cutoff={}, value={}",
+            p.input_format,
+            p.output_format,
+            p.cutoff,
+            p.support_value.as_deref().unwrap_or("default")
+        ),
         TaskParameters::TreeConvert(p) => format!(
             "in={}, out={}, translate={}, strip_annotations={}, gzip={}",
             p.input_format, p.output_format, p.translate, p.strip_annotations, p.gzip
+        ),
+        TaskParameters::TreeRename(p) => format!(
+            "in={}, out={}, mode={}, dry_run={}",
+            p.input_format, p.output_format, p.mode, p.dry_run
         ),
         TaskParameters::TreeInfer(p) => format!(
             "in={}, datatype={}, method={}, model={}, bootstrap={}, seed={}, rooting={}, out={}, single_file={}",

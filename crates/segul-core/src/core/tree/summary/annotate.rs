@@ -125,26 +125,37 @@ pub(crate) fn annotate_and_finalize_tree(
     let root_h_sum = table.root_stats.heights.finalize(hpd_level);
     let root_ca_sum = table.root_stats.ca_heights.finalize(hpd_level);
 
-    // Precompute chosen node heights when CommonAncestor is active so branch lengths are >= 0.
+    // Rooted trees take branch lengths from summarized node heights, as
+    // TreeAnnotator does, so time trees stay ultrametric. Unrooted trees keep
+    // summarized branch lengths.
+    let use_heights = rooted
+        && matches!(
+            options.branch_lengths,
+            BranchLengthStrategy::Mean
+                | BranchLengthStrategy::Median
+                | BranchLengthStrategy::CommonAncestor
+        );
     let mut chosen_heights = vec![0.0f64; tree.len()];
-    if rooted && options.branch_lengths == BranchLengthStrategy::CommonAncestor {
+    if use_heights {
+        let pick = |h_s: &MetricSummary, ca_s: &MetricSummary| {
+            match options.branch_lengths {
+                BranchLengthStrategy::CommonAncestor => ca_s.mean.or(h_s.mean),
+                BranchLengthStrategy::Median => h_s.median.or(h_s.mean),
+                _ => h_s.mean,
+            }
+            .unwrap_or(0.0)
+        };
         for id in tree.preorder() {
             let idx = id.index();
             let h = if tree.is_root(id) {
-                root_ca_sum.mean.or(root_h_sum.mean).unwrap_or(0.0)
+                pick(&root_h_sum, &root_ca_sum)
             } else if tree.is_leaf(id) {
-                if let Some(tid) = node_taxa[idx] {
-                    tip_summaries[tid]
-                        .2
-                        .mean
-                        .or(tip_summaries[tid].1.mean)
-                        .unwrap_or(0.0)
-                } else {
-                    0.0
-                }
+                node_taxa[idx].map_or(0.0, |tid| {
+                    pick(&tip_summaries[tid].1, &tip_summaries[tid].2)
+                })
             } else if let Some(cid) = node_clades[idx] {
                 let (_, ref h_s, ref ca_s, _, _) = clade_summaries[cid.index()];
-                ca_s.mean.or(h_s.mean).unwrap_or(0.0)
+                pick(h_s, ca_s)
             } else {
                 0.0
             };
@@ -175,6 +186,7 @@ pub(crate) fn annotate_and_finalize_tree(
                     keys,
                     rooted,
                     false,
+                    false,
                     options,
                 )
             {
@@ -194,6 +206,7 @@ pub(crate) fn annotate_and_finalize_tree(
                 options.branch_lengths,
                 len_s,
                 &chosen_heights,
+                use_heights,
             );
             if write_annots
                 && let Some(annot) = build_beast_annotation(
@@ -206,6 +219,7 @@ pub(crate) fn annotate_and_finalize_tree(
                     keys,
                     rooted,
                     false,
+                    true,
                     options,
                 )
             {
@@ -230,6 +244,7 @@ pub(crate) fn annotate_and_finalize_tree(
             options.branch_lengths,
             len_s,
             &chosen_heights,
+            use_heights,
         );
 
         let emit_label = matches!(
@@ -265,6 +280,7 @@ pub(crate) fn annotate_and_finalize_tree(
                 keys,
                 rooted,
                 true,
+                false,
                 options,
             ) {
                 tree.set_node_annotations(id, vec![annot]);
@@ -335,19 +351,28 @@ fn resolve_support_placement(
     }
 }
 
+// Sets the branch above `id`. With `use_heights`, the length is the parent's
+// summarized height minus the node's, never below zero.
 fn apply_branch_length(
     tree: &mut Tree,
     id: NodeId,
     strategy: BranchLengthStrategy,
     len_summary: &MetricSummary,
     chosen_heights: &[f64],
+    use_heights: bool,
 ) {
     match strategy {
         BranchLengthStrategy::Keep => {}
         BranchLengthStrategy::None => {
             tree.clear_branch_length(id);
         }
-        BranchLengthStrategy::Mean => {
+        _ if use_heights => {
+            if let Some(parent) = tree.parent(id) {
+                let bl = (chosen_heights[parent.index()] - chosen_heights[id.index()]).max(0.0);
+                tree.set_branch_length(id, clean_zero(bl));
+            }
+        }
+        BranchLengthStrategy::Mean | BranchLengthStrategy::CommonAncestor => {
             if let Some(m) = len_summary.mean {
                 tree.set_branch_length(id, clean_zero(m));
             }
@@ -355,12 +380,6 @@ fn apply_branch_length(
         BranchLengthStrategy::Median => {
             if let Some(m) = len_summary.median.or(len_summary.mean) {
                 tree.set_branch_length(id, clean_zero(m));
-            }
-        }
-        BranchLengthStrategy::CommonAncestor => {
-            if let Some(parent) = tree.parent(id) {
-                let bl = (chosen_heights[parent.index()] - chosen_heights[id.index()]).max(0.0);
-                tree.set_branch_length(id, clean_zero(bl));
             }
         }
     }
@@ -377,6 +396,7 @@ fn build_beast_annotation(
     keys: &AnnotationKeyTable,
     rooted: bool,
     is_internal: bool,
+    is_tip: bool,
     options: &TreeSummaryOptions,
 ) -> Option<Annotation> {
     let mut entries: Vec<(String, AnnotationValue)> = Vec::new();
@@ -412,7 +432,11 @@ fn build_beast_annotation(
         );
     }
 
-    if rooted && (h_sum.count > 0 || ca_sum.count > 0) {
+    // Tips that are always at height zero, as in trees without tip dates,
+    // get no height values.
+    let is_zero_tip =
+        is_tip && h_sum.max.is_none_or(|h| h == 0.0) && ca_sum.max.is_none_or(|h| h == 0.0);
+    if rooted && !is_zero_tip && (h_sum.count > 0 || ca_sum.count > 0) {
         let primary_h = if options.branch_lengths == BranchLengthStrategy::CommonAncestor {
             ca_sum.mean.or(h_sum.mean)
         } else {

@@ -352,6 +352,19 @@ impl Tree {
         }
     }
 
+    /// Puts the children of `parent` in the order of `children`, which must
+    /// hold exactly its current children. Node ids stay the same.
+    pub(crate) fn set_children(&mut self, parent: NodeId, children: &[NodeId]) {
+        let Some((&last, _)) = children.split_last() else {
+            return;
+        };
+        self.nodes[parent.index()].first_child = children[0].0;
+        for pair in children.windows(2) {
+            self.nodes[pair[0].index()].next_sibling = pair[1].0;
+        }
+        self.nodes[last.index()].next_sibling = NONE;
+    }
+
     /// Store an inline label in the tree's contiguous label buffer.
     #[inline]
     pub(crate) fn set_label(&mut self, id: NodeId, label: &str, quoted: bool) {
@@ -387,6 +400,20 @@ impl Tree {
             Some(TaxonId(node.label_start))
         } else {
             None
+        }
+    }
+
+    /// Rename leaf labels. `rename` returns the new name, or `None` to keep
+    /// the old one. Renamed leaves store inline labels, so names from a
+    /// NEXUS TRANSLATE table no longer point to the shared taxon table.
+    pub(crate) fn rename_tips(&mut self, mut rename: impl FnMut(&str) -> Option<String>) {
+        let leaves: Vec<NodeId> = self.leaves().collect();
+        for id in leaves {
+            let Some(name) = self.label(id).and_then(&mut rename) else {
+                continue;
+            };
+            let quoted = self.is_quoted_label(id);
+            self.set_label(id, &name, quoted);
         }
     }
 
@@ -490,6 +517,13 @@ impl Tree {
     #[inline]
     pub fn root(&self) -> NodeId {
         self.root
+    }
+
+    /// Node at arena index `index`, or `None` past the last node. Use it to
+    /// turn an index from [`NodeId::index`] back into a [`NodeId`].
+    #[inline]
+    pub fn node_id(&self, index: usize) -> Option<NodeId> {
+        (index < self.nodes.len()).then_some(NodeId(index as u32))
     }
 
     /// Total number of nodes (tips + internal nodes) in the tree.
@@ -897,5 +931,7 @@ mod tests {
             vec!["A", "B", "C"]
         );
         assert_eq!(tree.support_values(internal), vec![95.0, 99.0]);
+        assert_eq!(tree.node_id(internal.index()), Some(internal));
+        assert_eq!(tree.node_id(5), None);
     }
 }

@@ -66,6 +66,9 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync", "macros"] }
 md-5 = "0.10"
 sha2 = "0.10"
+oxttl = "0.2"
+oxrdf = "0.3"
+dirs = "6"
 
 [workspace.lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = [
@@ -101,6 +104,7 @@ segul-core = { workspace = true, features = [
     "contig",
     "maf",
     "tree",
+    "timescale-update",
     "plot",
 ] }
 alphanumeric-sort.workspace = true
@@ -112,6 +116,7 @@ glob.workspace = true
 log.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+dirs.workspace = true
 
 [target.'cfg(not(target_env = "musl"))'.dependencies]
 segul-gpu = { workspace = true, optional = true, features = ["wgpu"] }

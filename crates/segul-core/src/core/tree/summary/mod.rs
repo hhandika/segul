@@ -105,10 +105,13 @@ impl FromStr for SummaryMethod {
 /// Strategy for summarizing branch lengths and node heights onto the summary tree.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub enum BranchLengthStrategy {
-    /// Mean observed branch length (and mean node height when rooted).
+    /// Mean branch length for unrooted trees. Rooted trees take lengths from
+    /// mean node heights, as TreeAnnotator does, so time trees stay
+    /// ultrametric.
     #[default]
     Mean,
-    /// Median observed branch length (and median node height when rooted).
+    /// Median branch length for unrooted trees, or lengths from median node
+    /// heights for rooted trees.
     Median,
     /// Common Ancestor (CA) node heights for rooted trees, guaranteeing non-negative branches.
     CommonAncestor,
@@ -1285,6 +1288,77 @@ mod tests {
         assert!(nwk.contains("height_95%_HPD="));
         assert!(nwk.contains("rate="));
         assert!(nwk.contains("loc=north"));
+    }
+
+    #[test]
+    fn test_rooted_mean_and_median_lengths_come_from_heights() {
+        let trees = parse_trees_file(
+            Path::new("../../tests/files/trees/posterior_beast.trees"),
+            TreeFmt::Auto,
+        )
+        .unwrap();
+        for branch_lengths in [BranchLengthStrategy::Mean, BranchLengthStrategy::Median] {
+            let res = summarize_trees(
+                &trees,
+                None,
+                &TreeSummaryOptions {
+                    branch_lengths,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let tree = &res.tree;
+            // Every tip sits the same distance from the root.
+            let depths: Vec<f64> = tree
+                .leaves()
+                .map(|leaf| {
+                    let mut depth = 0.0;
+                    let mut cur = leaf;
+                    while let Some(parent) = tree.parent(cur) {
+                        depth += tree.branch_length(cur).unwrap_or(0.0);
+                        cur = parent;
+                    }
+                    depth
+                })
+                .collect();
+            for depth in &depths {
+                assert_approx_eq!(*depth, depths[0], 1e-6);
+            }
+            // Tips without tip dates get no height values.
+            for leaf in tree.leaves() {
+                let annotations = tree.node_annotations(leaf);
+                assert!(
+                    annotations
+                        .iter()
+                        .flat_map(|a| a.entries.iter())
+                        .all(|(key, _)| !key.starts_with("height")),
+                    "{branch_lengths}: tip has height values"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_unrooted_mean_lengths_stay_branch_means() {
+        let res = summarize_trees(
+            &unrooted_bootstrap_trees(),
+            None,
+            &TreeSummaryOptions {
+                method: SummaryMethod::Mrc,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        // Each branch keeps the mean length of its clade: 0.2 for {C,D}, which
+        // only the first seven trees have, and 0.1 for the tip C.
+        let c = res
+            .tree
+            .leaves()
+            .find(|&id| res.tree.label(id) == Some("C"))
+            .unwrap();
+        let cd = res.tree.parent(c).unwrap();
+        assert_approx_eq!(res.tree.branch_length(c).unwrap(), 0.1, 1e-9);
+        assert_approx_eq!(res.tree.branch_length(cd).unwrap(), 0.2, 1e-9);
     }
 
     #[test]

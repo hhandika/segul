@@ -18,6 +18,7 @@ use serde::Serialize;
 
 use crate::compute::{ComputeBackend, CpuBackend, default_compute_backend};
 use crate::core::tree::convert::output_tree_path;
+use crate::helper::progress::{self, ProgressReporter};
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, SeqMatrix};
 use crate::helper::utils;
@@ -33,7 +34,7 @@ pub use parsimony::{
     BranchSwap, GapMode, ParsimonyBranchLengths, ParsimonyOptions, ParsimonyResult,
     ParsimonySearch, estimate_parsimony, estimate_parsimony_with_compute,
 };
-pub use rooting::{RootingMethod, reroot_midpoint, reroot_outgroup};
+pub use rooting::{RootingMethod, reroot_midpoint, reroot_on_branch, reroot_outgroup};
 
 const DEFAULT_PREFIX: &str = "tree_infer";
 
@@ -273,6 +274,7 @@ pub struct TreeEstimation<'a> {
     options: TreeEstimateOptions,
     report_context: ReportContext,
     compute: Arc<dyn ComputeBackend>,
+    progress: Option<&'a dyn ProgressReporter>,
 }
 
 impl<'a> TreeEstimation<'a> {
@@ -288,7 +290,14 @@ impl<'a> TreeEstimation<'a> {
             options,
             report_context: ReportContext::default(),
             compute: default_compute_backend(),
+            progress: None,
         }
+    }
+
+    /// Report per-file progress to `reporter`, which can also cancel the run.
+    pub fn with_progress(mut self, reporter: &'a dyn ProgressReporter) -> Self {
+        self.progress = Some(reporter);
+        self
     }
 
     /// Attach frontend provenance and SHA-256 checksum settings for `report.json`.
@@ -421,23 +430,27 @@ impl<'a> TreeEstimation<'a> {
             self.options.method
         ));
 
+        progress::report_start(self.progress, sorted.len());
         let mut estimated = Vec::with_capacity(sorted.len());
         for file in &sorted {
-            if !file.is_file() {
-                bail!("Input alignment file not found: {}", file.display());
-            }
-            let (matrix, _header) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
-            let mut res = estimate_matrix_with_compute(
-                &matrix,
-                self.datatype,
-                &self.options,
-                self.compute.as_ref(),
-            )
-            .with_context(|| format!("Failed estimating tree for {}", file.display()))?;
+            let mut res = progress::track(self.progress, file, || {
+                if !file.is_file() {
+                    bail!("Input alignment file not found: {}", file.display());
+                }
+                let (matrix, _header) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
+                estimate_matrix_with_compute(
+                    &matrix,
+                    self.datatype,
+                    &self.options,
+                    self.compute.as_ref(),
+                )
+                .with_context(|| format!("Failed estimating tree for {}", file.display()))
+            })?;
             let locus = locus_stem(file);
             res.tree.metadata.name = Some(locus.clone());
             estimated.push((file.clone(), locus, res));
         }
+        progress::report_stage(self.progress, "Writing trees");
 
         let mut tree_files = Vec::new();
         let mut csv_rows = Vec::with_capacity(estimated.len());
@@ -621,6 +634,7 @@ mod tests {
 
     use super::*;
     use crate::compute::{ComputeDeviceInfo, PairSiteCounts};
+    use crate::helper::progress::CancelAfter;
     use crate::stats::distance::{INVALID, PairCounts};
 
     struct MockGpuBackend {
@@ -769,5 +783,35 @@ mod tests {
         assert!(mock.insert_calls.load(Ordering::Relaxed) > 0);
         assert!(mock.tbr_calls.load(Ordering::Relaxed) > 0);
         assert_eq!(cpu_mp.parsimony_score, mock_mp.parsimony_score);
+    }
+
+    fn fixtures() -> Vec<PathBuf> {
+        let dir = Path::new("../../tests/files/tree_estimate");
+        vec![dir.join("dna_6taxa.fas"), dir.join("dna_6taxa.fas")]
+    }
+
+    #[test]
+    fn test_progress_reports_each_file() {
+        let output = tempfile::tempdir().unwrap();
+        let reporter = CancelAfter::new(usize::MAX);
+        let options = TreeEstimateOptions::default();
+        TreeEstimation::new(&InputFmt::Fasta, &DataType::Dna, options)
+            .with_progress(&reporter)
+            .estimate(&fixtures()[..1], output.path(), None)
+            .unwrap();
+        assert_eq!(reporter.finished.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn test_cancelled_between_files() {
+        let output = tempfile::tempdir().unwrap();
+        let reporter = CancelAfter::new(1);
+        let options = TreeEstimateOptions::default();
+        let error = TreeEstimation::new(&InputFmt::Fasta, &DataType::Dna, options)
+            .with_progress(&reporter)
+            .estimate(&fixtures(), output.path(), None)
+            .unwrap_err();
+        assert!(error.downcast_ref::<progress::Cancelled>().is_some());
+        assert_eq!(reporter.finished.load(Ordering::Relaxed), 1);
     }
 }

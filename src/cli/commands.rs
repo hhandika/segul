@@ -31,12 +31,16 @@ use super::maf::summary::MafSummaryParser;
 use super::report::{ReportCliParser, RunCliParser};
 use super::sequence::addition::AdditionParser;
 use super::sequence::filter::SequenceFilterParser;
+use super::tree::collapse::TreeCollapseParser;
 use super::tree::convert::TreeConvertParser;
 use super::tree::distance::TreeDistanceParser;
 use super::tree::infer::TreeInferParser;
+use super::tree::rename::TreeRenameParser;
 use super::tree::summary::TreeSummaryParser;
+use super::tree::timescale::TimescaleParser;
 use super::view::align::AlignViewParser;
 use super::view::summary::SummaryViewParser;
+use super::view::tree::TreeViewParser;
 
 pub(crate) fn match_cli_subcommand(
     subcommand: &MainSubcommand,
@@ -141,6 +145,7 @@ pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand) {
     match subcommand {
         ViewSubcommand::Align(args) => AlignViewParser::new(args).view(),
         ViewSubcommand::Summary(args) => SummaryViewParser::new(args).view(),
+        ViewSubcommand::Tree(args) => TreeViewParser::new(args).view(),
     };
 }
 
@@ -154,5 +159,8 @@ fn match_tree_subcommand(
         TreeSubcommand::Distance(args) => TreeDistanceParser::new(args).compute(ctx, device),
         TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx, device),
         TreeSubcommand::Summary(args) => TreeSummaryParser::new(args).summarize(ctx),
+        TreeSubcommand::Rename(args) => TreeRenameParser::new(args).rename(ctx),
+        TreeSubcommand::Collapse(args) => TreeCollapseParser::new(args).collapse(ctx),
+        TreeSubcommand::Timescale { action } => TimescaleParser::new(action).run(),
     };
 }

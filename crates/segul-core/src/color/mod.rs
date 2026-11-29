@@ -60,6 +60,7 @@ use serde::{Deserialize, Serialize};
 mod colormap;
 mod contrast;
 mod cvd;
+mod lab;
 mod palette;
 pub mod residue;
 pub mod ui;
@@ -70,6 +71,7 @@ pub use contrast::{
     relative_luminance,
 };
 pub use cvd::{CvdKind, simulate_cvd};
+pub use lab::{Lab, delta_e};
 pub use palette::Palette;
 
 // Rec. 709 luminance weights for linear RGB, as used by WCAG.
