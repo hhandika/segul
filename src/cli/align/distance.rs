@@ -7,11 +7,13 @@ use crate::helper::logger::AlignSeqLogger;
 use crate::helper::types::{DataType, InputFmt};
 use crate::stats::distance::DistanceModel;
 
+use segul_core::compute::DevicePreference;
 use segul_core::plot::distance::plot_distance;
 use segul_core::report::ReportContext;
 use segul_core::report::spec::DistanceGroupingSpec;
 
 use crate::cli::args::align::AlignDistanceArgs;
+use crate::cli::compute::resolve_compute_backend;
 use crate::cli::plot::{PlotCli, append_plots_to_report};
 use crate::cli::{AlignSeqInput, InputCli, OutputCli, collect_paths};
 
@@ -33,7 +35,7 @@ impl<'a> DistanceParser<'a> {
         }
     }
 
-    pub(in crate::cli) fn compute(&mut self, ctx: &ReportContext) {
+    pub(in crate::cli) fn compute(&mut self, ctx: &ReportContext, device: DevicePreference) {
         let input_fmt = self.parse_input_fmt(&self.args.in_fmt.input_fmt);
         let datatype = self.parse_datatype(&self.args.in_fmt.datatype);
         let model = self.parse_model(&self.args.model);
@@ -72,11 +74,13 @@ impl<'a> DistanceParser<'a> {
         let (grouping, requested_spec, resolved_spec) =
             self.parse_grouping(&files, &input_fmt, &datatype);
         self.check_output_dir_exist(&self.args.output, self.args.io.force);
+        let compute = resolve_compute_backend(device);
         let mut handle = AlignmentDistance::new(&input_fmt, &datatype, &model, &self.args.output)
             .with_triangle(triangle)
             .with_long_format(self.args.long)
             .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()))
-            .with_grouping_specs(requested_spec, resolved_spec);
+            .with_grouping_specs(requested_spec, resolved_spec)
+            .with_compute(compute);
         if let Some(group_file) = &self.args.group_file {
             handle = handle.with_group_map_path(group_file.clone());
         }

@@ -4,6 +4,7 @@ use ahash::AHashMap;
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 
+use crate::compute::{ComputeBackend, CpuBackend};
 use crate::helper::types::{DataType, SeqMatrix};
 use crate::parser::tree::{NodeId, Rootedness, Tree};
 
@@ -916,6 +917,7 @@ pub(crate) fn estimate_parsimony_from_compressed(
     aln: &CompressedAlignment,
     opts: &ParsimonyOptions,
     with_branch_lengths: bool,
+    compute: &dyn ComputeBackend,
 ) -> Result<ParsimonyResult> {
     let n = aln.ntax;
     if n < 3 {
@@ -951,9 +953,9 @@ pub(crate) fn estimate_parsimony_from_compressed(
         let s = cache.compute(&tree, &aln.inf_states, &aln.inf_weights);
         (tree, s)
     } else if use_exact {
-        exact_branch_and_bound(aln, opts)
+        exact_branch_and_bound(aln, opts, compute)?
     } else {
-        heuristic_search(aln, opts)
+        heuristic_search(aln, opts, compute)?
     };
 
     let total_score = aln.const_score + inf_score;
@@ -993,74 +995,136 @@ pub fn estimate_parsimony(
     datatype: &DataType,
     opts: &ParsimonyOptions,
 ) -> Result<ParsimonyResult> {
-    let aln = CompressedAlignment::from_seq_matrix(matrix, datatype, opts.gap_mode)?;
-    estimate_parsimony_from_compressed(&aln, opts, true)
+    estimate_parsimony_with_compute(matrix, datatype, opts, &CpuBackend)
 }
 
-fn heuristic_search(aln: &CompressedAlignment, opts: &ParsimonyOptions) -> (UnrootedTree, usize) {
+/// Estimate Maximum Parsimony tree directly from a [`SeqMatrix`] using `compute`.
+pub fn estimate_parsimony_with_compute(
+    matrix: &SeqMatrix,
+    datatype: &DataType,
+    opts: &ParsimonyOptions,
+    compute: &dyn ComputeBackend,
+) -> Result<ParsimonyResult> {
+    let aln = CompressedAlignment::from_seq_matrix(matrix, datatype, opts.gap_mode)?;
+    estimate_parsimony_from_compressed(&aln, opts, true, compute)
+}
+
+fn heuristic_search(
+    aln: &CompressedAlignment,
+    opts: &ParsimonyOptions,
+    compute: &dyn ComputeBackend,
+) -> Result<(UnrootedTree, usize)> {
     let reps = opts.replicates.max(1);
     let results: Vec<(usize, usize, UnrootedTree)> = if reps == 1 {
-        vec![run_single_replicate(aln, opts, 0)]
+        vec![run_single_replicate(aln, opts, 0, compute)?]
     } else {
         (0..reps)
             .into_par_iter()
-            .map(|rep| run_single_replicate(aln, opts, rep))
-            .collect()
+            .map(|rep| run_single_replicate(aln, opts, rep, compute))
+            .collect::<Result<Vec<_>>>()?
     };
 
     let mut best = results.into_iter().min_by_key(|(s, rep, _)| (*s, *rep));
     let (score, _, tree) = best.take().expect("At least 1 replicate runs");
-    (tree, score)
+    Ok((tree, score))
 }
 
 fn run_single_replicate(
     aln: &CompressedAlignment,
     opts: &ParsimonyOptions,
     rep: usize,
-) -> (usize, usize, UnrootedTree) {
+    compute: &dyn ComputeBackend,
+) -> Result<(usize, usize, UnrootedTree)> {
     let mut rng = SeededRng::derive(opts.seed, rep as u64);
     let mut order: Vec<usize> = (0..aln.ntax).collect();
     rng.shuffle(&mut order);
 
-    let (mut tree, mut score) = stepwise_addition(aln, &order);
+    let (mut tree, mut score) = stepwise_addition(aln, &order, compute)?;
     match opts.swap {
         BranchSwap::None => {}
         BranchSwap::Nni => score = nni_search(&mut tree, aln),
-        BranchSwap::Spr => score = spr_search(&mut tree, aln),
+        BranchSwap::Spr => score = spr_search(&mut tree, aln, compute)?,
         BranchSwap::Tbr => {
-            let _ = spr_search(&mut tree, aln);
-            score = tbr_search(&mut tree, aln);
+            let _ = spr_search(&mut tree, aln, compute)?;
+            score = tbr_search(&mut tree, aln, compute)?;
         }
     }
-    (score, rep, tree)
+    Ok((score, rep, tree))
 }
 
-fn stepwise_addition(aln: &CompressedAlignment, order: &[usize]) -> (UnrootedTree, usize) {
+fn stepwise_addition(
+    aln: &CompressedAlignment,
+    order: &[usize],
+    compute: &dyn ComputeBackend,
+) -> Result<(UnrootedTree, usize)> {
     let mut tree = UnrootedTree::star(aln.ntax, order[0], order[1], order[2]);
     let mut cache = FitchCache::new(aln.ntax, aln.n_inf);
     let mut edges = Vec::with_capacity(2 * aln.ntax);
     let mut score = cache.compute(&tree, &aln.inf_states, &aln.inf_weights);
+    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
 
     for &taxon in &order[3..] {
         let leaf_states = &aln.inf_states[taxon * aln.n_inf..(taxon + 1) * aln.n_inf];
         tree.collect_edges(&mut edges);
-        let mut best_edge = edges[0];
-        let mut best_extra = usize::MAX;
-        for &(u, v) in &edges {
-            let extra = cache.eval_insert_extra(&tree, u, v, leaf_states, &aln.inf_weights);
-            if extra < best_extra {
-                best_extra = extra;
-                best_edge = (u, v);
-                if extra == 0 {
-                    break;
+        let best_edge = if use_gpu && edges.len() > 1 {
+            let edge_dirs: Vec<(usize, usize)> = edges
+                .iter()
+                .map(|&(u, v)| {
+                    let du = cache.dir_index(u, tree.neighbor_slot(u, v));
+                    let dv = cache.dir_index(v, tree.neighbor_slot(v, u));
+                    (du, dv)
+                })
+                .collect();
+            match compute.fitch_batch_insert_extra(
+                &cache.states,
+                aln.n_inf,
+                &edge_dirs,
+                leaf_states,
+                &aln.inf_weights,
+            )? {
+                Some(extras) => {
+                    let mut chosen = edges[0];
+                    let mut best_extra = usize::MAX;
+                    for (&edge, extra) in edges.iter().zip(extras) {
+                        if extra < best_extra {
+                            best_extra = extra;
+                            chosen = edge;
+                        }
+                    }
+                    chosen
                 }
+                None => best_insert_edge_cpu(&tree, &cache, &edges, leaf_states, &aln.inf_weights),
             }
-        }
+        } else {
+            best_insert_edge_cpu(&tree, &cache, &edges, leaf_states, &aln.inf_weights)
+        };
         tree.insert_on_edge(best_edge.0, best_edge.1, taxon);
         score = cache.compute(&tree, &aln.inf_states, &aln.inf_weights);
     }
 
-    (tree, score)
+    Ok((tree, score))
+}
+
+fn best_insert_edge_cpu(
+    tree: &UnrootedTree,
+    cache: &FitchCache,
+    edges: &[(usize, usize)],
+    leaf_states: &[u32],
+    pat_weights: &[u32],
+) -> (usize, usize) {
+    let mut best_edge = edges[0];
+    let mut best_extra = usize::MAX;
+    for &(u, v) in edges {
+        let extra = cache.eval_insert_extra(tree, u, v, leaf_states, pat_weights);
+        if extra < best_extra {
+            best_extra = extra;
+            best_edge = (u, v);
+            if extra == 0 {
+                break;
+            }
+        }
+    }
+    best_edge
 }
 
 fn nni_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
@@ -1149,10 +1213,15 @@ fn nni_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
     current_score
 }
 
-fn spr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
+fn spr_search(
+    tree: &mut UnrootedTree,
+    aln: &CompressedAlignment,
+    compute: &dyn ComputeBackend,
+) -> Result<usize> {
     let mut cache = FitchCache::new(aln.ntax, aln.n_inf);
     let mut current_score = cache.compute(tree, &aln.inf_states, &aln.inf_weights);
     let mut edges = Vec::with_capacity(2 * aln.ntax);
+    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
 
     loop {
         let mut best_move: Option<(usize, usize, usize, usize)> = None;
@@ -1188,21 +1257,56 @@ fn spr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
                 );
 
                 collect_reachable_edges(&pruned, pruned_root, &mut edges);
-                for &(x, y) in &edges {
-                    if (x == a && y == b) || (x == b && y == a) {
-                        continue;
-                    }
-                    let extra = pruned_cache.eval_insert_extra(
-                        &pruned,
-                        x,
-                        y,
+                let candidates: Vec<(usize, usize)> = edges
+                    .iter()
+                    .copied()
+                    .filter(|&(x, y)| !((x == a && y == b) || (x == b && y == a)))
+                    .collect();
+                if candidates.is_empty() {
+                    continue;
+                }
+
+                let mut handled = false;
+                if use_gpu {
+                    let edge_dirs: Vec<(usize, usize)> = candidates
+                        .iter()
+                        .map(|&(x, y)| {
+                            let dx = pruned_cache.dir_index(x, pruned.neighbor_slot(x, y));
+                            let dy = pruned_cache.dir_index(y, pruned.neighbor_slot(y, x));
+                            (dx, dy)
+                        })
+                        .collect();
+                    if let Some(extras) = compute.fitch_batch_insert_extra(
+                        &pruned_cache.states,
+                        aln.n_inf,
+                        &edge_dirs,
                         &sub_states,
                         &aln.inf_weights,
-                    );
-                    let total = pruned_score + sub_cost + extra;
-                    if total < best_score {
-                        best_score = total;
-                        best_move = Some((p, sub, x, y));
+                    )? {
+                        for (&(x, y), extra) in candidates.iter().zip(extras) {
+                            let total = pruned_score + sub_cost + extra;
+                            if total < best_score {
+                                best_score = total;
+                                best_move = Some((p, sub, x, y));
+                            }
+                        }
+                        handled = true;
+                    }
+                }
+                if !handled {
+                    for &(x, y) in &candidates {
+                        let extra = pruned_cache.eval_insert_extra(
+                            &pruned,
+                            x,
+                            y,
+                            &sub_states,
+                            &aln.inf_weights,
+                        );
+                        let total = pruned_score + sub_cost + extra;
+                        if total < best_score {
+                            best_score = total;
+                            best_move = Some((p, sub, x, y));
+                        }
                     }
                 }
             }
@@ -1224,19 +1328,24 @@ fn spr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
         }
     }
 
-    current_score
+    Ok(current_score)
 }
 
-fn tbr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
+fn tbr_search(
+    tree: &mut UnrootedTree,
+    aln: &CompressedAlignment,
+    compute: &dyn ComputeBackend,
+) -> Result<usize> {
     let mut cache = FitchCache::new(aln.ntax, aln.n_inf);
     let mut current_score = cache.compute(tree, &aln.inf_states, &aln.inf_weights);
     if aln.ntax <= 4 {
-        return current_score;
+        return Ok(current_score);
     }
 
     let mut edges = Vec::with_capacity(2 * aln.ntax);
     let mut comp1_edges = Vec::with_capacity(2 * aln.ntax);
     let mut comp2_edges = Vec::with_capacity(2 * aln.ntax);
+    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
 
     loop {
         tree.collect_edges(&mut edges);
@@ -1273,12 +1382,40 @@ fn tbr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
                 &mut comp2_edges,
             );
 
+            let skip_pair = comp1_edges
+                .iter()
+                .position(|&(x1, y1)| (x1 == a && y1 == b) || (x1 == b && y1 == a))
+                .and_then(|i1| {
+                    comp2_edges
+                        .iter()
+                        .position(|&(x2, y2)| (x2 == c && y2 == d) || (x2 == d && y2 == c))
+                        .map(|i2| (i1, i2))
+                });
+
+            if use_gpu
+                && let Some((i1, i2, bridge_cost)) = compute.fitch_tbr_best_bridge(
+                    &e1_roots,
+                    comp1_edges.len(),
+                    &e2_roots,
+                    comp2_edges.len(),
+                    &aln.inf_weights,
+                    skip_pair,
+                )?
+            {
+                let total = s1 + s2 + bridge_cost;
+                if total < best_score {
+                    let (x1, y1) = comp1_edges[i1];
+                    let (x2, y2) = comp2_edges[i2];
+                    best_score = total;
+                    best_move = Some((u, v, x1, y1, x2, y2));
+                }
+                continue;
+            }
+
             for (i1, &(x1, y1)) in comp1_edges.iter().enumerate() {
                 let r1 = &e1_roots[i1 * aln.n_inf..(i1 + 1) * aln.n_inf];
                 for (i2, &(x2, y2)) in comp2_edges.iter().enumerate() {
-                    if ((x1 == a && y1 == b) || (x1 == b && y1 == a))
-                        && ((x2 == c && y2 == d) || (x2 == d && y2 == c))
-                    {
+                    if skip_pair == Some((i1, i2)) {
                         continue;
                     }
                     let r2 = &e2_roots[i2 * aln.n_inf..(i2 + 1) * aln.n_inf];
@@ -1317,7 +1454,7 @@ fn tbr_search(tree: &mut UnrootedTree, aln: &CompressedAlignment) -> usize {
         }
     }
 
-    current_score
+    Ok(current_score)
 }
 
 /// Compute component score and combined Fitch root states for every edge in a bisected component.
@@ -1475,7 +1612,8 @@ fn other_two(nbrs: [usize; 3], excluded: usize) -> [usize; 2] {
 fn exact_branch_and_bound(
     aln: &CompressedAlignment,
     opts: &ParsimonyOptions,
-) -> (UnrootedTree, usize) {
+    compute: &dyn ComputeBackend,
+) -> Result<(UnrootedTree, usize)> {
     let heuristic_opts = ParsimonyOptions {
         search: ParsimonySearch::Heuristic,
         swap: BranchSwap::Tbr,
@@ -1484,10 +1622,10 @@ fn exact_branch_and_bound(
         branch_lengths: ParsimonyBranchLengths::None,
         seed: opts.seed,
     };
-    let (mut best_tree, mut best_score) = heuristic_search(aln, &heuristic_opts);
+    let (mut best_tree, mut best_score) = heuristic_search(aln, &heuristic_opts, compute)?;
 
     if aln.n_inf == 0 {
-        return (best_tree, 0);
+        return Ok((best_tree, 0));
     }
 
     // Order taxa by descending pairwise incompatibility / informativeness so
@@ -1512,7 +1650,7 @@ fn exact_branch_and_bound(
         &mut best_tree,
     );
 
-    (best_tree, best_score)
+    Ok((best_tree, best_score))
 }
 
 fn branch_and_bound_taxon_order(aln: &CompressedAlignment) -> Vec<usize> {
@@ -1929,7 +2067,7 @@ mod tests {
                 gap_mode,
                 ..Default::default()
             };
-            let res = estimate_parsimony_from_compressed(&aln, &opts, true).unwrap();
+            let res = estimate_parsimony_from_compressed(&aln, &opts, true, &CpuBackend).unwrap();
             assert_eq!(res.score, best_brute);
             assert_eq!(res.score, aln.score_tree_direct(&res.tree));
         }
@@ -2079,13 +2217,13 @@ mod tests {
         let aln =
             CompressedAlignment::from_seq_matrix(&m, &DataType::Aa, GapMode::Missing).unwrap();
         let order = [0, 1, 2, 3, 4];
-        let (mut tree_nni, s_add) = stepwise_addition(&aln, &order);
+        let (mut tree_nni, s_add) = stepwise_addition(&aln, &order, &CpuBackend).unwrap();
         let mut tree_spr = tree_nni.clone();
         let mut tree_tbr = tree_nni.clone();
 
         let s_nni = nni_search(&mut tree_nni, &aln);
-        let s_spr = spr_search(&mut tree_spr, &aln);
-        let s_tbr = tbr_search(&mut tree_tbr, &aln);
+        let s_spr = spr_search(&mut tree_spr, &aln, &CpuBackend).unwrap();
+        let s_tbr = tbr_search(&mut tree_tbr, &aln, &CpuBackend).unwrap();
 
         assert!(s_nni <= s_add);
         assert!(s_spr <= s_add);

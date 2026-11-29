@@ -186,6 +186,18 @@ pub struct PairCounts {
     pub transversions: usize,
 }
 
+impl From<crate::compute::PairSiteCounts> for PairCounts {
+    fn from(counts: crate::compute::PairSiteCounts) -> Self {
+        Self {
+            sites: counts.sites,
+            diffs: counts.diffs,
+            ts_purine: counts.ts_purine,
+            ts_pyrimidine: counts.ts_pyrimidine,
+            transversions: counts.transversions,
+        }
+    }
+}
+
 impl PairCounts {
     /// Count compared and differing sites between two encoded sequences.
     /// Sites with an [`INVALID`] character in either sequence are skipped.

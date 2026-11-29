@@ -71,6 +71,7 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod color;
+pub mod compute;
 pub mod core;
 pub mod helper;
 pub mod parser;

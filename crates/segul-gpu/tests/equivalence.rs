@@ -1,0 +1,419 @@
+use segul_core::compute::{ComputeBackend, CpuBackend, PairSiteCounts};
+use segul_core::core::tree::estimate::{
+    BranchSwap, DistanceMatrix, ParsimonyOptions, ParsimonySearch, TreeEstimateOptions, TreeMethod,
+    estimate_matrix_with_compute, estimate_parsimony_with_compute,
+};
+use segul_core::helper::types::{DataType, SeqMatrix};
+use segul_core::stats::distance::{self, DistanceModel, INVALID, PairCounts};
+use segul_core::writer::tree::to_newick_string;
+use segul_gpu::kernels::pairwise::{pack_sequences, pad_weights};
+use segul_gpu::{GpuBackendKind, GpuConfig, GpuContext, compiled_backends, probe_devices};
+
+fn cpu_pairwise_counts(
+    encoded: &[Vec<u8>],
+    datatype: &DataType,
+    weights: Option<&[u32]>,
+) -> Vec<PairSiteCounts> {
+    let ntax = encoded.len();
+    let is_dna = !matches!(datatype, DataType::Aa);
+    let mut out = Vec::with_capacity(ntax * (ntax - 1) / 2);
+    for i in 0..ntax {
+        for j in (i + 1)..ntax {
+            let mut c = PairSiteCounts::default();
+            match weights {
+                Some(w) => {
+                    for ((&a, &b), &wt) in encoded[i].iter().zip(&encoded[j]).zip(w) {
+                        if wt == 0 || a == INVALID || b == INVALID {
+                            continue;
+                        }
+                        let wt = wt as usize;
+                        c.sites += wt;
+                        if a != b {
+                            c.diffs += wt;
+                            if is_dna {
+                                match (a.min(b), a.max(b)) {
+                                    (0, 2) => c.ts_purine += wt,
+                                    (1, 3) => c.ts_pyrimidine += wt,
+                                    _ => c.transversions += wt,
+                                }
+                            }
+                        }
+                    }
+                }
+                None => {
+                    let pc = PairCounts::new(&encoded[i], &encoded[j], datatype);
+                    c = PairSiteCounts {
+                        sites: pc.sites,
+                        diffs: pc.diffs,
+                        ts_purine: pc.ts_purine,
+                        ts_pyrimidine: pc.ts_pyrimidine,
+                        transversions: pc.transversions,
+                    };
+                }
+            }
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn cpu_tbr_best_bridge(
+    e1_roots: &[u32],
+    e1_count: usize,
+    e2_roots: &[u32],
+    e2_count: usize,
+    pat_weights: &[u32],
+    skip_pair: Option<(usize, usize)>,
+) -> (usize, usize, usize) {
+    let n_pat = pat_weights.len();
+    let mut best = (0usize, 0usize, usize::MAX);
+    for i1 in 0..e1_count {
+        let r1 = &e1_roots[i1 * n_pat..(i1 + 1) * n_pat];
+        for i2 in 0..e2_count {
+            if skip_pair == Some((i1, i2)) {
+                continue;
+            }
+            let r2 = &e2_roots[i2 * n_pat..(i2 + 1) * n_pat];
+            let mut cost = 0usize;
+            for p in 0..n_pat {
+                if (r1[p] & r2[p]) == 0 {
+                    cost += pat_weights[p] as usize;
+                }
+            }
+            if cost < best.2 {
+                best = (i1, i2, cost);
+            }
+        }
+    }
+    best
+}
+
+fn cpu_batch_insert_extra(
+    dir_states: &[u32],
+    n_pat: usize,
+    edge_dirs: &[(usize, usize)],
+    insert_states: &[u32],
+    pat_weights: &[u32],
+) -> Vec<usize> {
+    edge_dirs
+        .iter()
+        .map(|&(du, dv)| {
+            let su = &dir_states[du * n_pat..(du + 1) * n_pat];
+            let sv = &dir_states[dv * n_pat..(dv + 1) * n_pat];
+            let mut extra = 0usize;
+            for p in 0..n_pat {
+                let inter = su[p] & sv[p];
+                let comb = if inter != 0 { inter } else { su[p] | sv[p] };
+                if (comb & insert_states[p]) == 0 {
+                    extra += pat_weights[p] as usize;
+                }
+            }
+            extra
+        })
+        .collect()
+}
+
+fn try_gpu_for_tests(mut config: GpuConfig) -> Option<GpuContext> {
+    config.force_gpu = true;
+    match GpuContext::try_new(config) {
+        Ok(ctx) => Some(ctx),
+        Err(err) => {
+            eprintln!("Skipping GPU hardware test (no hardware GPU adapter): {err}");
+            None
+        }
+    }
+}
+
+#[test]
+fn test_pack_sequences_padding_and_weights() {
+    for nchar in [1usize, 3, 4, 5, 1025] {
+        let ntax = 3;
+        let mut flat = Vec::with_capacity(ntax * nchar);
+        for t in 0..ntax {
+            for c in 0..nchar {
+                flat.push(((t + c) % 4) as u8);
+            }
+        }
+        let (packed, words_per_seq) = pack_sequences(&flat, ntax, nchar);
+        assert_eq!(words_per_seq, nchar.div_ceil(4));
+        assert_eq!(packed.len(), ntax * words_per_seq);
+
+        for t in 0..ntax {
+            for pos in 0..(words_per_seq * 4) {
+                let word = packed[t * words_per_seq + (pos / 4)];
+                let byte = ((word >> ((pos % 4) * 8)) & 0xFF) as u8;
+                if pos < nchar {
+                    assert_eq!(byte, flat[t * nchar + pos]);
+                } else {
+                    assert_eq!(byte, INVALID);
+                }
+            }
+        }
+
+        let weights: Vec<u32> = (0..nchar).map(|i| (i % 3 + 1) as u32).collect();
+        let padded = pad_weights(&weights, words_per_seq);
+        assert_eq!(padded.len(), words_per_seq * 4);
+        assert_eq!(&padded[..nchar], &weights[..]);
+        assert!(padded[nchar..].iter().all(|&w| w == 0));
+    }
+}
+
+#[test]
+fn test_probe_devices_non_panicking() {
+    let backends = compiled_backends();
+    assert!(backends.contains(&GpuBackendKind::Wgpu));
+    let _devices = probe_devices();
+}
+
+#[test]
+fn test_auto_threshold_respects_force_flag() {
+    let Ok(auto_ctx) = GpuContext::try_new(GpuConfig::default()) else {
+        return;
+    };
+    let encoded = vec![0u8; 4 * 20];
+    assert!(
+        auto_ctx
+            .pairwise_counts(&encoded, 4, 20, true, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        auto_ctx
+            .fitch_tbr_best_bridge(&[1, 2], 1, &[1, 2], 1, &[1, 1], None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(
+        auto_ctx
+            .fitch_batch_insert_extra(&[1, 2, 1, 2], 2, &[(0, 1)], &[1, 2], &[1, 1])
+            .unwrap()
+            .is_none()
+    );
+}
+
+#[test]
+fn test_gpu_pairwise_counts_dna_unweighted_and_weighted_matches_cpu() {
+    let config = GpuConfig {
+        max_pairs_per_chunk: 3,
+        ..GpuConfig::force_gpu()
+    };
+    let Some(gpu) = try_gpu_for_tests(config) else {
+        return;
+    };
+
+    let ntax = 6;
+    let nchar = 1503; // Spans multiple 256-word (1024-site) tiles and non-multiple of 4
+    let alphabet = b"ACGTU-N?R";
+    let mut encoded = Vec::with_capacity(ntax);
+    let mut flat = Vec::with_capacity(ntax * nchar);
+    for t in 0..ntax {
+        let mut raw = Vec::with_capacity(nchar);
+        for s in 0..nchar {
+            let idx = (t * 37 + s * 13 + (t ^ s)) % alphabet.len();
+            raw.push(alphabet[idx]);
+        }
+        let enc = distance::encode_bytes(&raw, &DataType::Dna);
+        flat.extend_from_slice(&enc);
+        encoded.push(enc);
+    }
+
+    let expected_unweighted = cpu_pairwise_counts(&encoded, &DataType::Dna, None);
+    let actual_unweighted = gpu
+        .pairwise_counts(&flat, ntax, nchar, true, None)
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_unweighted, expected_unweighted);
+
+    let weights: Vec<u32> = (0..nchar).map(|s| ((s * 7) % 4) as u32).collect();
+    let expected_weighted = cpu_pairwise_counts(&encoded, &DataType::Dna, Some(&weights));
+    let actual_weighted = gpu
+        .pairwise_counts(&flat, ntax, nchar, true, Some(&weights))
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_weighted, expected_weighted);
+}
+
+#[test]
+fn test_gpu_pairwise_counts_aa_unweighted_and_weighted_matches_cpu() {
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::force_gpu()) else {
+        return;
+    };
+
+    let ntax = 5;
+    let nchar = 1201;
+    let alphabet = b"ARNDCQEGHILKMFPSTWYV-X?*";
+    let mut encoded = Vec::with_capacity(ntax);
+    let mut flat = Vec::with_capacity(ntax * nchar);
+    for t in 0..ntax {
+        let mut raw = Vec::with_capacity(nchar);
+        for s in 0..nchar {
+            let idx = (t * 19 + s * 29) % alphabet.len();
+            raw.push(alphabet[idx]);
+        }
+        let enc = distance::encode_bytes(&raw, &DataType::Aa);
+        flat.extend_from_slice(&enc);
+        encoded.push(enc);
+    }
+
+    let expected_unweighted = cpu_pairwise_counts(&encoded, &DataType::Aa, None);
+    let actual_unweighted = gpu
+        .pairwise_counts(&flat, ntax, nchar, false, None)
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_unweighted, expected_unweighted);
+
+    let weights: Vec<u32> = (0..nchar).map(|s| ((s + 1) % 3) as u32).collect();
+    let expected_weighted = cpu_pairwise_counts(&encoded, &DataType::Aa, Some(&weights));
+    let actual_weighted = gpu
+        .pairwise_counts(&flat, ntax, nchar, false, Some(&weights))
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_weighted, expected_weighted);
+}
+
+#[test]
+fn test_gpu_fitch_tbr_and_insert_extra_matches_cpu() {
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::force_gpu()) else {
+        return;
+    };
+
+    let e1_count = 7;
+    let e2_count = 9;
+    let n_pat = 600; // > 256 tile size
+    let pat_weights: Vec<u32> = (0..n_pat).map(|p| (p % 5) as u32).collect();
+
+    let mut e1_roots = Vec::with_capacity(e1_count * n_pat);
+    for i1 in 0..e1_count {
+        for p in 0..n_pat {
+            e1_roots.push(1u32 << ((i1 + p) % 4));
+        }
+    }
+    let mut e2_roots = Vec::with_capacity(e2_count * n_pat);
+    for i2 in 0..e2_count {
+        for p in 0..n_pat {
+            let mask = 1u32 << ((i2 * 3 + p) % 4);
+            e2_roots.push(if p % 11 == 0 {
+                mask | (1u32 << 2)
+            } else {
+                mask
+            });
+        }
+    }
+
+    // Make two pairs tie so we verify strict `<` row-major tie-breaking too
+    let skip_pair = Some((0, 0));
+    let expected_tbr = cpu_tbr_best_bridge(
+        &e1_roots,
+        e1_count,
+        &e2_roots,
+        e2_count,
+        &pat_weights,
+        skip_pair,
+    );
+    let actual_tbr = gpu
+        .fitch_tbr_best_bridge(
+            &e1_roots,
+            e1_count,
+            &e2_roots,
+            e2_count,
+            &pat_weights,
+            skip_pair,
+        )
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_tbr, expected_tbr);
+
+    let n_dirs = 8;
+    let mut dir_states = Vec::with_capacity(n_dirs * n_pat);
+    for d in 0..n_dirs {
+        for p in 0..n_pat {
+            dir_states.push((1u32 << ((d + p) % 4)) | if p % 7 == 0 { 0b11 } else { 0 });
+        }
+    }
+    let edge_dirs = vec![(0, 1), (2, 3), (4, 5), (6, 7), (1, 6)];
+    let insert_states: Vec<u32> = (0..n_pat).map(|p| 1u32 << (p % 4)).collect();
+
+    let expected_ins =
+        cpu_batch_insert_extra(&dir_states, n_pat, &edge_dirs, &insert_states, &pat_weights);
+    let actual_ins = gpu
+        .fitch_batch_insert_extra(&dir_states, n_pat, &edge_dirs, &insert_states, &pat_weights)
+        .unwrap()
+        .expect("force_gpu should run");
+    assert_eq!(actual_ins, expected_ins);
+}
+
+#[test]
+fn test_gpu_end_to_end_distance_matrix_and_parsimony() {
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::force_gpu()) else {
+        return;
+    };
+
+    let taxa = ["T1", "T2", "T3", "T4", "T5", "T6", "T7", "T8"];
+    let motifs = [
+        b"AAAAAAAACCCCCCCCGGGGGGGGTTTTTTTT",
+        b"AAAAAAAACCCCCCCCGGGGGGGGTTTTTTTA",
+        b"CCCCCCCCAAAAAAAATTTTTTTTGGGGGGGG",
+        b"CCCCCCCCAAAAAAAATTTTTTTTGGGGGGGA",
+        b"GGGGGGGGTTTTTTTTAAAAAAAACCCCCCCC",
+        b"GGGGGGGGTTTTTTTTAAAAAAAACCCCCCCA",
+        b"TTTTTTTTGGGGGGGGCCCCCCCCAAAAAAAA",
+        b"TTTTTTTTGGGGGGGGCCCCCCCCAAAAAAAC",
+    ];
+    let mut owned = Vec::new();
+    for m in motifs {
+        let mut s = Vec::with_capacity(m.len() * 10);
+        for _ in 0..10 {
+            s.extend_from_slice(m);
+        }
+        owned.push(s);
+    }
+
+    let mut matrix = SeqMatrix::new();
+    for (name, seq) in taxa.iter().zip(&owned) {
+        matrix.insert((*name).to_string(), seq);
+    }
+
+    for model in [
+        DistanceModel::Uncorrected,
+        DistanceModel::JukesCantor,
+        DistanceModel::Kimura2P,
+        DistanceModel::TamuraNei,
+    ] {
+        let dm_cpu = DistanceMatrix::from_seq_matrix(&matrix, &DataType::Dna, &model).unwrap();
+        let dm_gpu =
+            DistanceMatrix::from_seq_matrix_with_compute(&matrix, &DataType::Dna, &model, &gpu)
+                .unwrap();
+        assert_eq!(dm_cpu.values, dm_gpu.values);
+    }
+
+    let nj_opts = TreeEstimateOptions {
+        method: TreeMethod::Nj,
+        model: DistanceModel::Kimura2P,
+        bootstrap: 5,
+        seed: 42,
+        ..Default::default()
+    };
+    let cpu_nj =
+        estimate_matrix_with_compute(&matrix, &DataType::Dna, &nj_opts, &CpuBackend).unwrap();
+    let gpu_nj = estimate_matrix_with_compute(&matrix, &DataType::Dna, &nj_opts, &gpu).unwrap();
+    assert_eq!(
+        to_newick_string(&cpu_nj.tree, &Default::default()),
+        to_newick_string(&gpu_nj.tree, &Default::default())
+    );
+
+    let mp_opts = ParsimonyOptions {
+        search: ParsimonySearch::Heuristic,
+        swap: BranchSwap::Tbr,
+        replicates: 3,
+        seed: 7,
+        ..Default::default()
+    };
+    let cpu_mp =
+        estimate_parsimony_with_compute(&matrix, &DataType::Dna, &mp_opts, &CpuBackend).unwrap();
+    let gpu_mp = estimate_parsimony_with_compute(&matrix, &DataType::Dna, &mp_opts, &gpu).unwrap();
+    assert_eq!(cpu_mp.score, gpu_mp.score);
+    assert_eq!(
+        to_newick_string(&cpu_mp.tree, &Default::default()),
+        to_newick_string(&gpu_mp.tree, &Default::default())
+    );
+}

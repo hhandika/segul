@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/segul-core"]
+members = ["crates/segul-core", "crates/segul-gpu"]
 
 [workspace.package]
 version = "0.25.0"
@@ -12,6 +12,8 @@ repository = "https://github.com/hhandika/segul"
 
 [workspace.dependencies]
 segul-core = { path = "crates/segul-core", version = "0.25.0", default-features = false }
+segul-gpu = { path = "crates/segul-gpu", version = "0.25.0", default-features = false }
+cubecl = { version = "0.11.4", default-features = false }
 ahash = "0.8.*"
 anyhow = "1.0.*"
 bytecount = "0.6.*"
@@ -85,6 +87,12 @@ keywords = ["cli", "utility", "alignment", "genomics", "phylogenomics"]
 categories = ["command-line-utilities", "science"]
 exclude = ["crates/", "bench/"]
 
+[features]
+default = ["gpu"]
+gpu = ["dep:segul-gpu"]
+gpu-cuda = ["gpu", "segul-gpu?/cuda"]
+gpu-hip = ["gpu", "segul-gpu?/hip"]
+
 [dependencies]
 segul-core = { workspace = true, features = [
     "align",
@@ -104,6 +112,9 @@ glob.workspace = true
 log.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
+
+[target.'cfg(not(target_env = "musl"))'.dependencies]
+segul-gpu = { workspace = true, optional = true, features = ["wgpu"] }
 
 [dev-dependencies]
 assert_cmd.workspace = true

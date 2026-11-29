@@ -1,0 +1,30 @@
+[package]
+name = "segul-gpu"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Cross-platform GPU compute acceleration for SEGUL powered by CubeCL"
+homepage.workspace = true
+repository.workspace = true
+keywords = ["gpu", "phylogenomics", "bioinformatics", "cubecl", "genomics"]
+categories = ["science"]
+
+[features]
+default = ["wgpu"]
+wgpu = ["cubecl/wgpu"]
+cuda = ["cubecl/cuda"]
+hip = ["cubecl/hip"]
+cpu = ["cubecl/cpu"]
+
+[dependencies]
+anyhow.workspace = true
+cubecl = { workspace = true, default-features = false, features = ["std"] }
+log.workspace = true
+segul-core = { workspace = true, default-features = false }
+
+[dev-dependencies]
+segul-core = { workspace = true, default-features = false, features = ["align", "tree"] }
+
+[lints]
+workspace = true

@@ -29,13 +29,14 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, mpsc};
+use std::sync::{Arc, Mutex, mpsc};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
 use rayon::prelude::*;
 use serde::Serialize;
 
+use crate::compute::{ComputeBackend, default_compute_backend};
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, SeqMatrix};
 use crate::helper::utils;
@@ -167,6 +168,7 @@ pub struct AlignmentDistance<'a> {
     grouping_spec: Option<DistanceGroupingSpec>,
     resolved_grouping_spec: Option<DistanceGroupingSpec>,
     group_map_path: Option<PathBuf>,
+    compute: Arc<dyn ComputeBackend>,
 }
 
 impl<'a> AlignmentDistance<'a> {
@@ -189,7 +191,14 @@ impl<'a> AlignmentDistance<'a> {
             grouping_spec: None,
             resolved_grouping_spec: None,
             group_map_path: None,
+            compute: default_compute_backend(),
         }
+    }
+
+    /// Attach a compute backend (for example `segul-gpu`) to accelerate pairwise counts.
+    pub fn with_compute(mut self, compute: Arc<dyn ComputeBackend>) -> Self {
+        self.compute = compute;
+        self
     }
 
     /// Attach frontend provenance and SHA-256 checksum settings for `report.json`.
@@ -489,11 +498,48 @@ impl<'a> AlignmentDistance<'a> {
             DistanceModel::TamuraNei => BaseFreqs::from_encoded(&seqs),
             _ => BaseFreqs::default(),
         };
+        let ntax = seqs.len();
+        let nchar = seqs.first().map(Vec::len).unwrap_or(0);
+        if ntax >= 2 && nchar > 0 && self.compute.device_info().is_gpu {
+            let mut flat = Vec::with_capacity(ntax * nchar);
+            for seq in &seqs {
+                flat.extend_from_slice(seq);
+            }
+            let is_dna = !matches!(self.datatype, DataType::Aa);
+            match self
+                .compute
+                .pairwise_counts(&flat, ntax, nchar, is_dna, None)
+            {
+                Ok(Some(flat_counts)) => {
+                    let mut pairs = Vec::with_capacity(ntax);
+                    let mut cursor = 0usize;
+                    for i in 0..ntax {
+                        let row_len = ntax - i - 1;
+                        let mut row = Vec::with_capacity(row_len);
+                        for site_counts in &flat_counts[cursor..cursor + row_len] {
+                            let counts = PairCounts::from(*site_counts);
+                            let dist = self.model.distance(&counts, self.datatype, &freqs);
+                            row.push((counts.sites, dist));
+                        }
+                        cursor += row_len;
+                        pairs.push(row);
+                    }
+                    return PairDistances { ntax, pairs };
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log::warn!(
+                        "GPU pairwise distance computation failed ({}); falling back to CPU",
+                        err
+                    );
+                }
+            }
+        }
         // Upper triangle of the matrix, row by row
-        let pairs = (0..seqs.len())
+        let pairs = (0..ntax)
             .into_par_iter()
             .map(|i| {
-                (i + 1..seqs.len())
+                (i + 1..ntax)
                     .map(|j| {
                         let counts = PairCounts::new(&seqs[i], &seqs[j], self.datatype);
                         let distance = self.model.distance(&counts, self.datatype, &freqs);
@@ -502,10 +548,7 @@ impl<'a> AlignmentDistance<'a> {
                     .collect::<Vec<_>>()
             })
             .collect();
-        PairDistances {
-            ntax: seqs.len(),
-            pairs,
-        }
+        PairDistances { ntax, pairs }
     }
 
     fn write_matrix(
@@ -772,6 +815,10 @@ impl<'a> AlignmentDistance<'a> {
     fn print_output_info(&self, locus_counts: usize, outputs: &[(&str, PathBuf)]) {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Distance model", self.model);
+        let device_info = self.compute.device_info();
+        if device_info.is_gpu {
+            log::info!("{:18}: {}", "Compute device", device_info);
+        }
         log::info!("{:18}: {}", "Locus counts", utils::fmt_num(&locus_counts));
         log::info!("{:18}: {}", "Output dir", self.output_dir.display());
         outputs

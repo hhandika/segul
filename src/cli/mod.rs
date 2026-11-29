@@ -2,6 +2,7 @@
 mod align;
 mod args;
 mod commands;
+mod compute;
 mod contig;
 mod maf;
 mod plot;
@@ -24,6 +25,7 @@ use clap::Parser;
 use colored::Colorize;
 use dialoguer::{Confirm, theme::ColorfulTheme};
 
+use segul_core::compute::DevicePreference;
 use segul_core::report::{ChecksumMode, FrontendInfo, ReportContext};
 
 use crate::cli::args::{Cli, MainSubcommand, ReportSubcommand};
@@ -41,6 +43,10 @@ pub fn parse_cli() {
         commands::match_view_subcommand(subcommand);
         return;
     }
+    if let MainSubcommand::Gpu(subcommand) = &args.subcommand {
+        commands::match_gpu_subcommand(subcommand);
+        return;
+    }
     if let MainSubcommand::Report(subcommand) = &args.subcommand {
         match subcommand {
             ReportSubcommand::Verify(v) => {
@@ -54,13 +60,14 @@ pub fn parse_cli() {
             ReportSubcommand::Workflow(_) => {}
         }
     }
+    let device_pref = DevicePreference::resolve(args.device);
     let report_ctx = ReportContext::new(
         FrontendInfo::cli(clap::crate_version!()),
         ChecksumMode::resolve(args.checksum),
     );
     logger::init_logger(&args.log).expect("Failed setting up a log file.");
     utils::print_welcome_text(clap::crate_version!());
-    commands::match_cli_subcommand(&args.subcommand, &report_ctx);
+    commands::match_cli_subcommand(&args.subcommand, &report_ctx, device_pref);
     log::info!("{:18}: {}", "Log file", args.log.display());
     let duration = time.elapsed();
     println!();

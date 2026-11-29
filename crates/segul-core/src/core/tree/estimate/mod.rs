@@ -10,11 +10,13 @@ pub mod rooting;
 
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use serde::Serialize;
 
+use crate::compute::{ComputeBackend, CpuBackend, default_compute_backend};
 use crate::core::tree::convert::output_tree_path;
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, SeqMatrix};
@@ -29,7 +31,7 @@ use crate::writer::tree::{TreeWriteOptions, TreeWriter};
 pub use matrix::DistanceMatrix;
 pub use parsimony::{
     BranchSwap, GapMode, ParsimonyBranchLengths, ParsimonyOptions, ParsimonyResult,
-    ParsimonySearch, estimate_parsimony,
+    ParsimonySearch, estimate_parsimony, estimate_parsimony_with_compute,
 };
 pub use rooting::{RootingMethod, reroot_midpoint, reroot_outgroup};
 
@@ -168,6 +170,16 @@ pub fn estimate_matrix(
     datatype: &DataType,
     options: &TreeEstimateOptions,
 ) -> Result<TreeEstimateResult> {
+    estimate_matrix_with_compute(matrix, datatype, options, &CpuBackend)
+}
+
+/// Estimate a phylogenetic tree from an in-memory alignment [`SeqMatrix`] using `compute`.
+pub fn estimate_matrix_with_compute(
+    matrix: &SeqMatrix,
+    datatype: &DataType,
+    options: &TreeEstimateOptions,
+    compute: &dyn ComputeBackend,
+) -> Result<TreeEstimateResult> {
     if matches!(datatype, DataType::Ignore) {
         bail!("Tree estimation requires DNA or amino acid datatype, not 'ignore'");
     }
@@ -182,7 +194,12 @@ pub fn estimate_matrix(
 
     let (mut tree, parsimony_score, ci, ri, undefined_pairs) = match options.method {
         TreeMethod::Nj | TreeMethod::BioNj | TreeMethod::Upgma => {
-            let dm = DistanceMatrix::from_seq_matrix(matrix, datatype, &options.model)?;
+            let dm = DistanceMatrix::from_seq_matrix_with_compute(
+                matrix,
+                datatype,
+                &options.model,
+                compute,
+            )?;
             if dm.undefined_pairs > 0 {
                 log::warn!(
                     "{} pairwise distance(s) were undefined or saturated and imputed",
@@ -200,7 +217,7 @@ pub fn estimate_matrix(
         TreeMethod::Parsimony => {
             let mut p_opts = options.parsimony.clone();
             p_opts.seed = options.seed;
-            let res = estimate_parsimony(matrix, datatype, &p_opts)?;
+            let res = estimate_parsimony_with_compute(matrix, datatype, &p_opts, compute)?;
             (
                 res.tree,
                 Some(res.score),
@@ -218,7 +235,7 @@ pub fn estimate_matrix(
     };
 
     if options.bootstrap > 0 {
-        tree = bootstrap::run_bootstrap(&tree, matrix, datatype, options)?;
+        tree = bootstrap::run_bootstrap(&tree, matrix, datatype, options, compute)?;
     }
 
     let tree_length = compute_tree_length(&tree);
@@ -255,6 +272,7 @@ pub struct TreeEstimation<'a> {
     datatype: &'a DataType,
     options: TreeEstimateOptions,
     report_context: ReportContext,
+    compute: Arc<dyn ComputeBackend>,
 }
 
 impl<'a> TreeEstimation<'a> {
@@ -269,12 +287,19 @@ impl<'a> TreeEstimation<'a> {
             datatype,
             options,
             report_context: ReportContext::default(),
+            compute: default_compute_backend(),
         }
     }
 
     /// Attach frontend provenance and SHA-256 checksum settings for `report.json`.
     pub fn with_report_context(mut self, context: ReportContext) -> Self {
         self.report_context = context;
+        self
+    }
+
+    /// Attach a compute backend (for example `segul-gpu`) to accelerate tree inference.
+    pub fn with_compute(mut self, compute: Arc<dyn ComputeBackend>) -> Self {
+        self.compute = compute;
         self
     }
 
@@ -402,8 +427,13 @@ impl<'a> TreeEstimation<'a> {
                 bail!("Input alignment file not found: {}", file.display());
             }
             let (matrix, _header) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
-            let mut res = estimate_matrix(&matrix, self.datatype, &self.options)
-                .with_context(|| format!("Failed estimating tree for {}", file.display()))?;
+            let mut res = estimate_matrix_with_compute(
+                &matrix,
+                self.datatype,
+                &self.options,
+                self.compute.as_ref(),
+            )
+            .with_context(|| format!("Failed estimating tree for {}", file.display()))?;
             let locus = locus_stem(file);
             res.tree.metadata.name = Some(locus.clone());
             estimated.push((file.clone(), locus, res));
@@ -557,6 +587,10 @@ impl<'a> TreeEstimation<'a> {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output dir", output.display());
         log::info!("{:18}: {}", "Method", self.options.method);
+        let device_info = self.compute.device_info();
+        if device_info.is_gpu {
+            log::info!("{:18}: {}", "Compute device", device_info);
+        }
         if self.options.method.is_distance() {
             log::info!("{:18}: {}", "Distance model", self.options.model);
         }
@@ -579,4 +613,161 @@ fn locus_stem(path: &Path) -> String {
         .and_then(|s| s.to_str())
         .unwrap_or("tree")
         .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::*;
+    use crate::compute::{ComputeDeviceInfo, PairSiteCounts};
+    use crate::stats::distance::{INVALID, PairCounts};
+
+    struct MockGpuBackend {
+        pairwise_calls: AtomicUsize,
+        tbr_calls: AtomicUsize,
+        insert_calls: AtomicUsize,
+    }
+
+    impl MockGpuBackend {
+        fn new() -> Self {
+            Self {
+                pairwise_calls: AtomicUsize::new(0),
+                tbr_calls: AtomicUsize::new(0),
+                insert_calls: AtomicUsize::new(0),
+            }
+        }
+    }
+
+    impl ComputeBackend for MockGpuBackend {
+        fn device_info(&self) -> ComputeDeviceInfo {
+            ComputeDeviceInfo {
+                backend: String::from("mock"),
+                name: String::from("Mock GPU"),
+                is_gpu: true,
+            }
+        }
+
+        fn pairwise_counts(
+            &self,
+            encoded_flat: &[u8],
+            ntax: usize,
+            nchar: usize,
+            is_dna: bool,
+            weights: Option<&[u32]>,
+        ) -> Result<Option<Vec<PairSiteCounts>>> {
+            self.pairwise_calls.fetch_add(1, Ordering::Relaxed);
+            let datatype = if is_dna { DataType::Dna } else { DataType::Aa };
+            let mut out = Vec::with_capacity(ntax * (ntax - 1) / 2);
+            for i in 0..ntax {
+                let s1 = &encoded_flat[i * nchar..(i + 1) * nchar];
+                for j in (i + 1)..ntax {
+                    let s2 = &encoded_flat[j * nchar..(j + 1) * nchar];
+                    let mut c = PairSiteCounts::default();
+                    match weights {
+                        Some(w) => {
+                            for ((&a, &b), &wt) in s1.iter().zip(s2).zip(w) {
+                                if wt == 0 || a == INVALID || b == INVALID {
+                                    continue;
+                                }
+                                let wt = wt as usize;
+                                c.sites += wt;
+                                if a != b {
+                                    c.diffs += wt;
+                                    if is_dna {
+                                        match (a.min(b), a.max(b)) {
+                                            (0, 2) => c.ts_purine += wt,
+                                            (1, 3) => c.ts_pyrimidine += wt,
+                                            _ => c.transversions += wt,
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        None => {
+                            let pc = PairCounts::new(s1, s2, &datatype);
+                            c = PairSiteCounts {
+                                sites: pc.sites,
+                                diffs: pc.diffs,
+                                ts_purine: pc.ts_purine,
+                                ts_pyrimidine: pc.ts_pyrimidine,
+                                transversions: pc.transversions,
+                            };
+                        }
+                    }
+                    out.push(c);
+                }
+            }
+            Ok(Some(out))
+        }
+
+        fn fitch_tbr_best_bridge(
+            &self,
+            _e1_roots: &[u32],
+            _e1_count: usize,
+            _e2_roots: &[u32],
+            _e2_count: usize,
+            _pat_weights: &[u32],
+            _skip_pair: Option<(usize, usize)>,
+        ) -> Result<Option<(usize, usize, usize)>> {
+            self.tbr_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(None)
+        }
+
+        fn fitch_batch_insert_extra(
+            &self,
+            _dir_states: &[u32],
+            _n_pat: usize,
+            _edge_dirs: &[(usize, usize)],
+            _insert_states: &[u32],
+            _pat_weights: &[u32],
+        ) -> Result<Option<Vec<usize>>> {
+            self.insert_calls.fetch_add(1, Ordering::Relaxed);
+            Ok(None)
+        }
+    }
+
+    #[test]
+    fn test_mock_compute_backend_hooks_match_cpu() {
+        let mut matrix = SeqMatrix::new();
+        matrix.insert("T1".into(), b"AAACCCGGGTTT");
+        matrix.insert("T2".into(), b"AAACCCGGGTTA");
+        matrix.insert("T3".into(), b"TTTAAAGGGCCC");
+        matrix.insert("T4".into(), b"TTTAAAGGGCCA");
+        matrix.insert("T5".into(), b"CCCGGGTTTAAA");
+
+        let mock = MockGpuBackend::new();
+        let nj_opts = TreeEstimateOptions {
+            method: TreeMethod::Nj,
+            model: DistanceModel::Kimura2P,
+            bootstrap: 3,
+            seed: 11,
+            ..Default::default()
+        };
+        let cpu_nj = estimate_matrix(&matrix, &DataType::Dna, &nj_opts).unwrap();
+        let mock_nj =
+            estimate_matrix_with_compute(&matrix, &DataType::Dna, &nj_opts, &mock).unwrap();
+        assert_eq!(mock.pairwise_calls.load(Ordering::Relaxed), 4);
+        assert_eq!(
+            crate::writer::tree::to_newick_string(&cpu_nj.tree, &Default::default()),
+            crate::writer::tree::to_newick_string(&mock_nj.tree, &Default::default())
+        );
+
+        let mp_opts = TreeEstimateOptions {
+            method: TreeMethod::Parsimony,
+            parsimony: ParsimonyOptions {
+                search: ParsimonySearch::Heuristic,
+                swap: BranchSwap::Tbr,
+                replicates: 2,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let cpu_mp = estimate_matrix(&matrix, &DataType::Dna, &mp_opts).unwrap();
+        let mock_mp =
+            estimate_matrix_with_compute(&matrix, &DataType::Dna, &mp_opts, &mock).unwrap();
+        assert!(mock.insert_calls.load(Ordering::Relaxed) > 0);
+        assert!(mock.tbr_calls.load(Ordering::Relaxed) > 0);
+        assert_eq!(cpu_mp.parsimony_score, mock_mp.parsimony_score);
+    }
 }

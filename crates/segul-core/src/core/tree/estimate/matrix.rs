@@ -3,6 +3,7 @@
 use anyhow::{Result, bail};
 use rayon::prelude::*;
 
+use crate::compute::{ComputeBackend, CpuBackend};
 use crate::helper::types::{DataType, SeqMatrix};
 use crate::stats::distance::{self, BaseFreqs, DistanceModel, INVALID, PairCounts};
 
@@ -25,6 +26,16 @@ impl DistanceMatrix {
         matrix: &SeqMatrix,
         datatype: &DataType,
         model: &DistanceModel,
+    ) -> Result<Self> {
+        Self::from_seq_matrix_with_compute(matrix, datatype, model, &CpuBackend)
+    }
+
+    /// Compute a symmetric distance matrix using a pluggable [`ComputeBackend`].
+    pub fn from_seq_matrix_with_compute(
+        matrix: &SeqMatrix,
+        datatype: &DataType,
+        model: &DistanceModel,
+        compute: &dyn ComputeBackend,
     ) -> Result<Self> {
         let n = matrix.len();
         if n < 3 {
@@ -66,10 +77,11 @@ impl DistanceMatrix {
             .map(|seq| distance::encode_bytes(seq, datatype))
             .collect();
 
-        Self::from_encoded_inner(&taxa, &encoded, datatype, model, None)
+        Self::from_encoded_inner(&taxa, &encoded, datatype, model, None, compute)
     }
 
     /// Compute a distance matrix from pre-encoded sequences using per-site integer weights.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn from_encoded_weighted(
         taxa: &[String],
         encoded: &[Vec<u8>],
@@ -77,7 +89,26 @@ impl DistanceMatrix {
         model: &DistanceModel,
         weights: &[u32],
     ) -> Result<Self> {
-        Self::from_encoded_inner(taxa, encoded, datatype, model, Some(weights))
+        Self::from_encoded_weighted_with_compute(
+            taxa,
+            encoded,
+            datatype,
+            model,
+            weights,
+            &CpuBackend,
+        )
+    }
+
+    /// Compute a weighted distance matrix using a pluggable [`ComputeBackend`].
+    pub(crate) fn from_encoded_weighted_with_compute(
+        taxa: &[String],
+        encoded: &[Vec<u8>],
+        datatype: &DataType,
+        model: &DistanceModel,
+        weights: &[u32],
+        compute: &dyn ComputeBackend,
+    ) -> Result<Self> {
+        Self::from_encoded_inner(taxa, encoded, datatype, model, Some(weights), compute)
     }
 
     /// Return the pairwise distance between taxa `i` and `j`.
@@ -98,6 +129,7 @@ impl DistanceMatrix {
         datatype: &DataType,
         model: &DistanceModel,
         weights: Option<&[u32]>,
+        compute: &dyn ComputeBackend,
     ) -> Result<Self> {
         let n = taxa.len();
         if n < 3 {
@@ -118,22 +150,49 @@ impl DistanceMatrix {
             _ => BaseFreqs::default(),
         };
 
-        let compute_row = |i: usize| -> Vec<Option<f64>> {
-            (i + 1..n)
-                .map(|j| {
-                    let counts = match weights {
-                        Some(w) => weighted_pair_counts(&encoded[i], &encoded[j], datatype, w),
-                        None => PairCounts::new(&encoded[i], &encoded[j], datatype),
-                    };
-                    model.distance(&counts, datatype, &freqs)
-                })
-                .collect()
+        let nchar = encoded.first().map(Vec::len).unwrap_or(0);
+        let gpu_counts = if compute.device_info().is_gpu && nchar > 0 {
+            let mut flat = Vec::with_capacity(n * nchar);
+            for seq in encoded {
+                flat.extend_from_slice(seq);
+            }
+            let is_dna = !matches!(datatype, DataType::Aa);
+            compute.pairwise_counts(&flat, n, nchar, is_dna, weights)?
+        } else {
+            None
         };
 
-        let upper_rows: Vec<Vec<Option<f64>>> = if weights.is_none() && n >= 16 {
-            (0..n).into_par_iter().map(compute_row).collect()
+        let upper_rows: Vec<Vec<Option<f64>>> = if let Some(flat_counts) = gpu_counts {
+            let mut rows = Vec::with_capacity(n);
+            let mut cursor = 0usize;
+            for i in 0..n {
+                let row_len = n - i - 1;
+                let row = flat_counts[cursor..cursor + row_len]
+                    .iter()
+                    .map(|&sc| model.distance(&PairCounts::from(sc), datatype, &freqs))
+                    .collect();
+                cursor += row_len;
+                rows.push(row);
+            }
+            rows
         } else {
-            (0..n).map(compute_row).collect()
+            let compute_row = |i: usize| -> Vec<Option<f64>> {
+                (i + 1..n)
+                    .map(|j| {
+                        let counts = match weights {
+                            Some(w) => weighted_pair_counts(&encoded[i], &encoded[j], datatype, w),
+                            None => PairCounts::new(&encoded[i], &encoded[j], datatype),
+                        };
+                        model.distance(&counts, datatype, &freqs)
+                    })
+                    .collect()
+            };
+
+            if weights.is_none() && n >= 16 {
+                (0..n).into_par_iter().map(compute_row).collect()
+            } else {
+                (0..n).map(compute_row).collect()
+            }
         };
 
         let mut max_finite = 0.0f64;

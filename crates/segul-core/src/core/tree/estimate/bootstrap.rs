@@ -4,6 +4,7 @@ use ahash::{AHashMap, AHashSet};
 use anyhow::Result;
 use rayon::prelude::*;
 
+use crate::compute::ComputeBackend;
 use crate::helper::types::{DataType, SeqMatrix};
 use crate::parser::tree::{NodeId, Tree};
 use crate::stats::distance;
@@ -21,6 +22,7 @@ pub(crate) fn run_bootstrap(
     matrix: &SeqMatrix,
     datatype: &DataType,
     options: &TreeEstimateOptions,
+    compute: &dyn ComputeBackend,
 ) -> Result<Tree> {
     let n_reps = options.bootstrap;
     if n_reps == 0 {
@@ -55,12 +57,13 @@ pub(crate) fn run_bootstrap(
                     for _ in 0..nchar {
                         weights[rng.gen_range(nchar)] += 1;
                     }
-                    let dm = DistanceMatrix::from_encoded_weighted(
+                    let dm = DistanceMatrix::from_encoded_weighted_with_compute(
                         &taxa,
                         &encoded,
                         datatype,
                         &options.model,
                         &weights,
+                        compute,
                     )?;
                     let rep_tree = match options.method {
                         TreeMethod::Nj => estimate_nj(&dm)?,
@@ -91,7 +94,8 @@ pub(crate) fn run_bootstrap(
                     let rep_aln = aln.with_resampled_weights(pat_weights);
                     let mut local_opts = rep_opts.clone();
                     local_opts.seed = options.seed.wrapping_add(rep as u64 + 1);
-                    let res = estimate_parsimony_from_compressed(&rep_aln, &local_opts, false)?;
+                    let res =
+                        estimate_parsimony_from_compressed(&rep_aln, &local_opts, false, compute)?;
                     Ok(extract_split_set(&res.tree, &taxon_index))
                 })
                 .collect::<Result<Vec<_>>>()?
