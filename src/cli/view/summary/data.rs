@@ -9,7 +9,10 @@ use crate::cli::view::thousands;
 use crate::stats::align_report::{AlignReport, SiteTypeSummary};
 use crate::stats::contig_report::ContigReport;
 use crate::stats::distance_report::{DistanceReport, PairStats};
-use segul_core::report::stats::ReportStatistics;
+use segul_core::report::stats::{
+    ReportStatistics, TaskCounts, TreeDistanceStats, TreeInferStats, TreeSummaryStats,
+    ValueHistogram,
+};
 use segul_core::report::{RunReport, TaskKind};
 
 /// Most bars in the pairwise distance histogram.
@@ -109,8 +112,20 @@ impl SummaryData {
                 (TaskKind::ContigSummary, Some(ReportStatistics::Contig(report))) => {
                     Self::from_contig(&report)
                 }
+                (TaskKind::TreeSummary, Some(ReportStatistics::TreeSummary(stats))) => {
+                    Self::from_tree_summary(&stats)
+                }
+                (TaskKind::TreeInfer, Some(ReportStatistics::TreeInfer(stats))) => {
+                    Self::from_tree_infer(&stats)
+                }
+                (TaskKind::TreeDistance, Some(ReportStatistics::TreeDistance(stats))) => {
+                    Self::from_tree_distance(&stats)
+                }
+                (kind, Some(ReportStatistics::Counts(counts))) => {
+                    Self::from_counts(kind.label(), &counts)
+                }
                 (kind, _) => bail!(
-                    "{} is a '{}' report; `segul view summary` supports align.summary, align.distance, contig.summary, and read.summary reports.",
+                    "{} is a '{}' report without statistics to show.",
                     path.display(),
                     kind
                 ),
@@ -136,14 +151,353 @@ impl SummaryData {
     }
 
     fn append_provenance(&mut self, run: &RunReport) {
-        self.overview.push((
-            String::from("Frontend"),
-            format!("{} {}", run.run.frontend.name, run.run.frontend.version),
-        ));
-        self.overview
-            .push((String::from("Timestamp"), run.run.timestamp_utc.clone()));
-        self.overview
-            .push((String::from("Checksums"), run.run.checksum_mode.to_string()));
+        let info = &run.run;
+        self.overview.extend([
+            (
+                String::from("Frontend"),
+                format!("{} {}", info.frontend.name, info.frontend.version),
+            ),
+            (String::from("SEGUL core"), info.segul_core_version.clone()),
+            (String::from("Timestamp"), info.timestamp_utc.clone()),
+            (String::from("Runtime"), runtime(info.elapsed_ms)),
+            (
+                String::from("Platform"),
+                format!(
+                    "{} {}, {} threads",
+                    info.platform.os, info.platform.arch, info.platform.threads
+                ),
+            ),
+            (String::from("Checksums"), info.checksum_mode.to_string()),
+        ]);
+    }
+
+    fn from_tree_summary(stats: &TreeSummaryStats) -> Self {
+        let count = |n: usize| thousands(n as i128);
+        let pct = |p: f64| format!("{:.1}%", 100.0 * p);
+        let optional = |value: Option<String>| value.unwrap_or_else(|| String::from("-"));
+        let mut overview = vec![
+            (String::from("Method"), stats.method.to_uppercase()),
+            (String::from("Files"), count(stats.files)),
+            (String::from("Trees read"), count(stats.trees_read)),
+            (String::from("Burn-in"), count(stats.trees_burned_in)),
+            (
+                String::from("Trees summarized"),
+                count(stats.trees_summarized),
+            ),
+            (
+                String::from("Taxa"),
+                taxa_label(stats.ntax, stats.union_ntax),
+            ),
+            (String::from("Rooted"), yes_no(stats.rooted)),
+            (
+                String::from("Unique topologies"),
+                count(stats.unique_topologies),
+            ),
+            (
+                String::from("95% credible set"),
+                optional(stats.credible_set_95_topologies.map(count)),
+            ),
+            (
+                String::from("Top topology"),
+                optional(stats.map_topology_frequency.map(pct)),
+            ),
+            (
+                String::from("Internal nodes"),
+                count(stats.summary_internal_nodes),
+            ),
+            (
+                String::from("Support"),
+                format!(
+                    "mean {}, median {}",
+                    optional(stats.mean_support.map(pct)),
+                    optional(stats.median_support.map(pct))
+                ),
+            ),
+            (
+                String::from("Tree length"),
+                optional(stats.tree_length.map(|v| format!("{v:.4}"))),
+            ),
+            (
+                String::from("Tree height"),
+                optional(stats.tree_height.map(|v| format!("{v:.4}"))),
+            ),
+        ];
+        if let Some(score) = stats.mcc_log_score {
+            overview.push((String::from("MCC log score"), format!("{score:.4}")));
+        }
+        let mut charts = Vec::new();
+        if let Some(histogram) = &stats.support_histogram {
+            let (labels, values) = histogram_bars(histogram, |v| format!("{:.0}", 100.0 * v));
+            charts.push(Chart {
+                title: String::from("Clade support (%)"),
+                labels,
+                values,
+                format: Format::Count,
+            });
+        }
+        if !stats.top_topologies.is_empty() {
+            charts.push(Chart {
+                title: String::from("Top topologies (% of trees)"),
+                labels: stats
+                    .top_topologies
+                    .iter()
+                    .map(|t| format!("#{}", t.rank))
+                    .collect(),
+                values: stats
+                    .top_topologies
+                    .iter()
+                    .map(|t| 100.0 * t.frequency)
+                    .collect(),
+                format: Format::Decimal,
+            });
+        }
+        let files = &stats.per_file;
+        let counts = |values: Vec<usize>| values.into_iter().map(|v| Some(v as f64)).collect();
+        Self {
+            kind: "Tree summary",
+            headline: format!(
+                "{} trees · {} taxa · {}",
+                count(stats.trees_summarized),
+                count(stats.ntax),
+                stats.method.to_uppercase()
+            ),
+            overview,
+            charts,
+            tables: vec![SummaryTable {
+                name: "Files",
+                item: "File",
+                names: files.iter().map(|f| file_name(&f.path)).collect(),
+                columns: vec![
+                    Column {
+                        label: "Read",
+                        values: counts(files.iter().map(|f| f.trees_read).collect()),
+                        format: Format::Count,
+                    },
+                    Column {
+                        label: "Burn-in",
+                        values: counts(files.iter().map(|f| f.trees_burned_in).collect()),
+                        format: Format::Count,
+                    },
+                    Column {
+                        label: "Retained",
+                        values: counts(files.iter().map(|f| f.trees_retained).collect()),
+                        format: Format::Count,
+                    },
+                ],
+            }],
+            matrices: Vec::new(),
+        }
+    }
+
+    fn from_tree_infer(stats: &TreeInferStats) -> Self {
+        let count = |n: usize| thousands(n as i128);
+        let entries = &stats.entries;
+        let rooted = entries.iter().filter(|e| e.rooted).count();
+        let mean = |values: Vec<f64>| {
+            (!values.is_empty()).then(|| values.iter().sum::<f64>() / values.len() as f64)
+        };
+        let mean_of =
+            |value: fn(&segul_core::report::stats::LocusTreeInferStats) -> Option<f64>| {
+                mean(entries.iter().filter_map(value).collect())
+                    .map_or_else(|| String::from("-"), |v| format!("{v:.3}"))
+            };
+        let overview = vec![
+            (String::from("Method"), stats.method.to_uppercase()),
+            (String::from("Alignments"), count(stats.files)),
+            (String::from("Trees written"), count(stats.trees_written)),
+            (String::from("Rooted trees"), count(rooted)),
+            (String::from("Mean CI"), mean_of(|e| e.ci)),
+            (String::from("Mean RI"), mean_of(|e| e.ri)),
+            (String::from("Mean tree length"), mean_of(|e| e.tree_length)),
+        ];
+        let mut charts = Vec::new();
+        let ci: Vec<f64> = entries.iter().filter_map(|e| e.ci).collect();
+        if !ci.is_empty() {
+            let histogram = ValueHistogram::fixed(&ci, 0.0, 0.1, 10);
+            let (labels, values) = histogram_bars(&histogram, |v| format!("{v:.1}"));
+            charts.push(Chart {
+                title: String::from("Consistency index"),
+                labels,
+                values,
+                format: Format::Count,
+            });
+        }
+        let lengths: Vec<f64> = entries.iter().filter_map(|e| e.tree_length).collect();
+        if let Some(histogram) = ValueHistogram::of(&lengths, DISTANCE_BINS) {
+            let (labels, values) = histogram_bars(&histogram, short_number);
+            charts.push(Chart {
+                title: String::from("Tree length"),
+                labels,
+                values,
+                format: Format::Count,
+            });
+        }
+        let counts = |values: Vec<usize>| values.into_iter().map(|v| Some(v as f64)).collect();
+        let decimals = |label: &'static str, values: Vec<Option<f64>>| Column {
+            label,
+            values,
+            format: Format::Distance,
+        };
+        let columns = vec![
+            Column {
+                label: "Taxa",
+                values: counts(entries.iter().map(|e| e.ntax).collect()),
+                format: Format::Count,
+            },
+            Column {
+                label: "Sites",
+                values: counts(entries.iter().map(|e| e.nchar).collect()),
+                format: Format::Count,
+            },
+            Column {
+                label: "Parsimony",
+                values: entries
+                    .iter()
+                    .map(|e| e.parsimony_score.map(|v| v as f64))
+                    .collect(),
+                format: Format::Count,
+            },
+            decimals("CI", entries.iter().map(|e| e.ci).collect()),
+            decimals("RI", entries.iter().map(|e| e.ri).collect()),
+            decimals("Length", entries.iter().map(|e| e.tree_length).collect()),
+            Column {
+                label: "Bootstrap",
+                values: counts(entries.iter().map(|e| e.bootstrap_replicates).collect()),
+                format: Format::Count,
+            },
+            Column {
+                label: "Undefined",
+                values: counts(entries.iter().map(|e| e.undefined_pairs).collect()),
+                format: Format::Count,
+            },
+        ];
+        Self {
+            kind: "Tree inference",
+            headline: format!(
+                "{} trees · {}",
+                count(stats.trees_written),
+                stats.method.to_uppercase()
+            ),
+            overview,
+            charts,
+            tables: vec![SummaryTable {
+                name: "Loci",
+                item: "Locus",
+                names: entries.iter().map(|e| e.locus.clone()).collect(),
+                columns,
+            }],
+            matrices: Vec::new(),
+        }
+    }
+
+    fn from_tree_distance(stats: &TreeDistanceStats) -> Self {
+        let count = |n: usize| thousands(n as i128);
+        let mut overview = vec![
+            (String::from("Mode"), stats.mode.clone()),
+            (
+                String::from("Trees"),
+                if stats.files_b > 0 {
+                    format!("{} vs {}", count(stats.trees_a), count(stats.trees_b))
+                } else {
+                    count(stats.trees_a)
+                },
+            ),
+            (String::from("Burn-in"), count(stats.trees_burned_in)),
+            (String::from("Thinned"), count(stats.trees_thinned)),
+            (
+                String::from("Taxa"),
+                taxa_label(stats.ntax, stats.union_ntax),
+            ),
+            (String::from("Rooted"), yes_no(stats.rooted)),
+            (
+                String::from("Partial taxa"),
+                yes_no(stats.allow_partial_taxa),
+            ),
+        ];
+        if let Some(shared) = stats.mean_shared_taxa {
+            overview.push((String::from("Mean shared taxa"), format!("{shared:.1}")));
+        }
+        let charts = stats
+            .metrics
+            .iter()
+            .filter_map(|m| {
+                let (labels, values) = histogram_bars(m.histogram.as_ref()?, short_number);
+                Some(Chart {
+                    title: format!("{} distances", m.metric.to_uppercase()),
+                    labels,
+                    values,
+                    format: Format::Count,
+                })
+            })
+            .collect();
+        let metrics = &stats.metrics;
+        let pairs = metrics.first().map_or(0, |m| m.pairs);
+        let column = |label: &'static str, values: Vec<Option<f64>>| Column {
+            label,
+            values,
+            format: Format::Distance,
+        };
+        let counts = |values: Vec<usize>| values.into_iter().map(|v| Some(v as f64)).collect();
+        Self {
+            kind: "Tree distance",
+            headline: format!(
+                "{} pairs · {} metrics · {}",
+                count(pairs),
+                metrics.len(),
+                stats.mode
+            ),
+            overview,
+            charts,
+            tables: vec![SummaryTable {
+                name: "Metrics",
+                item: "Metric",
+                names: metrics.iter().map(|m| m.metric.to_uppercase()).collect(),
+                columns: vec![
+                    Column {
+                        label: "Pairs",
+                        values: counts(metrics.iter().map(|m| m.pairs).collect()),
+                        format: Format::Count,
+                    },
+                    Column {
+                        label: "Undefined",
+                        values: counts(metrics.iter().map(|m| m.undefined_pairs).collect()),
+                        format: Format::Count,
+                    },
+                    column("Min", metrics.iter().map(|m| m.min).collect()),
+                    column("Median", metrics.iter().map(|m| m.median).collect()),
+                    column("Mean", metrics.iter().map(|m| m.mean).collect()),
+                    column("SD", metrics.iter().map(|m| m.sd).collect()),
+                    column("Max", metrics.iter().map(|m| m.max).collect()),
+                ],
+            }],
+            matrices: Vec::new(),
+        }
+    }
+
+    fn from_counts(kind: &'static str, counts: &TaskCounts) -> Self {
+        let count = |n: usize| thousands(n as i128);
+        let mut overview = vec![
+            (String::from("Files read"), count(counts.files_read)),
+            (String::from("Files written"), count(counts.files_written)),
+        ];
+        if let Some(n) = counts.items_processed {
+            overview.push((String::from("Items processed"), count(n)));
+        }
+        if let Some(n) = counts.items_skipped {
+            overview.push((String::from("Items skipped"), count(n)));
+        }
+        Self {
+            kind,
+            headline: format!(
+                "{} files read · {} written",
+                count(counts.files_read),
+                count(counts.files_written)
+            ),
+            overview,
+            charts: Vec::new(),
+            tables: Vec::new(),
+            matrices: Vec::new(),
+        }
     }
 
     pub(super) fn from_alignment(report: &AlignReport) -> Self {
@@ -689,7 +1043,66 @@ pub(super) fn round_step(raw: f64) -> f64 {
         .unwrap_or(10.0 * scale)
 }
 
-impl SummaryData {}
+/// Labels and counts of a histogram, each bar labeled by its lower edge.
+fn histogram_bars(
+    histogram: &ValueHistogram,
+    label: impl Fn(f64) -> String,
+) -> (Vec<String>, Vec<f64>) {
+    histogram
+        .counts
+        .iter()
+        .enumerate()
+        .map(|(i, &n)| {
+            let from = histogram.start + i as f64 * histogram.bin_width;
+            let to = from + histogram.bin_width;
+            (format!("{}-{}", label(from), label(to)), n as f64)
+        })
+        .unzip()
+}
+
+/// A bin edge with at most four decimals and no trailing zeros.
+fn short_number(value: f64) -> String {
+    let text = format!("{value:.4}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    if text == "-0" {
+        String::from("0")
+    } else {
+        text.to_string()
+    }
+}
+
+/// Taxa per tree, with the union across trees when it differs.
+fn taxa_label(ntax: usize, union_ntax: usize) -> String {
+    if union_ntax > ntax {
+        format!(
+            "{} ({} across trees)",
+            thousands(ntax as i128),
+            thousands(union_ntax as i128)
+        )
+    } else {
+        thousands(ntax as i128)
+    }
+}
+
+fn yes_no(value: bool) -> String {
+    String::from(if value { "Yes" } else { "No" })
+}
+
+/// Run time in milliseconds, seconds, or minutes.
+fn runtime(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms} ms"),
+        1_000..60_000 => format!("{:.1} s", ms as f64 / 1_000.0),
+        _ => format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1_000),
+    }
+}
+
+/// Last component of a recorded path.
+fn file_name(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned())
+}
 
 /// Chart label of an alignment character, naming gaps (`-`) and missing
 /// data (`?`).
@@ -708,6 +1121,9 @@ mod test {
     const ALIGN: &str = "tests/files/plot/alignment-report.json";
     const DISTANCE: &str = "tests/files/plot/distance-report.json";
     const CONTIG: &str = "tests/files/plot/contig-report.json";
+    const TREE_SUMMARY: &str = "tests/files/report/tree-summary-report.json";
+    const TREE_INFER: &str = "tests/files/report/tree-infer-report.json";
+    const TREE_DISTANCE: &str = "tests/files/report/tree-distance-report.json";
 
     #[test]
     fn test_character_label() {
@@ -771,6 +1187,54 @@ mod test {
         assert!(
             segul_core::stats::fastq::report::ReadReport::from_path(Path::new(CONTIG)).is_err()
         );
+    }
+
+    #[test]
+    fn test_tree_summary_report() {
+        let data = SummaryData::from_path(Path::new(TREE_SUMMARY)).expect("Failed reading fixture");
+        assert_eq!(data.kind, "Tree summary");
+        assert_eq!(data.headline, "8 trees · 4 taxa · MCC");
+        assert_eq!(data.charts.len(), 2);
+        assert_eq!(data.charts[0].labels[0], "0-10");
+        assert_eq!(data.charts[0].values.iter().sum::<f64>(), 2.0);
+        assert_eq!(data.charts[1].labels, ["#1", "#2", "#3"]);
+        let files = &data.tables[0];
+        assert_eq!(files.names, ["posterior_beast.trees"]);
+        assert_eq!(files.columns[2].values, [Some(8.0)]);
+        assert!(
+            data.overview
+                .iter()
+                .any(|(k, v)| k == "Platform" && v.contains("threads"))
+        );
+    }
+
+    #[test]
+    fn test_tree_infer_report() {
+        let data = SummaryData::from_path(Path::new(TREE_INFER)).expect("Failed reading fixture");
+        assert_eq!(data.kind, "Tree inference");
+        assert_eq!(data.tables[0].names, ["dna_6taxa", "dna_locus2"]);
+        assert_eq!(data.tables[0].columns[2].values, [Some(60.0), Some(25.0)]);
+        assert_eq!(data.charts[0].values.iter().sum::<f64>(), 2.0);
+    }
+
+    #[test]
+    fn test_tree_distance_report() {
+        let data =
+            SummaryData::from_path(Path::new(TREE_DISTANCE)).expect("Failed reading fixture");
+        assert_eq!(data.kind, "Tree distance");
+        assert_eq!(data.tables[0].names, ["RF", "NRF", "WRF", "KF"]);
+        assert_eq!(data.charts.len(), 4);
+        assert_eq!(data.charts[0].values.iter().sum::<f64>(), 45.0);
+        assert_eq!(data.charts[0].labels[0], "0-0.5");
+    }
+
+    #[test]
+    fn test_runtime() {
+        assert_eq!(runtime(12), "12 ms");
+        assert_eq!(runtime(1_500), "1.5 s");
+        assert_eq!(runtime(125_000), "2 min 5 s");
+        assert_eq!(short_number(0.050), "0.05");
+        assert_eq!(short_number(2.0), "2");
     }
 
     #[test]

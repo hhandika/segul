@@ -29,7 +29,9 @@ use crate::parser::tree::{
     read_single_tree_at,
 };
 use crate::report::spec::{TaskKind, TreeSummaryParams, canonical};
-use crate::report::stats::{TreeSummaryFileStats, TreeSummaryStats};
+use crate::report::stats::{
+    TOP_TOPOLOGIES, TopologyFrequency, TreeSummaryFileStats, TreeSummaryStats, ValueHistogram,
+};
 use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
 use crate::writer::tree::{TreeWriteOptions, TreeWriter};
 
@@ -1224,6 +1226,17 @@ fn build_summary_stats(
         Some(idx)
     };
     let map_topology_frequency = topologies.first().map(|t| t.frequency);
+    let support_histogram =
+        (!supports.is_empty()).then(|| ValueHistogram::fixed(&supports, 0.0, 0.1, 10));
+    let top_topologies = topologies
+        .iter()
+        .take(TOP_TOPOLOGIES)
+        .map(|t| TopologyFrequency {
+            rank: t.rank,
+            frequency: t.frequency,
+            cumulative_frequency: t.cumulative_frequency,
+        })
+        .collect();
 
     TreeSummaryStats {
         files,
@@ -1244,6 +1257,8 @@ fn build_summary_stats(
         tree_height,
         mcc_log_score,
         per_file,
+        support_histogram,
+        top_topologies,
     }
 }
 
@@ -1336,6 +1351,11 @@ mod tests {
         assert_eq!(mrc.stats.summary_internal_nodes, 3);
         assert_eq!(mrc.stats.unique_topologies, 2);
         assert_approx_eq!(mrc.stats.map_topology_frequency.unwrap(), 0.7, 1e-9);
+        let support = mrc.stats.support_histogram.as_ref().unwrap();
+        assert_eq!(support.counts.len(), 10);
+        assert_eq!(support.counts.iter().sum::<usize>(), 3);
+        assert_eq!(mrc.stats.top_topologies.len(), 2);
+        assert_approx_eq!(mrc.stats.top_topologies[0].frequency, 0.7, 1e-9);
 
         // MRE, MCC, MAP all pick the 70% topology with 3 internal nodes
         for method in [SummaryMethod::Mre, SummaryMethod::Mcc, SummaryMethod::Map] {

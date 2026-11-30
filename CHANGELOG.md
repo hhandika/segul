@@ -24,6 +24,7 @@ New Features:
 - `segul read summary` automatically pairs R1/R2 files (`pairs.csv` and `ReadReport::pairs`) to check read-count sync and R2 quality drop, computes run-level pooling balance (median depth, P90/P10 ratio, CV, Gini, low-yield dropouts) and cohort-relative robust outliers (`ReadReport::cohort`), and adds `--qc-profile` (`auto`, `short-wgs`, `amplicon`, `long-ont`, `long-hifi`) for technology- and library-aware QC checks.
 - `segul view summary` adds a `Cohort` tab (depth balance, R1/R2 pair consistency, cohort outliers), an `r` toggle between absolute (bp) and relative (0-100%) read positions, Expected Errors and Quality-by-Length charts, and profile-aware QC checks.
 - `segul view summary` shows read reports like the SEGUI read viewer.
+- `segul view summary` opens `tree summary`, `tree infer`, and `tree distance` reports with charts of clade support, top topologies, consistency index, tree length, and pairwise distances, and shows counts for other reports. The overview also lists the SEGUL core version, run time, and platform.
 - `segul contig summary` also writes `contig-report.json` with totals across samples, per-sample statistics, and contig length distributions. Open it with `segul view summary`.
 - The contig summary CSV adds N count, unknown characters, and contig length SD as the last columns.
 - `segul partition convert` and `segul align split` now support merged and multi-range partitions (e.g., PartitionFinder `1-100, 201-300` or `1-100 201-300`), arbitrary site strides (`start-end\step`), NEXUS `charpartition` model assignments and charset merges (such as IQ-TREE `best_scheme.nex`), NEXUS `[comments]`, multi-line statements, `#` comments, and single-site ranges.
@@ -74,6 +75,7 @@ Performance:
 
 Library Changes:
 
+- `TreeSummaryStats` adds `support_histogram` and `top_topologies`, and `TreeDistanceMetricSummary` adds a per-metric `histogram`, using the new `ValueHistogram` type. The fields are optional in `report.json`, so older reports still load.
 - Added `segul_core::core::tree::distance` (`TreeDistance`, `TreeDistanceOptions`, `TreeDistanceMetric`, `TreeDistanceMode`, `TreeMatrixDiagonal`, `compute_tree_distances`, `compute_tree_distances_with_compute`, `compute_target_distances`, `compute_two_set_distances`), `ComputeBackend::tree_split_distances` + `segul_gpu::kernels::tree_distance`, `segul_core::plot::tree` (`TreeDistancePlot`, `plot_tree_distance`), and `TaskKind::TreeDistance` / `TreeDistanceParams` / `TreeDistanceStats` under the `tree` feature, plus `stats::distance::MatrixTriangle`.
 - Added `segul_core::core::tree::summary::TreeSubsample` and the `TreeDistanceOptions::subsample` field, recorded as `subsample` in `TreeDistanceParams` and `trees_thinned` in `TreeDistanceStats`.
 - `TreeConversion::with_progress` and `TreeEstimation::with_progress` report progress per file and can cancel a run, like the other tasks.

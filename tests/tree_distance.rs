@@ -65,6 +65,15 @@ fn test_tree_distance_all_vs_all_metrics_long_plot_and_replay() {
     assert_eq!(stats.trees_a, 10);
     assert!(!stats.rooted);
     assert_eq!(stats.metrics.len(), 4);
+    for metric in &stats.metrics {
+        let defined = metric.pairs - metric.undefined_pairs;
+        let histogram = metric
+            .histogram
+            .as_ref()
+            .expect("Missing distance histogram");
+        assert!(histogram.counts.len() <= 20);
+        assert_eq!(histogram.counts.iter().sum::<usize>(), defined);
+    }
 
     utils::segul(tmp.path())
         .args(["report", "verify"])

@@ -1,0 +1,206 @@
+{
+  "schema_version": 2,
+  "kind": "tree.distance",
+  "run": {
+    "segul_core_version": "0.25.0",
+    "frontend": {
+      "name": "segul-cli",
+      "version": "0.25.0"
+    },
+    "timestamp_utc": "2026-11-30T01:29:43Z",
+    "elapsed_ms": 2,
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64",
+      "threads": 24
+    },
+    "checksum_mode": "none"
+  },
+  "inputs": {
+    "source_mode": "files",
+    "base_dir": "tests/files/trees",
+    "primary": [
+      {
+        "path": "bootstrap_unrooted.nwk",
+        "size_bytes": 570
+      }
+    ]
+  },
+  "parameters": {
+    "allow_partial_taxa": false,
+    "burnin": "0",
+    "diagonal": "zero",
+    "input_format": "auto",
+    "long_format": false,
+    "metrics": [
+      "rf",
+      "nrf",
+      "wrf",
+      "kf"
+    ],
+    "mode": "all-vs-all",
+    "prefix": null,
+    "rooted_mode": "auto",
+    "subsample": "none",
+    "triangle": "full"
+  },
+  "outputs": {
+    "output_dir": "dist",
+    "files": [
+      {
+        "role": "matrix_kf",
+        "path": "tree_distance_kf.csv",
+        "size_bytes": 1323
+      },
+      {
+        "role": "matrix_nrf",
+        "path": "tree_distance_nrf.csv",
+        "size_bytes": 1323
+      },
+      {
+        "role": "matrix_rf",
+        "path": "tree_distance_rf.csv",
+        "size_bytes": 623
+      },
+      {
+        "role": "summary",
+        "path": "tree_distance_summary.csv",
+        "size_bytes": 404
+      },
+      {
+        "role": "matrix_wrf",
+        "path": "tree_distance_wrf.csv",
+        "size_bytes": 1323
+      }
+    ]
+  },
+  "statistics": {
+    "allow_partial_taxa": false,
+    "files_a": 1,
+    "files_b": 0,
+    "mean_shared_taxa": 6.0,
+    "metrics": [
+      {
+        "histogram": {
+          "bin_width": 0.5,
+          "counts": [
+            12,
+            0,
+            0,
+            0,
+            5,
+            0,
+            0,
+            0,
+            28
+          ],
+          "start": 0.0
+        },
+        "max": 4.0,
+        "mean": 2.7111111111111112,
+        "median": 4.0,
+        "metric": "rf",
+        "min": 0.0,
+        "pairs": 45,
+        "sd": 1.7661234156173566,
+        "undefined_pairs": 0
+      },
+      {
+        "histogram": {
+          "bin_width": 0.05,
+          "counts": [
+            12,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            28
+          ],
+          "start": 0.0
+        },
+        "max": 0.6666666666666666,
+        "mean": 0.4518518518518519,
+        "median": 0.6666666666666666,
+        "metric": "nrf",
+        "min": 0.0,
+        "pairs": 45,
+        "sd": 0.294353902602893,
+        "undefined_pairs": 0
+      },
+      {
+        "histogram": {
+          "bin_width": 0.05,
+          "counts": [
+            12,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            5,
+            0,
+            0,
+            0,
+            0,
+            0,
+            0,
+            4,
+            24
+          ],
+          "start": 0.0
+        },
+        "max": 0.8,
+        "mean": 0.5422222222222225,
+        "median": 0.8,
+        "metric": "wrf",
+        "min": 0.0,
+        "pairs": 45,
+        "sd": 0.35322468312347155,
+        "undefined_pairs": 0
+      },
+      {
+        "histogram": {
+          "bin_width": 0.05,
+          "counts": [
+            12,
+            0,
+            0,
+            0,
+            5,
+            0,
+            0,
+            4,
+            24
+          ],
+          "start": 0.0
+        },
+        "max": 0.4,
+        "mean": 0.27380906280224826,
+        "median": 0.4,
+        "metric": "kf",
+        "min": 0.0,
+        "pairs": 45,
+        "sd": 0.1736170597196701,
+        "undefined_pairs": 0
+      }
+    ],
+    "mode": "all-vs-all",
+    "ntax": 6,
+    "rooted": false,
+    "trees_a": 10,
+    "trees_b": 0,
+    "trees_burned_in": 0,
+    "trees_thinned": 0,
+    "union_ntax": 6
+  }
+}

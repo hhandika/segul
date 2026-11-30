@@ -1,0 +1,130 @@
+{
+  "schema_version": 2,
+  "kind": "tree.summary",
+  "run": {
+    "segul_core_version": "0.25.0",
+    "frontend": {
+      "name": "segul-cli",
+      "version": "0.25.0"
+    },
+    "timestamp_utc": "2026-11-30T01:29:43Z",
+    "elapsed_ms": 2,
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64",
+      "threads": 24
+    },
+    "checksum_mode": "none"
+  },
+  "inputs": {
+    "source_mode": "files",
+    "base_dir": "tests/files/trees",
+    "primary": [
+      {
+        "path": "posterior_beast.trees",
+        "size_bytes": 1308
+      }
+    ]
+  },
+  "parameters": {
+    "allow_partial_taxa": false,
+    "branch_lengths": "mean",
+    "burnin": "20%",
+    "gzip": false,
+    "hpd_level": 0.95,
+    "input_format": "auto",
+    "mcc_scoring": "log-product",
+    "method": "mcc",
+    "min_clade_prob": 0.0,
+    "outgroup": null,
+    "output_format": "newick",
+    "prefix": null,
+    "rooted_mode": "auto",
+    "rooting": "none",
+    "strip_annotations": false,
+    "summarize_annotations": true,
+    "support_format": "proportion",
+    "support_placement": "auto",
+    "translate": true
+  },
+  "outputs": {
+    "output_dir": "sum",
+    "files": [
+      {
+        "role": "tree",
+        "path": "tree_summary.nwk",
+        "size_bytes": 936
+      },
+      {
+        "role": "clades",
+        "path": "tree_summary_clades.csv",
+        "size_bytes": 555
+      },
+      {
+        "role": "topologies",
+        "path": "tree_summary_topologies.csv",
+        "size_bytes": 102
+      }
+    ]
+  },
+  "statistics": {
+    "credible_set_95_topologies": 3,
+    "files": 1,
+    "map_topology_frequency": 0.625,
+    "mcc_log_score": -0.6035350218702582,
+    "mean_support": 0.75,
+    "median_support": 0.75,
+    "method": "mcc",
+    "ntax": 4,
+    "per_file": [
+      {
+        "path": "tests/files/trees/posterior_beast.trees",
+        "trees_burned_in": 2,
+        "trees_read": 10,
+        "trees_retained": 8
+      }
+    ],
+    "rooted": true,
+    "summary_internal_nodes": 2,
+    "support_histogram": {
+      "bin_width": 0.1,
+      "counts": [
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        1,
+        0,
+        1,
+        0
+      ],
+      "start": 0.0
+    },
+    "top_topologies": [
+      {
+        "cumulative_frequency": 0.625,
+        "frequency": 0.625,
+        "rank": 1
+      },
+      {
+        "cumulative_frequency": 0.875,
+        "frequency": 0.25,
+        "rank": 2
+      },
+      {
+        "cumulative_frequency": 1.0,
+        "frequency": 0.125,
+        "rank": 3
+      }
+    ],
+    "tree_height": 3.0,
+    "tree_length": 9.057142857142857,
+    "trees_burned_in": 2,
+    "trees_read": 10,
+    "trees_summarized": 8,
+    "union_ntax": 4,
+    "unique_topologies": 3
+  }
+}

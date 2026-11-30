@@ -27,11 +27,13 @@ use crate::helper::progress::{self, ProgressReporter};
 use crate::helper::utils;
 use crate::parser::tree::{Tree, TreeFmt};
 use crate::report::spec::{TaskKind, TreeDistanceParams, canonical};
-use crate::report::stats::{TreeDistanceMetricSummary, TreeDistanceStats};
+use crate::report::stats::{TreeDistanceMetricSummary, TreeDistanceStats, ValueHistogram};
 use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
 use crate::stats::distance::MatrixTriangle;
 
 const DEFAULT_PREFIX: &str = "tree_distance";
+/// Most bars in each metric's distance histogram.
+const METRIC_BINS: usize = 20;
 
 /// Phylogenetic tree distance metric.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -755,6 +757,7 @@ pub(crate) fn build_stats(
                 mean: summary.mean,
                 median: summary.median,
                 sd: summary.sd,
+                histogram: ValueHistogram::of(&values, METRIC_BINS),
             }
         })
         .collect();

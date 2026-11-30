@@ -241,7 +241,7 @@ pub(crate) struct ViewSummaryArgs {
         long = "input",
         value_name = "REPORT",
         help = "report.json (or legacy alignment-report.json, read-report.json, \
-        distance-report.json, contig-report.json) from a SEGUL summary run"
+        distance-report.json, contig-report.json) from a SEGUL run"
     )]
     pub(crate) input: PathBuf,
     #[arg(

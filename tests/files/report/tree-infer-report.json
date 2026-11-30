@@ -1,0 +1,104 @@
+{
+  "schema_version": 2,
+  "kind": "tree.infer",
+  "run": {
+    "segul_core_version": "0.25.0",
+    "frontend": {
+      "name": "segul-cli",
+      "version": "0.25.0"
+    },
+    "timestamp_utc": "2026-11-30T01:29:50Z",
+    "elapsed_ms": 5,
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64",
+      "threads": 24
+    },
+    "checksum_mode": "none"
+  },
+  "inputs": {
+    "source_mode": "files",
+    "base_dir": "tests/files/tree_estimate",
+    "primary": [
+      {
+        "path": "dna_6taxa.fas",
+        "size_bytes": 222
+      },
+      {
+        "path": "dna_locus2.nex",
+        "size_bytes": 211
+      }
+    ]
+  },
+  "parameters": {
+    "bootstrap": 10,
+    "datatype": "dna",
+    "gap_mode": "missing",
+    "gzip": false,
+    "input_format": "auto",
+    "method": "parsimony",
+    "model": null,
+    "mp_branch_lengths": "acctran",
+    "outgroup": null,
+    "output_format": "newick",
+    "parsimony_search": "auto",
+    "prefix": null,
+    "replicates": 10,
+    "rooting": "none",
+    "seed": 42,
+    "single_file": false,
+    "swap": "tbr",
+    "translate": true
+  },
+  "outputs": {
+    "output_dir": "inf",
+    "files": [
+      {
+        "role": "tree",
+        "path": "dna_6taxa.nwk",
+        "size_bytes": 76
+      },
+      {
+        "role": "tree",
+        "path": "dna_locus2.nwk",
+        "size_bytes": 85
+      },
+      {
+        "role": "summary",
+        "path": "tree_infer_summary.csv",
+        "size_bytes": 317
+      }
+    ]
+  },
+  "statistics": {
+    "entries": [
+      {
+        "bootstrap_replicates": 10,
+        "ci": 0.9666666666666667,
+        "locus": "dna_6taxa",
+        "nchar": 32,
+        "ntax": 6,
+        "parsimony_score": 60,
+        "ri": 0.9655172413793104,
+        "rooted": false,
+        "tree_length": 1.875,
+        "undefined_pairs": 0
+      },
+      {
+        "bootstrap_replicates": 10,
+        "ci": 0.96,
+        "locus": "dna_locus2",
+        "nchar": 24,
+        "ntax": 4,
+        "parsimony_score": 25,
+        "ri": 0.9583333333333334,
+        "rooted": false,
+        "tree_length": 1.0416666666666667,
+        "undefined_pairs": 0
+      }
+    ],
+    "files": 2,
+    "method": "parsimony",
+    "trees_written": 2
+  }
+}

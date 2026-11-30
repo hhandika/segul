@@ -242,6 +242,84 @@ pub struct TreeSummaryStats {
     pub tree_height: Option<f64>,
     pub mcc_log_score: Option<f64>,
     pub per_file: Vec<TreeSummaryFileStats>,
+    /// Support of the summary tree's internal nodes, from 0 to 1.
+    #[serde(default)]
+    pub support_histogram: Option<ValueHistogram>,
+    /// Most frequent topologies, up to [`TOP_TOPOLOGIES`].
+    #[serde(default)]
+    pub top_topologies: Vec<TopologyFrequency>,
+}
+
+/// Most topologies kept in [`TreeSummaryStats::top_topologies`].
+pub const TOP_TOPOLOGIES: usize = 20;
+
+/// Share of trees with one topology, in rank order.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TopologyFrequency {
+    pub rank: usize,
+    pub frequency: f64,
+    pub cumulative_frequency: f64,
+}
+
+/// Counts of values in bins of equal width, the first starting at `start`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ValueHistogram {
+    pub start: f64,
+    pub bin_width: f64,
+    pub counts: Vec<usize>,
+}
+
+impl ValueHistogram {
+    /// `bins` bins of `bin_width` from `start`. Values below the first bin
+    /// are counted in it and values beyond the last in the last.
+    pub fn fixed(values: &[f64], start: f64, bin_width: f64, bins: usize) -> Self {
+        let mut counts = vec![0; bins.max(1)];
+        let last = counts.len() - 1;
+        for &value in values.iter().filter(|v| v.is_finite()) {
+            let bin = ((value - start) / bin_width).floor().max(0.0) as usize;
+            counts[bin.min(last)] += 1;
+        }
+        Self {
+            start,
+            bin_width,
+            counts,
+        }
+    }
+
+    /// At most `max_bins` bins of a round width (1, 2, or 5 times a power
+    /// of ten) covering every finite value. `None` without finite values.
+    pub fn of(values: &[f64], max_bins: usize) -> Option<Self> {
+        let finite = || values.iter().copied().filter(|v| v.is_finite());
+        let min = finite().reduce(f64::min)?;
+        let max = finite().reduce(f64::max)?;
+        let max_bins = max_bins.max(1);
+        let width = round_step((max - min) / max_bins as f64);
+        let mut start = (min / width).floor() * width;
+        let mut bins = (((max - start) / width).floor() as usize + 1).max(1);
+        // Rounding can leave one bin too many; widen to the next step.
+        let width = if bins > max_bins {
+            let wider = round_step(width * 1.000_001);
+            start = (min / wider).floor() * wider;
+            bins = ((max - start) / wider).floor() as usize + 1;
+            wider
+        } else {
+            width
+        };
+        Some(Self::fixed(values, start, width, bins.min(max_bins)))
+    }
+}
+
+/// The smallest of 1, 2, or 5 times a power of ten that is at least `raw`.
+fn round_step(raw: f64) -> f64 {
+    if raw <= 0.0 || !raw.is_finite() {
+        return 1.0;
+    }
+    let scale = 10_f64.powf(raw.log10().floor());
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|s| s * scale)
+        .find(|&s| s >= raw)
+        .unwrap_or(10.0 * scale)
 }
 
 /// Summary statistics for a single tree distance metric.
@@ -255,6 +333,9 @@ pub struct TreeDistanceMetricSummary {
     pub mean: Option<f64>,
     pub median: Option<f64>,
     pub sd: Option<f64>,
+    /// Distances of defined pairs.
+    #[serde(default)]
+    pub histogram: Option<ValueHistogram>,
 }
 
 /// Summary statistics recorded inside `report.json` for `tree.distance`.
@@ -286,4 +367,45 @@ pub struct TaskCounts {
     pub items_processed: Option<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub items_skipped: Option<usize>,
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_fixed_histogram() {
+        let h = ValueHistogram::fixed(&[0.0, 0.05, 0.95, 1.0, f64::NAN], 0.0, 0.1, 10);
+        assert_eq!(h.counts.len(), 10);
+        assert_eq!(h.counts[0], 2);
+        assert_eq!(h.counts[9], 2);
+        assert_eq!(h.counts.iter().sum::<usize>(), 4);
+    }
+
+    #[test]
+    fn test_round_histogram() {
+        let values: Vec<f64> = (0..=37).map(f64::from).collect();
+        let h = ValueHistogram::of(&values, 20).unwrap();
+        assert!(h.counts.len() <= 20);
+        assert_eq!(h.bin_width, 2.0);
+        assert_eq!(h.start, 0.0);
+        assert_eq!(h.counts.iter().sum::<usize>(), values.len());
+        let single = ValueHistogram::of(&[4.0, 4.0], 20).unwrap();
+        assert_eq!(single.counts, vec![2]);
+        assert!(ValueHistogram::of(&[f64::NAN], 20).is_none());
+    }
+
+    #[test]
+    fn test_old_tree_stats() {
+        let json = r#"{"files":1,"trees_read":2,"trees_burned_in":0,
+            "trees_summarized":2,"unique_topologies":1,
+            "credible_set_95_topologies":1,"map_topology_frequency":1.0,
+            "ntax":4,"union_ntax":4,"rooted":false,"method":"majority",
+            "summary_internal_nodes":1,"mean_support":1.0,
+            "median_support":1.0,"tree_length":null,"tree_height":null,
+            "mcc_log_score":null,"per_file":[]}"#;
+        let stats: TreeSummaryStats = serde_json::from_str(json).unwrap();
+        assert!(stats.support_histogram.is_none());
+        assert!(stats.top_topologies.is_empty());
+    }
 }
