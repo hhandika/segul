@@ -266,6 +266,9 @@ pub struct TreeDistanceStats {
     pub trees_a: usize,
     pub trees_b: usize,
     pub trees_burned_in: usize,
+    /// Trees dropped by thinning or sampling after burn-in.
+    #[serde(default)]
+    pub trees_thinned: usize,
     pub ntax: usize,
     pub union_ntax: usize,
     pub rooted: bool,

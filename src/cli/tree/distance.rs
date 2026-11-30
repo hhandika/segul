@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use segul_core::compute::DevicePreference;
 use segul_core::core::tree::distance::{TreeDistance, TreeDistanceOptions, parse_metric_selection};
-use segul_core::core::tree::summary::RootedMode;
+use segul_core::core::tree::summary::{RootedMode, TreeSubsample};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
 use segul_core::plot::tree::plot_tree_distance;
 use segul_core::report::ReportContext;
@@ -63,6 +63,14 @@ impl<'a> TreeDistanceParser<'a> {
         log::info!("{:18}: {}", "Input format", input_fmt);
         let metric_labels: Vec<&str> = metrics.iter().map(|m| m.label()).collect();
         log::info!("{:18}: {}", "Metrics", metric_labels.join(", "));
+        let subsample = match (self.args.thin, self.args.sample) {
+            (Some(n), _) => TreeSubsample::Every(n),
+            (None, Some(n)) => TreeSubsample::Count(n),
+            (None, None) => TreeSubsample::None,
+        };
+        if subsample != TreeSubsample::None {
+            log::info!("{:18}: {}", "Subsample", subsample);
+        }
         log::info!("{:18}: {}\n", "Task", "Phylogenetic tree distance");
 
         self.check_output_dir_exist(&self.args.output, self.args.io.force);
@@ -80,6 +88,7 @@ impl<'a> TreeDistanceParser<'a> {
             target_tree: self.args.target.clone(),
             against_paths,
             burnin: self.args.burnin,
+            subsample,
             rooted_mode,
             allow_partial_taxa: self.args.allow_partial_taxa,
             triangle: self.args.triangle,

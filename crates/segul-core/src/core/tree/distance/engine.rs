@@ -9,12 +9,12 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 
 use crate::compute::{ComputeBackend, TreePairSplitResult};
-use crate::core::tree::summary::BurninSpec;
 use crate::core::tree::summary::bitset::{
     CladeBitsArena, ZobristTable, canonicalize_for_mask, canonicalize_unrooted, first_set_bit,
     popcount, set_bit,
 };
 use crate::core::tree::summary::engine::{compute_burnin_skip, resolve_rootedness};
+use crate::core::tree::summary::{BurninSpec, TreeSubsample};
 use crate::helper::progress::{self, ProgressReporter};
 use crate::parser::tree::{
     NodeId, ParseOptions, TaxonTable, Tree, TreeFmt, count_trees_file, parse_tree_file,
@@ -27,6 +27,9 @@ use super::{
 };
 
 const CHUNK_SIZE: usize = 512;
+
+/// Upper bound on pairs held in memory (~10,000 trees all-vs-all).
+const MAX_TREE_PAIRS: u128 = 50_000_000;
 
 /// Loaded tree item with its metadata before split extraction.
 struct LoadedTree {
@@ -66,8 +69,14 @@ pub(crate) fn compute_from_files(
         ..Default::default()
     };
 
-    let (loaded_a, burned_a) =
-        load_trees_from_files(files_a, input_fmt, options.burnin, &parse_opts, progress)?;
+    let (loaded_a, burned_a, thinned_a) = load_trees_from_files(
+        files_a,
+        input_fmt,
+        options.burnin,
+        options.subsample,
+        &parse_opts,
+        progress,
+    )?;
     if loaded_a.is_empty() {
         bail!("No trees retained after burn-in for tree distance computation");
     }
@@ -89,6 +98,7 @@ pub(crate) fn compute_from_files(
             files_a.len(),
             1,
             burned_a,
+            thinned_a,
             all_a,
             all_b,
             options,
@@ -97,8 +107,14 @@ pub(crate) fn compute_from_files(
     }
 
     if !files_b.is_empty() {
-        let (loaded_b, burned_b) =
-            load_trees_from_files(files_b, input_fmt, options.burnin, &parse_opts, progress)?;
+        let (loaded_b, burned_b, thinned_b) = load_trees_from_files(
+            files_b,
+            input_fmt,
+            options.burnin,
+            options.subsample,
+            &parse_opts,
+            progress,
+        )?;
         if loaded_b.is_empty() {
             bail!("No comparison trees retained after burn-in");
         }
@@ -107,6 +123,7 @@ pub(crate) fn compute_from_files(
             files_a.len(),
             files_b.len(),
             burned_a + burned_b,
+            thinned_a + thinned_b,
             loaded_a,
             loaded_b,
             options,
@@ -119,6 +136,7 @@ pub(crate) fn compute_from_files(
         files_a.len(),
         0,
         burned_a,
+        thinned_a,
         loaded_a,
         Vec::new(),
         options,
@@ -138,6 +156,7 @@ pub(crate) fn compute_in_memory_all_vs_all(
     let loaded_a = wrap_in_memory_trees(trees, "tree");
     compute_loaded(
         TreeDistanceMode::AllVsAll,
+        0,
         0,
         0,
         0,
@@ -177,6 +196,7 @@ pub(crate) fn compute_in_memory_target(
         0,
         0,
         0,
+        0,
         loaded_a,
         loaded_b,
         options,
@@ -198,6 +218,7 @@ pub(crate) fn compute_in_memory_two_set(
     let loaded_b = wrap_in_memory_trees(trees_b, "setB");
     compute_loaded(
         TreeDistanceMode::TwoSet,
+        0,
         0,
         0,
         0,
@@ -239,12 +260,14 @@ fn load_trees_from_files(
     files: &[PathBuf],
     input_fmt: TreeFmt,
     burnin: BurninSpec,
+    subsample: TreeSubsample,
     parse_opts: &ParseOptions,
     progress: Option<&dyn ProgressReporter>,
-) -> Result<(Vec<LoadedTree>, usize)> {
+) -> Result<(Vec<LoadedTree>, usize, usize)> {
     let single_file = files.len() == 1;
     let mut loaded = Vec::new();
     let mut total_burned = 0usize;
+    let mut total_thinned = 0usize;
     let mut used_labels = HashSet::new();
 
     for path in files {
@@ -260,6 +283,8 @@ fn load_trees_from_files(
         let skip = compute_burnin_skip(total, burnin)?;
         total_burned += skip;
         let retained_count = total - skip;
+        let kept_count = subsample.kept_count(retained_count);
+        total_thinned += retained_count - kept_count;
         let stem = file_stem_label(path);
         let source_str = path.to_string_lossy().into_owned();
 
@@ -272,13 +297,16 @@ fn load_trees_from_files(
             progress,
             |offset, trees| {
                 for (i, tree) in trees.into_iter().enumerate() {
+                    if !subsample.keeps(offset + i, retained_count) {
+                        continue;
+                    }
                     let orig_idx = skip + offset + i + 1;
                     let base = format_tree_label(
                         &stem,
                         tree.metadata.name.as_deref(),
                         orig_idx,
                         single_file,
-                        retained_count,
+                        kept_count,
                     );
                     let label = disambiguate_label(&base, &mut used_labels);
                     loaded.push(LoadedTree {
@@ -299,7 +327,7 @@ fn load_trees_from_files(
         }
     }
 
-    Ok((loaded, total_burned))
+    Ok((loaded, total_burned, total_thinned))
 }
 
 fn file_stem_label(path: &Path) -> String {
@@ -359,6 +387,7 @@ fn compute_loaded(
     files_a: usize,
     files_b: usize,
     trees_burned_in: usize,
+    trees_thinned: usize,
     loaded_a: Vec<LoadedTree>,
     loaded_b: Vec<LoadedTree>,
     options: &TreeDistanceOptions,
@@ -373,6 +402,7 @@ fn compute_loaded(
             n_a
         );
     }
+    check_pair_limit(mode, n_a, n_b)?;
     let labels_a: Vec<String> = loaded_a.iter().map(|t| t.meta.label.clone()).collect();
     let entries_a: Vec<TreeEntryMeta> = loaded_a.iter().map(|t| t.meta.clone()).collect();
     let labels_b: Vec<String> = match mode {
@@ -502,6 +532,7 @@ fn compute_loaded(
             trees_a: n_a,
             trees_b: n_b,
             trees_burned_in,
+            trees_thinned,
             ntax: if identical_taxa {
                 ntax_first
             } else {
@@ -524,6 +555,54 @@ fn compute_loaded(
         pairs,
         stats,
     })
+}
+
+/// Number of tree pairs compared in `mode`.
+fn count_pairs(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> u128 {
+    let (n_a, n_b) = (n_a as u128, n_b as u128);
+    match mode {
+        TreeDistanceMode::AllVsAll => n_a * n_a.saturating_sub(1) / 2,
+        TreeDistanceMode::Target => n_a,
+        TreeDistanceMode::TwoSet => n_a * n_b,
+    }
+}
+
+/// Fail early when the pair count would exhaust memory. Allocation failure
+/// aborts the process, which also takes down GUI frontends.
+fn check_pair_limit(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> Result<()> {
+    let pairs = count_pairs(mode, n_a, n_b);
+    if pairs <= MAX_TREE_PAIRS {
+        return Ok(());
+    }
+    let bytes_per_pair = (std::mem::size_of::<(usize, usize)>()
+        + std::mem::size_of::<TreePairSplitResult>()
+        + std::mem::size_of::<TreePairDistance>()) as u128;
+    let gb = (pairs * bytes_per_pair) as f64 / 1e9;
+    let hint = match mode {
+        TreeDistanceMode::AllVsAll => format!(
+            "Keep at most {} trees with --sample, --thin, or --burnin, \
+             or compare against a target tree (--target)",
+            max_all_vs_all_trees()
+        ),
+        _ => "Reduce the number of trees with --sample, --thin, or --burnin".to_string(),
+    };
+    bail!(
+        "Too many tree pairs to compare: {} pairs would need about {:.0} GB of memory \
+         (limit {} pairs). {}",
+        pairs,
+        gb,
+        MAX_TREE_PAIRS,
+        hint
+    );
+}
+
+/// Largest tree count whose all-vs-all pairs fit within [`MAX_TREE_PAIRS`].
+fn max_all_vs_all_trees() -> u128 {
+    let mut n = ((1.0 + (1.0 + 8.0 * MAX_TREE_PAIRS as f64).sqrt()) / 2.0) as u128;
+    while n * n.saturating_sub(1) / 2 > MAX_TREE_PAIRS {
+        n -= 1;
+    }
+    n
 }
 
 fn build_pair_indices(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> Vec<(usize, usize)> {
@@ -1390,6 +1469,15 @@ mod tests {
         assert_eq!(two_res.pairs.len(), 2);
         assert_approx_eq!(two_res.pairs[0].rf.unwrap(), 0.0);
         assert_approx_eq!(two_res.pairs[1].rf.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn test_pair_limit() {
+        assert!(check_pair_limit(TreeDistanceMode::AllVsAll, 10_000, 0).is_ok());
+        assert!(check_pair_limit(TreeDistanceMode::Target, 100_001, 1).is_ok());
+        let err = check_pair_limit(TreeDistanceMode::AllVsAll, 100_001, 0).unwrap_err();
+        assert!(err.to_string().contains("5000050000 pairs"));
+        assert!(check_pair_limit(TreeDistanceMode::TwoSet, 100_000, 1_000).is_err());
     }
 
     #[test]

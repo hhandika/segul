@@ -22,7 +22,7 @@ use anyhow::{Context, Result, bail};
 use colored::Colorize;
 
 use crate::compute::{ComputeBackend, default_compute_backend};
-use crate::core::tree::summary::{BurninSpec, RootedMode};
+use crate::core::tree::summary::{BurninSpec, RootedMode, TreeSubsample};
 use crate::helper::progress::{self, ProgressReporter};
 use crate::helper::utils;
 use crate::parser::tree::{Tree, TreeFmt};
@@ -213,6 +213,8 @@ pub struct TreeDistanceOptions {
     pub target_tree: Option<PathBuf>,
     pub against_paths: Vec<PathBuf>,
     pub burnin: BurninSpec,
+    /// Per-file subsampling after burn-in (tree files only).
+    pub subsample: TreeSubsample,
     pub rooted_mode: RootedMode,
     pub allow_partial_taxa: bool,
     pub triangle: MatrixTriangle,
@@ -227,6 +229,7 @@ impl Default for TreeDistanceOptions {
             target_tree: None,
             against_paths: Vec::new(),
             burnin: BurninSpec::Count(0),
+            subsample: TreeSubsample::None,
             rooted_mode: RootedMode::Auto,
             allow_partial_taxa: false,
             triangle: MatrixTriangle::Full,
@@ -472,6 +475,7 @@ impl<'a> TreeDistance<'a> {
                 .map(|m| m.canonical_str().to_string())
                 .collect(),
             burnin: self.options.burnin.to_string(),
+            subsample: self.options.subsample.canonical_string(),
             rooted_mode: self.options.rooted_mode.canonical_str().to_string(),
             allow_partial_taxa: self.options.allow_partial_taxa,
             triangle: canonical::matrix_triangle(self.options.triangle).to_string(),
@@ -634,6 +638,13 @@ impl<'a> TreeDistance<'a> {
         if stats.trees_b > 0 {
             log::info!("{:18}: {}", "Trees (B)", utils::fmt_num(&stats.trees_b));
         }
+        if stats.trees_thinned > 0 {
+            log::info!(
+                "{:18}: {}",
+                "Trees thinned",
+                utils::fmt_num(&stats.trees_thinned)
+            );
+        }
         log::info!("{:18}: {}", "Rooted", stats.rooted);
         log::info!("{:18}: {}", "Output dir", output.display());
         log::info!("{:18}: {}", "Summary", files_out.summary.display());
@@ -695,6 +706,7 @@ fn validate_options(options: &TreeDistanceOptions, in_memory: bool) -> Result<()
     if options.metrics.is_empty() {
         bail!("At least one tree distance metric must be selected");
     }
+    options.subsample.validate()?;
     if !in_memory && options.target_tree.is_some() && !options.against_paths.is_empty() {
         bail!("--target and --against cannot be used together");
     }
@@ -709,6 +721,7 @@ pub(crate) struct StatsContext {
     pub(crate) trees_a: usize,
     pub(crate) trees_b: usize,
     pub(crate) trees_burned_in: usize,
+    pub(crate) trees_thinned: usize,
     pub(crate) ntax: usize,
     pub(crate) union_ntax: usize,
     pub(crate) rooted: bool,
@@ -753,6 +766,7 @@ pub(crate) fn build_stats(
         trees_a: ctx.trees_a,
         trees_b: ctx.trees_b,
         trees_burned_in: ctx.trees_burned_in,
+        trees_thinned: ctx.trees_thinned,
         ntax: ctx.ntax,
         union_ntax: ctx.union_ntax,
         rooted: ctx.rooted,

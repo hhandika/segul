@@ -634,6 +634,8 @@ pub struct TreeDistanceParams {
     pub mode: String,
     pub metrics: Vec<String>,
     pub burnin: String,
+    #[serde(default)]
+    pub subsample: String,
     pub rooted_mode: String,
     pub allow_partial_taxa: bool,
     pub triangle: String,

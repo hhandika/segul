@@ -274,3 +274,41 @@ fn test_tree_distance_multi_metric_and_mixed_target_format() {
         .success();
     assert!(mixed_out.join("tree_distance_target.csv").is_file());
 }
+
+#[test]
+fn test_tree_distance_thin_and_sample() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = env::current_dir()
+        .unwrap()
+        .join("tests/files/trees/posterior_beast.trees");
+
+    let cases: [(&[&str], usize, usize); 2] = [
+        (&["--sample", "4"], 4, 6),
+        (&["--burnin", "20%", "--thin", "3"], 3, 5),
+    ];
+    for (i, (flags, kept, thinned)) in cases.into_iter().enumerate() {
+        let out = tmp.path().join(format!("subsample_{i}"));
+        utils::segul(tmp.path())
+            .args(["--device", "cpu", "tree", "distance", "-i"])
+            .arg(&input)
+            .args(flags)
+            .arg("-o")
+            .arg(&out)
+            .assert()
+            .success();
+
+        let report = RunReport::from_path(&out.join("report.json")).unwrap();
+        let Some(ReportStatistics::TreeDistance(stats)) = report.typed_statistics().unwrap() else {
+            panic!("Expected TreeDistance statistics");
+        };
+        assert_eq!(stats.trees_a, kept);
+        assert_eq!(stats.trees_thinned, thinned);
+    }
+
+    utils::segul(tmp.path())
+        .args(["tree", "distance", "-i"])
+        .arg(&input)
+        .args(["--thin", "2", "--sample", "3"])
+        .assert()
+        .failure();
+}

@@ -929,12 +929,13 @@ fn execute_task(
             use crate::core::tree::distance::{
                 TreeDistance, TreeDistanceMetric, TreeDistanceOptions, TreeMatrixDiagonal,
             };
-            use crate::core::tree::summary::{BurninSpec, RootedMode};
+            use crate::core::tree::summary::{BurninSpec, RootedMode, TreeSubsample};
             use crate::parser::tree::TreeFmt;
             use crate::stats::distance::MatrixTriangle;
 
             let input_fmt: TreeFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
             let burnin: BurninSpec = p.burnin.parse().map_err(anyhow::Error::msg)?;
+            let subsample: TreeSubsample = p.subsample.parse().map_err(anyhow::Error::msg)?;
             let rooted_mode: RootedMode = p.rooted_mode.parse().map_err(anyhow::Error::msg)?;
             let triangle: MatrixTriangle = p.triangle.parse().map_err(anyhow::Error::msg)?;
             let diagonal: TreeMatrixDiagonal = p.diagonal.parse().map_err(anyhow::Error::msg)?;
@@ -954,6 +955,7 @@ fn execute_task(
                 target_tree,
                 against_paths,
                 burnin,
+                subsample,
                 rooted_mode,
                 allow_partial_taxa: p.allow_partial_taxa,
                 triangle,

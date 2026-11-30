@@ -183,6 +183,22 @@ pub(crate) struct TreeDistanceArgs {
     )]
     pub(crate) burnin: BurninSpec,
     #[arg(
+        long = "thin",
+        value_name = "N",
+        help = "Keep every N-th tree per file after burn-in",
+        conflicts_with = "sample",
+        value_parser = builder::RangedU64ValueParser::<usize>::new().range(1..),
+    )]
+    pub(crate) thin: Option<usize>,
+    #[arg(
+        long = "sample",
+        value_name = "N",
+        help = "Keep N evenly spaced trees per file after burn-in",
+        conflicts_with = "thin",
+        value_parser = builder::RangedU64ValueParser::<usize>::new().range(1..),
+    )]
+    pub(crate) sample: Option<usize>,
+    #[arg(
         long = "rooted",
         help = "Treat input trees as rooted clades",
         conflicts_with = "unrooted"

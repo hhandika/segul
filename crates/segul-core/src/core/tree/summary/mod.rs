@@ -369,6 +369,95 @@ impl FromStr for BurninSpec {
     }
 }
 
+/// Per-file tree subsampling applied after burn-in.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub enum TreeSubsample {
+    /// Keep every retained tree.
+    #[default]
+    None,
+    /// Keep every `n`-th retained tree, starting with the first.
+    Every(usize),
+    /// Keep up to `n` evenly spaced retained trees.
+    Count(usize),
+}
+
+impl TreeSubsample {
+    /// Canonical identifier recorded in `report.json` (`none`, `thin:<n>`, `sample:<n>`).
+    pub fn canonical_string(self) -> String {
+        match self {
+            Self::None => "none".to_string(),
+            Self::Every(n) => format!("thin:{n}"),
+            Self::Count(n) => format!("sample:{n}"),
+        }
+    }
+
+    /// Fail when the interval or count is zero.
+    pub fn validate(self) -> Result<()> {
+        match self {
+            Self::Every(0) => bail!("Thinning interval must be at least 1"),
+            Self::Count(0) => bail!("Sample size must be at least 1"),
+            _ => Ok(()),
+        }
+    }
+
+    /// Number of trees kept out of `retained` trees.
+    pub fn kept_count(self, retained: usize) -> usize {
+        match self {
+            Self::None => retained,
+            Self::Every(n) => retained.div_ceil(n.max(1)),
+            Self::Count(n) => n.min(retained),
+        }
+    }
+
+    /// Whether the tree at zero-based `index` among `retained` trees is kept.
+    pub fn keeps(self, index: usize, retained: usize) -> bool {
+        match self {
+            Self::None => true,
+            Self::Every(n) => index.is_multiple_of(n.max(1)),
+            Self::Count(n) if n >= retained => true,
+            Self::Count(n) => {
+                // Kept indices are floor(i * retained / n) for i in 0..n.
+                let (idx, total, n) = (index as u128, retained as u128, n as u128);
+                let i = (idx * n).div_ceil(total);
+                i < n && i * total / n == idx
+            }
+        }
+    }
+}
+
+impl FromStr for TreeSubsample {
+    type Err = String;
+
+    /// Parse the canonical form written by [`TreeSubsample::canonical_string`].
+    fn from_str(s: &str) -> std::result::Result<Self, Self::Err> {
+        let trimmed = s.trim();
+        if trimmed.is_empty() || trimmed == "none" {
+            return Ok(Self::None);
+        }
+        let parsed = match trimmed.split_once(':') {
+            Some(("thin", n)) => n.trim().parse().ok().map(Self::Every),
+            Some(("sample", n)) => n.trim().parse().ok().map(Self::Count),
+            _ => None,
+        };
+        parsed.ok_or_else(|| {
+            format!(
+                "Invalid subsample '{}': use 'none', 'thin:<n>', or 'sample:<n>'",
+                s
+            )
+        })
+    }
+}
+
+impl fmt::Display for TreeSubsample {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::None => write!(f, "none"),
+            Self::Every(n) => write!(f, "every {n} trees"),
+            Self::Count(n) => write!(f, "{n} evenly spaced trees"),
+        }
+    }
+}
+
 /// Configuration options for [`summarize_trees`] and [`TreeSummarization`].
 #[derive(Debug, Clone)]
 pub struct TreeSummaryOptions {
@@ -1190,6 +1279,32 @@ mod tests {
             );
         }
         out
+    }
+
+    #[test]
+    fn test_tree_subsample_selection() {
+        let kept = |spec: TreeSubsample, total: usize| -> Vec<usize> {
+            (0..total).filter(|&i| spec.keeps(i, total)).collect()
+        };
+        assert_eq!(kept(TreeSubsample::Every(3), 8), vec![0, 3, 6]);
+        assert_eq!(kept(TreeSubsample::Count(4), 10), vec![0, 2, 5, 7]);
+        assert_eq!(kept(TreeSubsample::Count(20), 5), vec![0, 1, 2, 3, 4]);
+        for total in 1..60 {
+            for n in 1..70 {
+                for spec in [TreeSubsample::Every(n), TreeSubsample::Count(n)] {
+                    assert_eq!(kept(spec, total).len(), spec.kept_count(total));
+                }
+            }
+        }
+        for spec in [
+            TreeSubsample::None,
+            TreeSubsample::Every(10),
+            TreeSubsample::Count(500),
+        ] {
+            assert_eq!(spec.canonical_string().parse::<TreeSubsample>(), Ok(spec));
+        }
+        assert!(TreeSubsample::Count(0).validate().is_err());
+        assert!("thin:x".parse::<TreeSubsample>().is_err());
     }
 
     #[test]
