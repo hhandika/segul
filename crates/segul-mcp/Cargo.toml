@@ -1,0 +1,35 @@
+[package]
+name = "segul-mcp"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Privacy-first Model Context Protocol (MCP) server for SEGUL"
+homepage.workspace = true
+repository.workspace = true
+
+[dependencies]
+segul-core = { workspace = true, features = [
+    "align",
+    "sequence",
+    "read",
+    "contig",
+    "maf",
+    "tree",
+    "plot",
+] }
+alphanumeric-sort.workspace = true
+anyhow.workspace = true
+chrono.workspace = true
+dirs.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+walkdir.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true
