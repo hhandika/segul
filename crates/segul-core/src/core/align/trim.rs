@@ -118,7 +118,7 @@ impl<'a> AlignmentTrimming<'a> {
             },
             TrimmingParameters::None => {
                 log::warn!("No trimming parameters provided. Skipping trimming...");
-                std::process::exit(1);
+                anyhow::bail!("No trimming parameters provided");
             }
         };
         let params = AlignTrimParams {
@@ -183,7 +183,7 @@ impl<'a> AlignmentTrimming<'a> {
             TrimmingParameters::ParsInf(threshold) => self.par_trim_informative_sites(*threshold),
             TrimmingParameters::None => {
                 log::warn!("No trimming parameters provided. Skipping trimming...");
-                std::process::exit(1);
+                Vec::new()
             }
         }
     }

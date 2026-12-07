@@ -177,8 +177,10 @@ pub fn replay_workflow(workflow_path: &Path, opts: &ReplayOptions) -> Result<Vec
     Ok(reports)
 }
 
+/// Execute a single SEGUL task from its canonical [`TaskKind`] and
+/// [`TaskParameters`], returning the written [`RunReport`].
 #[allow(unused_variables)]
-fn execute_task(
+pub fn execute_task(
     kind: TaskKind,
     params: &TaskParameters,
     primary: &[PathBuf],

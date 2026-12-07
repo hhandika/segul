@@ -1111,7 +1111,7 @@ impl<'a> TreeSummarization<'a> {
         if let Some(tp) = topo_csv {
             log::info!("{:18}: {}", "Topologies CSV", tp.display());
         }
-        println!();
+        log::info!("");
     }
 }
 

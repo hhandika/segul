@@ -72,6 +72,13 @@ impl FrontendInfo {
         }
     }
 
+    pub fn mcp(version: impl Into<String>) -> Self {
+        Self {
+            name: String::from("segul-mcp"),
+            version: version.into(),
+        }
+    }
+
     pub fn core() -> Self {
         Self {
             name: String::from("segul-core"),

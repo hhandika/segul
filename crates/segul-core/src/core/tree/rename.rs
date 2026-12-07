@@ -322,7 +322,7 @@ impl<'a> TreeRenaming<'a> {
         names.iter().for_each(|name| {
             log::info!("{:18}: {}", "[Unchanged]", name);
         });
-        println!();
+        log::info!("");
         Ok(renamed)
     }
 

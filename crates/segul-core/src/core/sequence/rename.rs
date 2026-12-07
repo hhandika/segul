@@ -102,7 +102,7 @@ impl<'a> SequenceRenamingDry<'a> {
                 log::info!("{:18}: {}", "[Unchanged]", id);
             });
         }
-        println!();
+        log::info!("");
     }
 
     fn replace_id(
