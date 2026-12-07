@@ -25,6 +25,8 @@ use clap::{crate_authors, crate_description, crate_name, crate_version};
 
 pub(crate) mod align;
 pub(crate) mod genomics;
+#[cfg(feature = "mcp")]
+pub(crate) mod mcp;
 pub(crate) mod sequence;
 pub(crate) mod tree;
 pub(crate) mod view;
@@ -104,6 +106,15 @@ pub(crate) enum MainSubcommand {
     View(ViewSubcommand),
     #[command(subcommand, about = "GPU device diagnostics", name = "gpu")]
     Gpu(GpuSubcommand),
+    #[cfg(feature = "mcp")]
+    #[command(
+        about = "Run the privacy-first SEGUL MCP stdio server or manage local disclosure grants",
+        name = "mcp"
+    )]
+    Mcp(mcp::McpArgs),
+    #[cfg(feature = "mcp")]
+    #[command(hide = true, name = "__mcp-worker")]
+    McpWorker(mcp::McpWorkerArgs),
 }
 
 #[derive(Subcommand)]

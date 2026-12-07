@@ -65,6 +65,10 @@ pub(crate) fn match_cli_subcommand(
         },
         MainSubcommand::View(subcommand) => match_view_subcommand(subcommand),
         MainSubcommand::Gpu(subcommand) => match_gpu_subcommand(subcommand),
+        #[cfg(feature = "mcp")]
+        MainSubcommand::Mcp(_) | MainSubcommand::McpWorker(_) => {
+            unreachable!("MCP subcommands are dispatched before CLI logger setup")
+        }
     }
 }
 

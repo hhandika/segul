@@ -5,6 +5,8 @@ mod commands;
 mod compute;
 mod contig;
 mod maf;
+#[cfg(feature = "mcp")]
+mod mcp;
 mod plot;
 mod read;
 mod report;
@@ -45,6 +47,16 @@ pub fn parse_cli() {
     }
     if let MainSubcommand::Gpu(subcommand) = &args.subcommand {
         commands::match_gpu_subcommand(subcommand);
+        return;
+    }
+    #[cfg(feature = "mcp")]
+    if let MainSubcommand::Mcp(mcp_args) = &args.subcommand {
+        mcp::McpCliParser::run(mcp_args);
+        return;
+    }
+    #[cfg(feature = "mcp")]
+    if let MainSubcommand::McpWorker(worker_args) = &args.subcommand {
+        mcp::McpCliParser::run_worker(worker_args);
         return;
     }
     if let MainSubcommand::Report(subcommand) = &args.subcommand {

@@ -5105,6 +5105,7 @@ dependencies = [
  "ratatui",
  "segul-core",
  "segul-gpu",
+ "segul-mcp",
  "serde_json",
  "tempfile",
  "zip",
@@ -5163,6 +5164,23 @@ dependencies = [
  "cubecl",
  "log",
  "segul-core",
+]
+
+[[package]]
+name = "segul-mcp"
+version = "0.25.0"
+dependencies = [
+ "alphanumeric-sort",
+ "anyhow",
+ "chrono",
+ "dirs",
+ "log",
+ "segul-core",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "walkdir",
 ]
 
 [[package]]
