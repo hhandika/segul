@@ -3,7 +3,7 @@
 //! MCP `roots` was deprecated in the 2026-07-28 specification (`SEP-2577`);
 //! `segul-mcp` relies exclusively on user-configured mounts supplied at launch.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 
@@ -11,7 +11,17 @@ use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use walkdir::WalkDir;
 
-use crate::config::{MountMode, MountSpec};
+use crate::config::{MountMode, MountSpec, expand_tilde};
+
+/// Diagnostic status for a configured mount returned by [`MountTable::check_specs`].
+#[derive(Debug, Clone)]
+pub struct MountCheck {
+    pub alias: String,
+    pub mode: MountMode,
+    pub resolved_path: PathBuf,
+    pub exists: bool,
+    pub entry_count: Option<usize>,
+}
 
 /// Public metadata for one mount exposed via `segul_list_mounts`.
 #[derive(Debug, Clone, Serialize)]
@@ -46,22 +56,29 @@ impl MountTable {
             if entries.contains_key(&spec.alias) {
                 bail!("Duplicate mount alias '{}'", spec.alias);
             }
-            if spec.mode == MountMode::ReadWrite && !spec.path.exists() {
-                fs::create_dir_all(&spec.path).with_context(|| {
+            let expanded = expand_tilde(&spec.path);
+            if spec.mode == MountMode::ReadWrite && !expanded.exists() {
+                fs::create_dir_all(&expanded).with_context(|| {
                     format!(
-                        "Failed creating read-write mount directory for '{}'",
+                        "Failed creating read-write mount directory '{}' for '{}'",
+                        expanded.display(),
                         spec.alias
                     )
                 })?;
             }
-            let canonical = fs::canonicalize(&spec.path).with_context(|| {
+            let canonical = fs::canonicalize(&expanded).with_context(|| {
                 format!(
-                    "Mount '{}' path does not exist or cannot be accessed",
-                    spec.alias
+                    "Mount '{}' path '{}' does not exist or cannot be accessed",
+                    spec.alias,
+                    expanded.display()
                 )
             })?;
             if !canonical.is_dir() {
-                bail!("Mount '{}' must point to a directory", spec.alias);
+                bail!(
+                    "Mount '{}' path '{}' must point to a directory",
+                    spec.alias,
+                    canonical.display()
+                );
             }
             entries.insert(
                 spec.alias.clone(),
@@ -73,6 +90,80 @@ impl MountTable {
             );
         }
         Ok(Self { entries })
+    }
+
+    /// Validate mount specifications without creating missing read-write directories.
+    ///
+    /// Intended for local CLI diagnostics (`segul mcp check` and `segul mcp config`).
+    pub fn check_specs(specs: &[MountSpec]) -> Result<Vec<MountCheck>> {
+        let mut seen = BTreeSet::new();
+        let mut results = Vec::with_capacity(specs.len());
+        for spec in specs {
+            if !seen.insert(spec.alias.clone()) {
+                bail!("Duplicate mount alias '{}'", spec.alias);
+            }
+            let expanded = expand_tilde(&spec.path);
+            if expanded.exists() {
+                let canonical = fs::canonicalize(&expanded).with_context(|| {
+                    format!(
+                        "Mount '{}' path '{}' cannot be accessed",
+                        spec.alias,
+                        expanded.display()
+                    )
+                })?;
+                if !canonical.is_dir() {
+                    bail!(
+                        "Mount '{}' path '{}' must point to a directory",
+                        spec.alias,
+                        canonical.display()
+                    );
+                }
+                let entries = fs::read_dir(&canonical).with_context(|| {
+                    format!(
+                        "Mount '{}' directory '{}' is not readable",
+                        spec.alias,
+                        canonical.display()
+                    )
+                })?;
+                let mut count = 0usize;
+                for item in entries {
+                    let Ok(entry) = item else {
+                        continue;
+                    };
+                    if !is_hidden_or_report(&entry.path()) {
+                        count += 1;
+                    }
+                }
+                results.push(MountCheck {
+                    alias: spec.alias.clone(),
+                    mode: spec.mode,
+                    resolved_path: canonical,
+                    exists: true,
+                    entry_count: Some(count),
+                });
+            } else {
+                match spec.mode {
+                    MountMode::ReadOnly => {
+                        bail!(
+                            "Mount '{}' path '{}' does not exist or cannot be accessed",
+                            spec.alias,
+                            expanded.display()
+                        );
+                    }
+                    MountMode::ReadWrite => {
+                        let resolved = resolve_pending_mount_path(&expanded, &spec.alias)?;
+                        results.push(MountCheck {
+                            alias: spec.alias.clone(),
+                            mode: spec.mode,
+                            resolved_path: resolved,
+                            exists: false,
+                            entry_count: None,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(results)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -285,6 +376,54 @@ pub fn validate_relative_path(raw: &str) -> Result<PathBuf> {
     Ok(clean)
 }
 
+fn resolve_pending_mount_path(path: &Path, alias: &str) -> Result<PathBuf> {
+    let abs = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .context("Failed determining current working directory")?
+            .join(path)
+    };
+    let mut current = abs.as_path();
+    let mut missing = Vec::new();
+    while !current.exists() {
+        let Some(name) = current.file_name() else {
+            bail!(
+                "Mount '{}' path '{}' has no existing parent directory",
+                alias,
+                path.display()
+            );
+        };
+        missing.push(name.to_os_string());
+        let Some(parent) = current.parent() else {
+            bail!(
+                "Mount '{}' path '{}' has no existing parent directory",
+                alias,
+                path.display()
+            );
+        };
+        current = parent;
+    }
+    let mut resolved = fs::canonicalize(current).with_context(|| {
+        format!(
+            "Mount '{}' parent path '{}' cannot be accessed",
+            alias,
+            current.display()
+        )
+    })?;
+    if !resolved.is_dir() {
+        bail!(
+            "Mount '{}' parent path '{}' is not a directory",
+            alias,
+            resolved.display()
+        );
+    }
+    for seg in missing.into_iter().rev() {
+        resolved.push(seg);
+    }
+    Ok(resolved)
+}
+
 fn is_hidden_or_report(path: &Path) -> bool {
     let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
         return false;
@@ -345,5 +484,44 @@ mod test {
         .unwrap();
 
         assert!(table.resolve_read("data", Some("escape.fas")).is_err());
+    }
+
+    #[test]
+    fn test_check_specs_validates_without_creating_rw_dir() {
+        let dir = TempDir::with_prefix("mcp-check").unwrap();
+        let ro_dir = dir.path().join("loci");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::write(ro_dir.join("gene1.fas"), ">a\nACGT\n").unwrap();
+        let pending_rw = dir.path().join("future_out");
+
+        let checks = MountTable::check_specs(&[
+            MountSpec {
+                alias: "loci".to_string(),
+                path: ro_dir.clone(),
+                mode: MountMode::ReadOnly,
+            },
+            MountSpec {
+                alias: "out".to_string(),
+                path: pending_rw.clone(),
+                mode: MountMode::ReadWrite,
+            },
+        ])
+        .unwrap();
+
+        assert_eq!(checks.len(), 2);
+        assert!(checks[0].exists);
+        assert_eq!(checks[0].entry_count, Some(1));
+        assert!(!checks[1].exists);
+        assert!(!pending_rw.exists());
+
+        let missing = dir.path().join("missing_ro");
+        let err = MountTable::check_specs(&[MountSpec {
+            alias: "missing".to_string(),
+            path: missing.clone(),
+            mode: MountMode::ReadOnly,
+        }])
+        .unwrap_err();
+        let msg = format!("{err:#}");
+        assert!(msg.contains("missing_ro"), "expected path in error: {msg}");
     }
 }

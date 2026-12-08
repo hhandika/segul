@@ -14,7 +14,7 @@ pub mod server;
 pub mod store;
 pub mod worker;
 
-use std::io::{self, BufReader, BufWriter};
+use std::io::{self, BufReader, BufWriter, IsTerminal};
 
 use anyhow::Result;
 
@@ -26,6 +26,13 @@ use crate::server::SegulMcpServer;
 pub fn run_stdio_server(config: McpConfig) -> Result<()> {
     let mut server = SegulMcpServer::new(config)?;
     let stdin = io::stdin();
+    if stdin.is_terminal() {
+        eprintln!(
+            "segul mcp is a stdio MCP server (waiting for JSON-RPC messages on stdin; press Ctrl+C to exit).\n\
+             You do not normally run this in a terminal—register it in your AI client so the client launches it automatically.\n\
+             Tip: run `segul mcp check ...` to test mounts or `segul mcp config --client <client> ...` to generate client config."
+        );
+    }
     let stdout = io::stdout();
     let mut reader = BufReader::new(stdin.lock());
     let mut writer = BufWriter::new(stdout.lock());

@@ -709,3 +709,109 @@ fn test_mcp_plot_verify_and_security_guards() {
             .contains("already contains files")
     );
 }
+
+#[test]
+fn test_mcp_check_and_config_subcommands() {
+    let work = TempDir::with_prefix("segul-mcp-helpers").unwrap();
+    let loci_dir = work.path().join("loci");
+    fs::create_dir_all(&loci_dir).unwrap();
+    fs::write(loci_dir.join("gene1.fas"), ">a\nACGT\n").unwrap();
+    let out_dir = work.path().join("out_new");
+
+    let mount_ro = format!("loci={}", loci_dir.display());
+    let mount_rw = format!("out={}", out_dir.display());
+    let bin = env!("CARGO_BIN_EXE_segul");
+
+    // `segul mcp check` validates RO mount and reports pending RW mount without creating it.
+    let check_out = Command::new(bin)
+        .args([
+            "mcp",
+            "check",
+            "--mount",
+            &mount_ro,
+            "--mount-rw",
+            &mount_rw,
+        ])
+        .output()
+        .expect("Failed running segul mcp check");
+    assert!(
+        check_out.status.success(),
+        "check failed: {}",
+        String::from_utf8_lossy(&check_out.stderr)
+    );
+    let check_stdout = String::from_utf8_lossy(&check_out.stdout);
+    assert!(check_stdout.contains("SEGUL MCP configuration check passed."));
+    assert!(check_stdout.contains("1 entry"));
+    assert!(check_stdout.contains("will be created on start"));
+    assert!(!out_dir.exists());
+
+    // `segul mcp config --client claude-desktop` emits valid JSON with absolute paths.
+    let cfg_claude = Command::new(bin)
+        .args([
+            "mcp",
+            "config",
+            "--client",
+            "claude-desktop",
+            "--mount",
+            &mount_ro,
+            "--mount-rw",
+            &mount_rw,
+        ])
+        .output()
+        .expect("Failed running segul mcp config");
+    assert!(
+        cfg_claude.status.success(),
+        "config failed: {}",
+        String::from_utf8_lossy(&cfg_claude.stderr)
+    );
+    let parsed: Value = serde_json::from_slice(&cfg_claude.stdout)
+        .expect("segul mcp config stdout must be valid JSON");
+    assert!(parsed["mcpServers"]["segul"]["command"].is_string());
+    let args = parsed["mcpServers"]["segul"]["args"].as_array().unwrap();
+    assert_eq!(args[0], "mcp");
+    assert!(args.iter().any(|v| v == "--mount"));
+    assert!(args.iter().any(|v| v == "--mount-rw"));
+
+    // `segul mcp config --client vscode` uses top-level "servers" with type "stdio".
+    let cfg_vscode = Command::new(bin)
+        .args(["mcp", "config", "--client", "vscode", "--privacy", "strict"])
+        .output()
+        .expect("Failed running segul mcp config --client vscode");
+    assert!(cfg_vscode.status.success());
+    let parsed_vs: Value = serde_json::from_slice(&cfg_vscode.stdout).unwrap();
+    assert_eq!(parsed_vs["servers"]["segul"]["type"], "stdio");
+
+    // `segul mcp config --client codex` emits TOML table.
+    let cfg_codex = Command::new(bin)
+        .args(["mcp", "config", "--client", "codex", "--mount", &mount_ro])
+        .output()
+        .expect("Failed running segul mcp config --client codex");
+    assert!(cfg_codex.status.success());
+    let codex_stdout = String::from_utf8_lossy(&cfg_codex.stdout);
+    assert!(codex_stdout.contains("[mcp_servers.segul]"));
+    assert!(codex_stdout.contains("command = "));
+}
+
+#[cfg(unix)]
+#[test]
+fn test_mcp_mount_tilde_expansion() {
+    let fake_home = TempDir::with_prefix("segul-mcp-home").unwrap();
+    let loci_dir = fake_home.path().join("datasets").join("alignments");
+    fs::create_dir_all(&loci_dir).unwrap();
+    fs::write(loci_dir.join("gene1.fas"), ">a\nACGT\n").unwrap();
+
+    let bin = env!("CARGO_BIN_EXE_segul");
+    let out = Command::new(bin)
+        .env("HOME", fake_home.path())
+        .args(["mcp", "check", "--mount", "loci=~/datasets/alignments"])
+        .output()
+        .expect("Failed running segul mcp check with tilde mount");
+    assert!(
+        out.status.success(),
+        "tilde expansion failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let canonical = fs::canonicalize(&loci_dir).unwrap();
+    assert!(stdout.contains(&canonical.to_string_lossy().into_owned()));
+}

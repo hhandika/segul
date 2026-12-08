@@ -1,14 +1,37 @@
 use std::path::PathBuf;
 
 use clap::{Args, Subcommand, builder, builder::TypedValueParser as _};
-use segul_mcp::config::{DisclosureScope, MaxDisclose, PrivacyLevel};
+use segul_mcp::config::{ClientFormat, DisclosureScope, MaxDisclose, PrivacyLevel};
 use segul_mcp::privacy::grants::DEFAULT_GRANT_TTL_MINS;
 
+const MCP_AFTER_HELP: &str = "\
+How it works:
+  `segul mcp` runs a local stdio MCP server launched automatically by your AI client
+  (Claude Desktop, Claude Code, OpenAI Codex, Cursor, VS Code, or Antigravity).
+  You do not need to leave `segul mcp` running in a terminal.
+
+Quick start:
+  1. Verify mounts:
+     segul mcp check --mount loci=~/alignments --mount-rw out=~/segul_out
+  2. Generate client config:
+     segul mcp config --client claude-desktop --mount loci=~/alignments --mount-rw out=~/segul_out
+  3. Paste the snippet into your AI client config and restart the app.
+
+Note: ChatGPT web/app Connectors only accept remote HTTPS MCP endpoints, not local stdio
+servers. Use OpenAI Codex (~/.codex/config.toml) or a local stdio client instead.";
+
 #[derive(Args)]
+#[command(after_help = MCP_AFTER_HELP)]
 pub(crate) struct McpArgs {
     #[command(subcommand)]
     pub(crate) action: Option<McpAction>,
 
+    #[command(flatten)]
+    pub(crate) server: McpServerOpts,
+}
+
+#[derive(Args, Clone)]
+pub(crate) struct McpServerOpts {
     #[arg(
         long,
         default_value_t = PrivacyLevel::Blind,
@@ -20,7 +43,7 @@ pub(crate) struct McpArgs {
             "standard",
         ])
         .map(|x| x.parse::<PrivacyLevel>().expect("Invalid privacy level")),
-        help = "Privacy ceiling for MCP responses [default: blind]"
+        help = "Privacy ceiling for MCP responses"
     )]
     pub(crate) privacy: PrivacyLevel,
 
@@ -36,21 +59,21 @@ pub(crate) struct McpArgs {
             "preview",
         ])
         .map(|x| x.parse::<MaxDisclose>().expect("Invalid max-disclose value")),
-        help = "Maximum scope allowed via segul_disclose [default: methods]"
+        help = "Maximum scope allowed via segul_disclose"
     )]
     pub(crate) max_disclose: MaxDisclose,
 
     #[arg(
         long = "mount",
         value_name = "ALIAS=DIR",
-        help = "Mount a read-only workspace directory under an opaque alias"
+        help = "Mount a read-only workspace directory under an opaque alias (supports ~)"
     )]
     pub(crate) mounts: Vec<String>,
 
     #[arg(
         long = "mount-rw",
         value_name = "ALIAS=DIR",
-        help = "Mount a read-write output directory under an opaque alias"
+        help = "Mount a read-write output directory under an opaque alias (supports ~)"
     )]
     pub(crate) mounts_rw: Vec<String>,
 
@@ -84,12 +107,62 @@ pub(crate) struct McpArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum McpAction {
+    #[command(
+        about = "Verify binary path, mounts, and privacy settings without starting the server"
+    )]
+    Check(McpCheckArgs),
+    #[command(about = "Print a ready-to-paste MCP client configuration snippet (JSON or TOML)")]
+    Config(McpConfigArgs),
     #[command(about = "Issue a local consent grant for segul_disclose (non-elicitation hosts)")]
     Grant(McpGrantArgs),
     #[command(about = "List local MCP disclosure grants")]
     Grants(McpGrantsArgs),
     #[command(about = "Revoke one or all local MCP disclosure grants")]
     Revoke(McpRevokeArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct McpCheckArgs {
+    #[command(flatten)]
+    pub(crate) server: McpServerOpts,
+}
+
+#[derive(Args)]
+pub(crate) struct McpConfigArgs {
+    #[arg(
+        long,
+        default_value_t = ClientFormat::ClaudeDesktop,
+        value_parser = builder::PossibleValuesParser::new([
+            "claude-desktop",
+            "claude",
+            "claude-code",
+            "codex",
+            "cursor",
+            "vscode",
+            "antigravity",
+        ])
+        .map(|x| x.parse::<ClientFormat>().expect("Invalid client format")),
+        help = "Target AI client format"
+    )]
+    pub(crate) client: ClientFormat,
+
+    #[arg(
+        long,
+        value_name = "PATH",
+        help = "Override binary command written into config (defaults to current executable path)"
+    )]
+    pub(crate) command: Option<PathBuf>,
+
+    #[arg(
+        long,
+        default_value = "segul",
+        value_name = "NAME",
+        help = "MCP server key name in the client configuration"
+    )]
+    pub(crate) name: String,
+
+    #[command(flatten)]
+    pub(crate) server: McpServerOpts,
 }
 
 #[derive(Args)]
