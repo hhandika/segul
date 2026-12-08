@@ -905,7 +905,7 @@ impl McpHandler for SegulMcpServer {
                                     "input_subpath": { "type": "string" },
                                     "from_step": { "type": "string" },
                                     "from_roles": { "type": "array", "items": { "type": "string" } },
-                                    "auxiliary": { "type": "array" },
+                                    "auxiliary": auxiliary_array_schema(),
                                     "output_subdir": { "type": "string" },
                                     "parameters": { "type": "object" }
                                 }
@@ -1007,6 +1007,21 @@ impl McpHandler for SegulMcpServer {
     }
 }
 
+fn auxiliary_array_schema() -> Value {
+    json!({
+        "type": "array",
+        "items": {
+            "type": "object",
+            "required": ["role", "mount", "path"],
+            "properties": {
+                "role": { "type": "string" },
+                "mount": { "type": "string" },
+                "path": { "type": "string" }
+            }
+        }
+    })
+}
+
 fn execution_input_schema(include_verify: bool) -> Value {
     let mut props = json!({
         "kind": { "type": "string", "description": "Canonical SEGUL TaskKind (see segul_list_tasks)" },
@@ -1015,18 +1030,7 @@ fn execution_input_schema(include_verify: bool) -> Value {
         "input_files": { "type": "array", "items": { "type": "string" }, "description": "Optional explicit relative file list inside input_mount" },
         "from_run": { "type": "string", "description": "Chain outputs from an earlier run_id instead of input_mount" },
         "from_roles": { "type": "array", "items": { "type": "string" }, "description": "Optional output roles to select from from_run" },
-        "auxiliary": {
-            "type": "array",
-            "items": {
-                "type": "object",
-                "required": ["role", "mount", "path"],
-                "properties": {
-                    "role": { "type": "string" },
-                    "mount": { "type": "string" },
-                    "path": { "type": "string" }
-                }
-            }
-        },
+        "auxiliary": auxiliary_array_schema(),
         "output_mount": { "type": "string", "description": "Read-write mount alias for outputs" },
         "output_subdir": { "type": "string", "description": "Relative output subdirectory inside output_mount" },
         "checksum": { "type": "string", "enum": ["none", "outputs", "inputs", "all"] },
@@ -1073,4 +1077,100 @@ fn dir_has_entries(path: &Path) -> bool {
             .ok()
             .and_then(|mut it| it.next())
             .is_some()
+}
+
+/// Validate that every tool schema conforms to strict MCP / OpenAI tool schema rules
+/// (non-empty metadata, object root schema, and explicit `items` on every array).
+pub fn validate_tool_schemas(tools: &[ToolDefinition]) -> Result<()> {
+    for tool in tools {
+        if tool.name.trim().is_empty() {
+            bail!("Tool has an empty name");
+        }
+        if tool.description.trim().is_empty() {
+            bail!("Tool '{}' has an empty description", tool.name);
+        }
+        if tool.input_schema.get("type").and_then(Value::as_str) != Some("object") {
+            bail!(
+                "Tool '{}' root inputSchema must have type 'object'",
+                tool.name
+            );
+        }
+        validate_schema_node(tool.name, "inputSchema", &tool.input_schema)?;
+    }
+    Ok(())
+}
+
+fn validate_schema_node(tool_name: &str, path: &str, node: &Value) -> Result<()> {
+    let Some(obj) = node.as_object() else {
+        return Ok(());
+    };
+    if obj.get("type").and_then(Value::as_str) == Some("array") {
+        let Some(items) = obj.get("items") else {
+            bail!(
+                "Tool '{}' schema at '{}' has type 'array' without 'items'",
+                tool_name,
+                path
+            );
+        };
+        if !items.is_object() {
+            bail!(
+                "Tool '{}' schema at '{}.items' must be an object",
+                tool_name,
+                path
+            );
+        }
+        validate_schema_node(tool_name, &format!("{path}.items"), items)?;
+    }
+    if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+        for (key, val) in props {
+            validate_schema_node(tool_name, &format!("{path}.properties.{key}"), val)?;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_all_tool_schemas_are_strictly_valid() {
+        let state_dir = std::env::temp_dir().join("segul-mcp-schema-test");
+        let cfg = McpConfig {
+            privacy: PrivacyLevel::Strict,
+            max_disclose: crate::config::MaxDisclose::None,
+            mounts: Vec::new(),
+            state_dir: state_dir.clone(),
+            audit_log: state_dir.join("mcp-audit.jsonl"),
+            allow_overwrite: false,
+            timeout_secs: 60,
+            segul_version: "0.25.0".to_string(),
+            worker_binary: None,
+        };
+        let server = SegulMcpServer::new(cfg).unwrap();
+        let tools = server.list_tools();
+        assert_eq!(tools.len(), 9);
+        validate_tool_schemas(&tools).unwrap();
+    }
+
+    #[test]
+    fn test_validate_tool_schemas_rejects_array_without_items() {
+        let bad = vec![ToolDefinition {
+            name: "bad_tool",
+            description: "missing array items",
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "list": { "type": "array" }
+                }
+            }),
+            annotations: ToolAnnotations {
+                read_only_hint: true,
+                destructive_hint: false,
+                idempotent_hint: true,
+                open_world_hint: false,
+            },
+        }];
+        assert!(validate_tool_schemas(&bad).is_err());
+    }
 }

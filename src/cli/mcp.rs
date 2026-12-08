@@ -71,12 +71,24 @@ impl McpCliParser {
             }
         };
 
+        let tool_count = match segul_mcp::verify_protocol_handshake(crate_version!()) {
+            Ok(n) => n,
+            Err(err) => {
+                eprintln!("segul mcp check failed: {err:#}");
+                std::process::exit(1);
+            }
+        };
+
         let binary = Self::resolved_binary_path(None);
         let state_dir = Self::resolve_state_dir(opts.state_dir.as_ref());
         let audit_log = Self::resolve_audit_log(opts.audit_log.as_ref(), &state_dir);
 
         println!("SEGUL MCP configuration check passed.");
         println!("{:18}: {}", "Binary", binary);
+        println!(
+            "{:18}: ok ({tool_count} tools, MCP 2024-11-05..2026-07-28)",
+            "Protocol"
+        );
         println!("{:18}: {}", "Privacy", opts.privacy);
         println!("{:18}: {}", "Max disclose", opts.max_disclose);
         println!("{:18}: {}", "State directory", state_dir.display());

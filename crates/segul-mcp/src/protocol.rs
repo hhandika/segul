@@ -11,7 +11,43 @@ use serde_json::{Value, json};
 /// Latest MCP protocol version supported natively, plus backward compatibility.
 pub const DEFAULT_PROTOCOL_VERSION: &str = "2025-11-25";
 
-const SUPPORTED_VERSIONS: &[&str] = &["2026-07-28", "2025-11-25", "2025-06-18", "2024-11-05"];
+const SUPPORTED_VERSIONS: &[&str] = &[
+    "2026-07-28",
+    "2025-11-25",
+    "2025-06-18",
+    "2025-03-26",
+    "2024-11-05",
+];
+
+/// Negotiate the MCP protocol version against a client's requested version.
+///
+/// Matches exact supported revisions (including `2025-03-26` used by `rmcp`/Codex)
+/// and never replies with a version newer than an ISO-dated client request.
+pub fn negotiate_protocol_version(requested: &str) -> &'static str {
+    let trimmed = requested.trim();
+    if let Some(&exact) = SUPPORTED_VERSIONS.iter().find(|&&v| v == trimmed) {
+        return exact;
+    }
+    if is_iso_date(trimmed) {
+        return SUPPORTED_VERSIONS
+            .iter()
+            .copied()
+            .find(|&v| v <= trimmed)
+            .unwrap_or(SUPPORTED_VERSIONS[SUPPORTED_VERSIONS.len() - 1]);
+    }
+    DEFAULT_PROTOCOL_VERSION
+}
+
+fn is_iso_date(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(i, b)| i == 4 || i == 7 || b.is_ascii_digit())
+}
 
 /// MCP tool annotations guiding host approval UIs.
 #[derive(Debug, Clone, Serialize)]
@@ -136,11 +172,7 @@ where
                     .get("protocolVersion")
                     .and_then(Value::as_str)
                     .unwrap_or(DEFAULT_PROTOCOL_VERSION);
-                let negotiated = if SUPPORTED_VERSIONS.contains(&requested) {
-                    requested
-                } else {
-                    DEFAULT_PROTOCOL_VERSION
-                };
+                let negotiated = negotiate_protocol_version(requested);
                 session.client_supports_elicitation = msg
                     .params
                     .get("capabilities")
@@ -172,6 +204,18 @@ where
                 let id = msg.id.unwrap_or(Value::Null);
                 let tools = handler.list_tools();
                 session.write_result(id, json!({ "tools": tools }))?;
+            }
+            "resources/list" => {
+                let id = msg.id.unwrap_or(Value::Null);
+                session.write_result(id, json!({ "resources": [] }))?;
+            }
+            "resources/templates/list" => {
+                let id = msg.id.unwrap_or(Value::Null);
+                session.write_result(id, json!({ "resourceTemplates": [] }))?;
+            }
+            "prompts/list" => {
+                let id = msg.id.unwrap_or(Value::Null);
+                session.write_result(id, json!({ "prompts": [] }))?;
             }
             "tools/call" => {
                 let id = msg.id.unwrap_or(Value::Null);
@@ -323,5 +367,84 @@ impl<R: BufRead, W: Write> ElicitationChannel for TransportSession<'_, R, W> {
         }
 
         Ok(ElicitationOutcome::Cancelled)
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::io::Cursor;
+
+    use super::*;
+
+    struct DummyHandler;
+
+    impl McpHandler for DummyHandler {
+        fn server_name(&self) -> &str {
+            "dummy"
+        }
+
+        fn server_version(&self) -> &str {
+            "0.1.0"
+        }
+
+        fn instructions(&self) -> String {
+            "ok".to_string()
+        }
+
+        fn list_tools(&self) -> Vec<ToolDefinition> {
+            Vec::new()
+        }
+
+        fn call_tool(
+            &mut self,
+            _name: &str,
+            _arguments: Value,
+            _elicit: &mut dyn ElicitationChannel,
+        ) -> ToolCallOutcome {
+            ToolCallOutcome::ok(json!({}))
+        }
+    }
+
+    #[test]
+    fn test_negotiate_protocol_version() {
+        assert_eq!(negotiate_protocol_version("2025-03-26"), "2025-03-26");
+        assert_eq!(negotiate_protocol_version("2025-06-18"), "2025-06-18");
+        assert_eq!(negotiate_protocol_version("2025-11-25"), "2025-11-25");
+        assert_eq!(negotiate_protocol_version("2024-11-05"), "2024-11-05");
+        assert_eq!(negotiate_protocol_version("2025-05-01"), "2025-03-26");
+        assert_eq!(negotiate_protocol_version("2027-01-01"), "2026-07-28");
+        assert_eq!(negotiate_protocol_version("2024-01-01"), "2024-11-05");
+        assert_eq!(negotiate_protocol_version(""), DEFAULT_PROTOCOL_VERSION);
+    }
+
+    #[test]
+    fn test_serve_stdio_handles_2025_03_26_and_empty_probes() {
+        let input = concat!(
+            r#"{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"codex","version":"0.1"}}}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":1,"method":"resources/list"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":2,"method":"resources/templates/list"}"#,
+            "\n",
+            r#"{"jsonrpc":"2.0","id":3,"method":"prompts/list"}"#,
+            "\n"
+        );
+        let mut reader = Cursor::new(input.as_bytes());
+        let mut out = Vec::new();
+        let mut handler = DummyHandler;
+        serve_stdio(&mut reader, &mut out, &mut handler).unwrap();
+
+        let text = String::from_utf8(out).unwrap();
+        let frames: Vec<Value> = text
+            .lines()
+            .map(|line| serde_json::from_str(line).unwrap())
+            .collect();
+        assert_eq!(frames.len(), 4);
+        assert_eq!(frames[0]["result"]["protocolVersion"], "2025-03-26");
+        assert_eq!(frames[1]["result"]["resources"], json!([]));
+        assert_eq!(frames[2]["result"]["resourceTemplates"], json!([]));
+        assert_eq!(frames[3]["result"]["prompts"], json!([]));
     }
 }

@@ -814,4 +814,45 @@ fn test_mcp_mount_tilde_expansion() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let canonical = fs::canonicalize(&loci_dir).unwrap();
     assert!(stdout.contains(&canonical.to_string_lossy().into_owned()));
+    assert!(stdout.contains("Protocol"));
+}
+
+#[test]
+fn test_mcp_codex_2025_03_26_handshake_and_tool_schemas() {
+    let mut client = McpTestClient::spawn(&["--privacy", "strict"]);
+    let init = client.request(
+        "initialize",
+        json!({
+            "protocolVersion": "2025-03-26",
+            "capabilities": {},
+            "clientInfo": { "name": "codex-mcp-client", "version": "0.1.0" }
+        }),
+    );
+    assert_eq!(init["result"]["protocolVersion"], "2025-03-26");
+    client.send_raw(&json!({
+        "jsonrpc": "2.0",
+        "method": "notifications/initialized"
+    }));
+
+    let resources = client.request("resources/list", json!({}));
+    assert_eq!(resources["result"]["resources"], json!([]));
+
+    let templates = client.request("resources/templates/list", json!({}));
+    assert_eq!(templates["result"]["resourceTemplates"], json!([]));
+
+    let prompts = client.request("prompts/list", json!({}));
+    assert_eq!(prompts["result"]["prompts"], json!([]));
+
+    let tools_resp = client.request("tools/list", json!({}));
+    let tools = tools_resp["result"]["tools"].as_array().unwrap();
+    assert_eq!(tools.len(), 9);
+    // Verify segul_run_workflow's nested auxiliary array defines an explicit items schema.
+    let workflow_tool = tools
+        .iter()
+        .find(|t| t["name"] == "segul_run_workflow")
+        .unwrap();
+    let aux_schema =
+        &workflow_tool["inputSchema"]["properties"]["steps"]["items"]["properties"]["auxiliary"];
+    assert_eq!(aux_schema["type"], "array");
+    assert!(aux_schema["items"].is_object());
 }
