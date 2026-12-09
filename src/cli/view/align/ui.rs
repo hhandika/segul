@@ -11,13 +11,17 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use crate::cli::view::{centered, count, truncate};
 use crate::core::align::view::{WindowStat, is_gap};
 
-use super::app::{App, Overlay, SIDEBAR_LINES, SidebarTab};
+use super::app::{App, Overlay, OverviewMode, SIDEBAR_LINES, SidebarTab};
 use super::palette::{ColorMode, Palette};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
 // Rows of residues sampled by the overview; two per terminal row.
 const OVERVIEW_ROWS: usize = 4;
+// Terminal rows of the missing-data map, at most; two taxon bins each.
+const MISSING_LINES: usize = 6;
+// Bar heights in eighths of a cell.
+const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const SIDEBAR_WIDTH: u16 = 24;
 // Columns between ruler labels, at least.
 const RULER_GAP: usize = 8;
@@ -35,7 +39,11 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     let show_overview = area.height >= 16;
     let [toolbar, overview, legend, main, status] = Layout::vertical([
         Constraint::Length(1),
-        Constraint::Length(if show_overview { 3 } else { 0 }),
+        Constraint::Length(if show_overview {
+            overview_height(app, area.height)
+        } else {
+            0
+        }),
         Constraint::Length(1),
         Constraint::Min(3),
         Constraint::Length(1),
@@ -80,10 +88,12 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     };
 
     render_toolbar(frame, toolbar, app);
-    if show_overview {
-        render_overview(frame.buffer_mut(), overview, app, palette);
-    }
-    render_legend(frame, legend, palette);
+    let key = if show_overview {
+        render_overview(frame.buffer_mut(), overview, app, palette)
+    } else {
+        None
+    };
+    render_legend(frame, legend, palette, key);
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
@@ -158,9 +168,45 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Line::from(spans), area);
 }
 
-// Two terminal rows of half-block cells, each showing two sampled rows,
-// then a line marking the sites in view.
-fn render_overview(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
+// Terminal rows of the overview, including the line marking the sites in
+// view. The missing-data map grows with the taxa, up to MISSING_LINES.
+fn overview_height(app: &App, height: u16) -> u16 {
+    match app.overview {
+        OverviewMode::Missing => {
+            let lines = app.view.rows().div_ceil(2).min(MISSING_LINES);
+            lines.min(height as usize / 4).max(1) as u16 + 1
+        }
+        _ => 3,
+    }
+}
+
+// The overview graph for the mode, then a line marking the sites in view.
+// Returns the key to the graph for the legend line, if it needs one.
+fn render_overview(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &mut App,
+    palette: &Palette,
+) -> Option<Line<'static>> {
+    let graph = Rect {
+        height: area.height.saturating_sub(1),
+        ..area
+    };
+    let key = match app.overview {
+        OverviewMode::Residues => {
+            render_residue_overview(buf, graph, app, palette);
+            None
+        }
+        OverviewMode::Occupancy => Some(render_occupancy(buf, graph, app, palette)),
+        OverviewMode::Variable => Some(render_variable(buf, graph, app, palette)),
+        OverviewMode::Missing => Some(render_missing(buf, graph, app, palette)),
+    };
+    render_view_marker(buf, area, app, palette);
+    key
+}
+
+// Two terminal rows of half-block cells, each showing two sampled rows.
+fn render_residue_overview(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
     let view = &app.view;
     let width = area.width as usize;
     let rows = view.rows();
@@ -174,7 +220,7 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
             _ => Color::Reset,
         }
     };
-    for line in 0..2 {
+    for line in 0..area.height.min(2) as usize {
         for x in 0..width {
             let top = color_at(line * 2, x);
             let bottom = if line * 2 + 1 < picked.len() {
@@ -188,10 +234,164 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
                 .set_bg(bottom);
         }
     }
-    let length = view.length().max(1);
+}
+
+// Share of taxa with data at each column, as bars two rows tall.
+fn render_occupancy(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &mut App,
+    palette: &Palette,
+) -> Line<'static> {
+    let width = area.width as usize;
+    let occupancy: Vec<f64> = app
+        .site_profile(width)
+        .iter()
+        .map(|s| 1.0 - s.gap_fraction)
+        .collect();
+    let at = |x: usize| occupancy.get(x * occupancy.len() / width.max(1)).copied();
+    for x in 0..width {
+        let value = at(x).unwrap_or(0.0);
+        draw_bar(buf, area, x, area.height, value, palette.accent);
+    }
+    let (min, max) = occupancy
+        .iter()
+        .fold((f64::MAX, 0.0f64), |(lo, hi), &v| (lo.min(v), hi.max(v)));
+    let mean = occupancy.iter().sum::<f64>() / occupancy.len().max(1) as f64;
+    let summary = if occupancy.is_empty() {
+        String::from(" none")
+    } else {
+        format!(
+            " {:.0}–{:.0}%, mean {:.0}%",
+            min * 100.0,
+            max * 100.0,
+            mean * 100.0
+        )
+    };
+    Line::from(vec![
+        Span::from("  ").bg(palette.accent),
+        Span::from(" Taxa with data"),
+        Span::from(summary).dim(),
+    ])
+}
+
+// Variable sites in the top row and informative sites in the bottom row,
+// both scaled to the most variable column.
+fn render_variable(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &mut App,
+    palette: &Palette,
+) -> Line<'static> {
+    let width = area.width as usize;
+    let profile = app.site_profile(width);
+    let bins = profile.len();
+    let scale = profile
+        .iter()
+        .map(|s| s.variable_fraction)
+        .fold(0.0f64, f64::max);
+    let values: Vec<(f64, f64)> = profile
+        .iter()
+        .map(|s| (s.variable_fraction, s.informative_fraction))
+        .collect();
+    let half = area.height / 2;
+    let top = Rect {
+        height: half,
+        ..area
+    };
+    let bottom = Rect {
+        y: area.y + half,
+        height: area.height - half,
+        ..area
+    };
+    for x in 0..width {
+        let Some(&(variable, informative)) = values.get(x * bins / width.max(1)) else {
+            continue;
+        };
+        let share = |v: f64| if scale > 0.0 { v / scale } else { 0.0 };
+        draw_bar(buf, top, x, top.height, share(variable), palette.accent);
+        draw_bar(
+            buf,
+            bottom,
+            x,
+            bottom.height,
+            share(informative),
+            palette.tertiary,
+        );
+    }
+    Line::from(vec![
+        Span::from("  ").bg(palette.accent),
+        Span::from(" Variable  "),
+        Span::from("  ").bg(palette.tertiary),
+        Span::from(" Informative"),
+        Span::from(format!(" ≤{:.0}%", scale * 100.0)).dim(),
+    ])
+}
+
+// Share of cells with data, two taxon bins per terminal row.
+fn render_missing(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) -> Line<'static> {
+    let width = area.width as usize;
+    let lines = area.height as usize;
+    let grid = app.view.occupancy_grid(lines * 2, width);
+    let row_bins = app.view.rows().min(lines * 2);
+    let site_bins = grid.len().checked_div(row_bins).unwrap_or(0);
+    let color_at = |bin: usize, x: usize| -> Color {
+        if bin >= row_bins || site_bins == 0 {
+            return Color::Reset;
+        }
+        let share = grid[bin * site_bins + x * site_bins / width.max(1)];
+        palette.data_share(share)
+    };
+    for line in 0..lines {
+        for x in 0..width {
+            buf[(area.x + x as u16, area.y + line as u16)]
+                .set_char('▀')
+                .set_fg(color_at(line * 2, x))
+                .set_bg(color_at(line * 2 + 1, x));
+        }
+    }
+    let mut spans = vec![Span::from("No data ")];
+    spans.extend(
+        palette
+            .data_steps
+            .iter()
+            .map(|&color| Span::from(" ").bg(color)),
+    );
+    spans.push(Span::from(" All data"));
+    spans.push(
+        Span::from(format!(
+            " · {} taxa per row",
+            count(app.view.rows().div_ceil(lines * 2).max(1))
+        ))
+        .dim(),
+    );
+    Line::from(spans)
+}
+
+// A bar from the bottom of `area` at column `x`, `value` (0 to 1) of
+// `rows` rows tall, in eighths. Any data shows at least one eighth.
+fn draw_bar(buf: &mut Buffer, area: Rect, x: usize, rows: u16, value: f64, color: Color) {
+    let eighths = rows as usize * 8;
+    let mut filled = (value.clamp(0.0, 1.0) * eighths as f64).round() as usize;
+    if value > 0.0 {
+        filled = filled.max(1);
+    }
+    for row in 0..rows as usize {
+        let level = filled.saturating_sub(row * 8).min(8);
+        let y = area.y + rows - 1 - row as u16;
+        buf[(area.x + x as u16, y)]
+            .set_char(BARS[level])
+            .set_fg(color);
+    }
+}
+
+// The bottom line of the overview, marking the sites in view.
+fn render_view_marker(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
+    let width = area.width as usize;
+    let length = app.view.length().max(1);
     let from = app.left_site * width / length;
     let to = ((app.left_site + app.grid_sites()) * width).div_ceil(length);
-    let y = area.y + 2;
+    let y = area.bottom().saturating_sub(1);
     for x in 0..width {
         let in_view = x >= from && x < to.max(from + 1);
         let cell = &mut buf[(area.x + x as u16, y)];
@@ -203,7 +403,8 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
     }
 }
 
-fn render_legend(frame: &mut Frame, area: Rect, palette: &Palette) {
+// Residue colors on the left and the overview key on the right.
+fn render_legend(frame: &mut Frame, area: Rect, palette: &Palette, key: Option<Line<'static>>) {
     let mut spans = Vec::new();
     let mut push = |label: &'static str, color: Color| {
         spans.push(Span::from("  ").bg(color));
@@ -214,7 +415,16 @@ fn render_legend(frame: &mut Frame, area: Rect, palette: &Palette) {
     }
     push("Gap", palette.gap);
     push("Other", palette.fallback);
-    frame.render_widget(Line::from(spans), area);
+    let residues = Line::from(spans);
+    match key {
+        Some(key) if residues.width() + key.width() < area.width as usize => {
+            frame.render_widget(key.right_aligned(), area);
+            frame.render_widget(residues, area);
+        }
+        // The overview key wins when both do not fit.
+        Some(key) => frame.render_widget(key, area),
+        None => frame.render_widget(residues, area),
+    }
 }
 
 fn sidebar_block() -> Block<'static> {
@@ -288,10 +498,14 @@ fn render_sidebar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
             Line::from(label)
         });
         lines.push(
-            Line::from(format!(
-                " Gaps {:.0}% · Var {:.0}%",
-                stat.gap_fraction * 100.0,
-                stat.variable_fraction * 100.0
+            Line::from(truncate(
+                &format!(
+                    " Gap {:.0}% Var {:.0}% PI {:.0}%",
+                    stat.gap_fraction * 100.0,
+                    stat.variable_fraction * 100.0,
+                    stat.informative_fraction * 100.0
+                ),
+                inner.width as usize,
             ))
             .dim(),
         );
@@ -608,6 +822,7 @@ const HELP: &[(&str, &str, &str)] = &[
     ("+ / - / Ctrl+0", "+ / - / Ctrl+0", "Zoom in / out / reset"),
     ("F2 or Ctrl+K C", "Ctrl+K C", "Cycle color mode"),
     ("F4 or Ctrl+K L", "Ctrl+K L", "Toggle letters"),
+    ("F5 or Ctrl+K O", "Ctrl+K O", "Cycle overview"),
     (
         "Ctrl+B, Ctrl+K T",
         "Ctrl+B, Ctrl+K T",
@@ -822,6 +1037,30 @@ mod test {
         let text = screen(&mut app, &palette);
         assert!(text.contains("Keyboard shortcuts"));
         assert!(text.contains("Quit"));
+    }
+
+    #[test]
+    fn test_render_overview_modes() {
+        let files = [PathBuf::from("tests/files/view/concat_charset.nex")];
+        let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
+            .expect("Failed opening fixture");
+        let mut app = App::new(&files, &InputFmt::Auto, &DataType::Ignore, view, 1000);
+        let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
+        app.overview = OverviewMode::Occupancy;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Taxa with data"));
+        assert!(text.contains('█'));
+
+        app.overview = OverviewMode::Variable;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Informative"));
+
+        app.overview = OverviewMode::Missing;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("All data"));
+        // Every taxon has its own half row, so the map grows to fit them.
+        let rows = app.view.rows().div_ceil(2) as u16;
+        assert_eq!(app.areas.overview.height, rows.min(6) + 1);
     }
 
     #[test]

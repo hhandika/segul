@@ -38,6 +38,7 @@ use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt};
 use crate::parser::partition::PartitionParser;
+use crate::stats::sequence::{AA_STATE_BIT, DNA_STATE_BIT};
 
 const DNA_CHARS: &[u8] = b"ACGTUNRYSWKMBDHV";
 // Share of residues that must be nucleotide codes to call a file DNA.
@@ -69,7 +70,7 @@ pub struct AlignmentSummary {
     pub is_dna: bool,
 }
 
-/// Gap and variable-site share of a run of sites.
+/// Gap, variable-site, and informative-site share of a run of sites.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowStat {
     /// Zero-based first site.
@@ -80,10 +81,16 @@ pub struct WindowStat {
     pub gap_fraction: f64,
     /// Share of sites with more than one residue, ignoring gaps and unknowns.
     pub variable_fraction: f64,
+    /// Share of parsimony-informative sites: at least two states, each in
+    /// at least two rows. Ambiguity codes are ignored.
+    pub informative_fraction: f64,
 }
 
 #[deprecated(since = "0.26.0", note = "Renamed to `WindowStat`")]
 pub type ChunkStat = WindowStat;
+
+// Taxon bins, site bins, and the occupancy grid counted for them.
+type OccupancyCache = (usize, usize, Arc<Vec<f32>>);
 
 /// An open sequence file. Residues are read on request.
 pub struct AlignmentView {
@@ -97,6 +104,8 @@ pub struct AlignmentView {
     site_blocks: RwLock<HashMap<usize, Arc<SiteBlock>>>,
     // Residues before every UNGAPPED_STEP sites, per row, built on first use.
     ungapped: Mutex<HashMap<usize, Vec<usize>>>,
+    // Last occupancy grid, with its taxon and site bins.
+    occupancy: Mutex<Option<OccupancyCache>>,
 }
 
 impl AlignmentView {
@@ -250,6 +259,7 @@ impl AlignmentView {
                 end,
                 gap_fraction: 0.0,
                 variable_fraction: 0.0,
+                informative_fraction: 0.0,
             };
         }
         let blocks = self.site_blocks(start..end);
@@ -259,6 +269,46 @@ impl AlignmentView {
     #[deprecated(since = "0.26.0", note = "Renamed to `window_stats`")]
     pub fn chunk_stats(&self, chunk_size: usize, first: usize, count: usize) -> Vec<WindowStat> {
         self.window_stats(chunk_size, first, count)
+    }
+
+    /// Statistics of the whole alignment split into `bins` runs of sites as
+    /// even as possible, for an overview graph. Site occupancy, the share
+    /// of taxa with data, is `1.0 - gap_fraction`. Counts are shared with
+    /// `window_stats`.
+    pub fn site_profile(&self, bins: usize) -> Vec<WindowStat> {
+        let bins = bins.min(self.length);
+        if bins == 0 {
+            return Vec::new();
+        }
+        let blocks = self.site_blocks(0..self.length);
+        (0..bins)
+            .map(|i| {
+                let start = i * self.length / bins;
+                let end = (i + 1) * self.length / bins;
+                self.stat_of(&blocks, 0, start, end)
+            })
+            .collect()
+    }
+
+    /// Share of cells with data in each taxon bin and site bin, bin row
+    /// after bin row, for a missing-data map. Taxa and sites are split into
+    /// runs as even as possible; bins are capped at the taxa and sites
+    /// there are. Gaps, missing data, and cells past a row's end count as
+    /// no data. The last grid is kept, so redraws reuse it.
+    pub fn occupancy_grid(&self, row_bins: usize, site_bins: usize) -> Arc<Vec<f32>> {
+        let row_bins = row_bins.min(self.rows());
+        let site_bins = site_bins.min(self.length);
+        if let Ok(cache) = self.occupancy.lock()
+            && let Some((rows, sites, grid)) = cache.as_ref()
+            && (*rows, *sites) == (row_bins, site_bins)
+        {
+            return Arc::clone(grid);
+        }
+        let grid = Arc::new(self.count_occupancy(row_bins, site_bins));
+        if let Ok(mut cache) = self.occupancy.lock() {
+            *cache = Some((row_bins, site_bins, Arc::clone(&grid)));
+        }
+        grid
     }
 
     /// One-based position of `site` in `row` without gaps, or none on a gap.
@@ -316,6 +366,7 @@ impl AlignmentView {
             store,
             site_blocks: RwLock::new(HashMap::new()),
             ungapped: Mutex::new(HashMap::new()),
+            occupancy: Mutex::new(None),
         }
     }
 
@@ -404,6 +455,14 @@ impl AlignmentView {
         let mut gaps = vec![0u32; width];
         let mut first = vec![0u8; width];
         let mut variable = vec![false; width];
+        // States seen in one row and in two or more rows, as bit sets.
+        let states = if self.is_dna {
+            &DNA_STATE_BIT
+        } else {
+            &AA_STATE_BIT
+        };
+        let mut seen_once = vec![0u32; width];
+        let mut seen_twice = vec![0u32; width];
         let mut cells = vec![0u8; width];
         for (row, &len) in self.lengths.iter().enumerate() {
             let n = len.saturating_sub(start).min(width);
@@ -420,10 +479,18 @@ impl AlignmentView {
                     } else if first[i] != code {
                         variable[i] = true;
                     }
+                    let bit = states[code as usize];
+                    seen_twice[i] |= seen_once[i] & bit;
+                    seen_once[i] |= bit;
                 }
             }
         }
-        SiteBlock { gaps, variable }
+        let informative = seen_twice.iter().map(|s| s.count_ones() >= 2).collect();
+        SiteBlock {
+            gaps,
+            variable,
+            informative,
+        }
     }
 
     // Shares of sites `start..end` from `blocks`, which begin at block
@@ -437,6 +504,7 @@ impl AlignmentView {
     ) -> WindowStat {
         let mut gaps = 0u64;
         let mut variable = 0usize;
+        let mut informative = 0usize;
         let mut site = start;
         while site < end {
             let block = &blocks[site / STAT_BLOCK - first_block];
@@ -447,7 +515,8 @@ impl AlignmentView {
                 .iter()
                 .map(|&g| g as u64)
                 .sum::<u64>();
-            variable += block.variable[range].iter().filter(|&&v| v).count();
+            variable += block.variable[range.clone()].iter().filter(|&&v| v).count();
+            informative += block.informative[range].iter().filter(|&&v| v).count();
             site = to;
         }
         let sites = end - start;
@@ -461,7 +530,45 @@ impl AlignmentView {
                 gaps as f64 / cells as f64
             },
             variable_fraction: variable as f64 / sites as f64,
+            informative_fraction: informative as f64 / sites as f64,
         }
+    }
+
+    // Data share per taxon bin and site bin, reading each row once.
+    fn count_occupancy(&self, row_bins: usize, site_bins: usize) -> Vec<f32> {
+        if row_bins == 0 || site_bins == 0 {
+            return Vec::new();
+        }
+        let rows = self.rows();
+        let length = self.length;
+        (0..row_bins)
+            .into_par_iter()
+            .flat_map_iter(|bin| {
+                let row_range = bin * rows / row_bins..(bin + 1) * rows / row_bins;
+                let mut filled = vec![0u64; site_bins];
+                let mut cells = vec![0u8; STAT_BLOCK];
+                for row in row_range.clone() {
+                    let len = self.lengths[row];
+                    let mut start = 0;
+                    while start < len {
+                        let end = (start + STAT_BLOCK).min(len);
+                        let cells = &mut cells[..end - start];
+                        self.store.read(row, start, cells);
+                        for (i, &code) in cells.iter().enumerate() {
+                            if !is_gap(code) {
+                                filled[(start + i) * site_bins / length] += 1;
+                            }
+                        }
+                        start = end;
+                    }
+                }
+                let taxa = row_range.len() as u64;
+                (0..site_bins).map(move |i| {
+                    let sites = ((i + 1) * length / site_bins - i * length / site_bins) as u64;
+                    filled[i] as f32 / (taxa * sites).max(1) as f32
+                })
+            })
+            .collect()
     }
 
     fn ungapped_counts(&self, row: usize) -> Vec<usize> {
@@ -729,6 +836,8 @@ struct SiteBlock {
     gaps: Vec<u32>,
     /// Whether a site holds more than one residue.
     variable: Vec<bool>,
+    /// Whether a site is parsimony informative.
+    informative: Vec<bool>,
 }
 
 /// Where residues are read from.
@@ -1081,6 +1190,59 @@ mod test {
         assert_eq!(stats[1].variable_fraction, 0.5);
         assert_eq!(stats[2].gap_fraction, 5.0 / 6.0);
         assert_eq!(stats[2].variable_fraction, 0.0);
+    }
+
+    #[test]
+    fn test_informative_sites() {
+        // Site 1 conserved; site 2 variable, one A only; site 3 two states
+        // in two rows each; site 4 informative but for ambiguity codes.
+        let content = ">a\nAAAR\n>b\nACAR\n>c\nAAGY\n>d\nAAGY\n";
+        let (view, _dir) = open("informative.fas", content);
+        let stats = view.window_stats(1, 0, usize::MAX);
+        let informative: Vec<f64> = stats.iter().map(|s| s.informative_fraction).collect();
+        assert_eq!(informative, vec![0.0, 0.0, 1.0, 0.0]);
+        assert_eq!(stats[1].variable_fraction, 1.0);
+    }
+
+    #[test]
+    fn test_informative_matches_segul() {
+        let path = Path::new("../../tests/files/concat.fasta");
+        let view = AlignmentView::open(path, &InputFmt::Auto, &DataType::Dna)
+            .expect("Failed loading fixture");
+        let (matrix, _) = SeqParser::new(path, &DataType::Dna).parse(&InputFmt::Fasta);
+        let expected = crate::stats::sequence::get_pars_inf(&matrix, &DataType::Dna);
+        let stat = view.range_stats(0, view.length());
+        let informative = (stat.informative_fraction * view.length() as f64).round() as usize;
+        assert_eq!(informative, expected);
+    }
+
+    #[test]
+    fn test_site_profile() {
+        let (view, _dir) = open("profile.fas", ">a\nACGT--\n>b\nATGTN-\n>c\nACGA\n");
+        let profile = view.site_profile(3);
+        assert_eq!(profile, view.window_stats(2, 0, usize::MAX));
+        // Uneven bins still cover every site once.
+        let profile = view.site_profile(4);
+        assert_eq!(profile.len(), 4);
+        assert_eq!(profile[0].start, 0);
+        assert_eq!(profile[3].end, 6);
+        assert!(profile.windows(2).all(|w| w[0].end == w[1].start));
+        // No more bins than sites.
+        assert_eq!(view.site_profile(100).len(), 6);
+        assert!(view.site_profile(0).is_empty());
+    }
+
+    #[test]
+    fn test_occupancy_grid() {
+        let (view, _dir) = open("grid.fas", ">a\nACGT\n>b\nA-?-\n>c\nAC\n>d\nACGT\n");
+        let grid = view.occupancy_grid(2, 2);
+        // Rows a-b and c-d, sites 1-2 and 3-4.
+        assert_eq!(*grid, vec![0.75, 0.5, 1.0, 0.5]);
+        let grid = view.occupancy_grid(10, 10);
+        assert_eq!(grid.len(), 4 * 4);
+        assert_eq!(&grid[4..8], &[1.0, 0.0, 0.0, 0.0]);
+        // The last grid is reused.
+        assert!(Arc::ptr_eq(&grid, &view.occupancy_grid(10, 10)));
     }
 
     #[test]

@@ -10,8 +10,8 @@ pub type SiteMap = HashMap<usize, Vec<u8>>;
 
 const SITE_BLOCK: usize = 4096;
 
-const DNA_STATE_BIT: [u32; 256] = build_dna_state_bits();
-const AA_STATE_BIT: [u32; 256] = build_aa_state_bits();
+pub(crate) const DNA_STATE_BIT: [u32; 256] = build_dna_state_bits();
+pub(crate) const AA_STATE_BIT: [u32; 256] = build_aa_state_bits();
 
 const fn build_dna_state_bits() -> [u32; 256] {
     let mut table = [0u32; 256];

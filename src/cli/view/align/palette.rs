@@ -49,6 +49,9 @@ pub(super) struct Palette {
     pub(super) on_identity: Color,
     pub(super) accent: Color,
     pub(super) tertiary: Color,
+    /// Steps from no data (gap color) to all data (mono color), for the
+    /// missing-data overview.
+    pub(super) data_steps: [Color; DATA_STEPS],
     selection: Color,
     is_truecolor: bool,
 }
@@ -84,6 +87,13 @@ impl Palette {
             on_identity: pick(source.on_identity),
             accent: pick(source.accent),
             tertiary: pick(source.tertiary),
+            data_steps: std::array::from_fn(|i| {
+                pick(blend(
+                    source.gap,
+                    source.mono,
+                    i as f32 / (DATA_STEPS - 1) as f32,
+                ))
+            }),
             selection: pick(source.selection),
             is_truecolor,
         }
@@ -111,6 +121,27 @@ impl Palette {
             }
             _ => color,
         }
+    }
+}
+
+/// Colors from no data to all data in the missing-data overview.
+pub(super) const DATA_STEPS: usize = 5;
+
+impl Palette {
+    /// Color of a data share from 0 (no data) to 1 (all data).
+    pub(super) fn data_share(&self, share: f32) -> Color {
+        let step = (share.clamp(0.0, 1.0) * (DATA_STEPS - 1) as f32).round() as usize;
+        self.data_steps[step]
+    }
+}
+
+// `from` mixed toward `to` by `amount` (0 to 1).
+fn blend(from: Rgb, to: Rgb, amount: f32) -> Rgb {
+    let mix = |a: u8, b: u8| (a as f32 + (b as f32 - a as f32) * amount).round() as u8;
+    Rgb {
+        r: mix(from.r, to.r),
+        g: mix(from.g, to.g),
+        b: mix(from.b, to.b),
     }
 }
 

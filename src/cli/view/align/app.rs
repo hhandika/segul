@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::core::align::view::{AlignmentView, PartitionTrack};
+use crate::core::align::view::{AlignmentView, PartitionTrack, WindowStat};
 use crate::helper::types::{DataType, InputFmt};
 
 use super::palette::ColorMode;
@@ -38,6 +38,39 @@ pub(super) enum Overlay {
         index: usize,
     },
     Help,
+}
+
+/// What the overview strip above the alignment shows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum OverviewMode {
+    /// Residue colors of a few sampled taxa.
+    Residues,
+    /// Share of taxa with data at each site.
+    Occupancy,
+    /// Share of variable and parsimony-informative sites.
+    Variable,
+    /// Data and gaps of every taxon.
+    Missing,
+}
+
+impl OverviewMode {
+    pub(super) fn next(self) -> Self {
+        match self {
+            OverviewMode::Residues => OverviewMode::Occupancy,
+            OverviewMode::Occupancy => OverviewMode::Variable,
+            OverviewMode::Variable => OverviewMode::Missing,
+            OverviewMode::Missing => OverviewMode::Residues,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            OverviewMode::Residues => "Residues",
+            OverviewMode::Occupancy => "Site occupancy",
+            OverviewMode::Variable => "Variable sites",
+            OverviewMode::Missing => "Missing data",
+        }
+    }
 }
 
 /// What the sidebar lists.
@@ -76,6 +109,9 @@ pub(super) struct App<'a> {
     pub(super) left_site: usize,
     pub(super) zoom: usize,
     pub(super) color: ColorMode,
+    pub(super) overview: OverviewMode,
+    /// Site profile of the last overview width, kept between draws.
+    profile: Option<(usize, Vec<WindowStat>)>,
     pub(super) letters: bool,
     pub(super) window_size: usize,
     pub(super) selected: BTreeSet<usize>,
@@ -127,6 +163,8 @@ impl<'a> App<'a> {
             left_site: 0,
             zoom: DEFAULT_ZOOM,
             color: ColorMode::Base,
+            overview: OverviewMode::Residues,
+            profile: None,
             letters: true,
             window_size,
             selected: BTreeSet::new(),
@@ -228,6 +266,14 @@ impl<'a> App<'a> {
             .min(self.sidebar_count().saturating_sub(shown))
     }
 
+    /// Statistics of `bins` even runs of sites, for the overview graphs.
+    pub(super) fn site_profile(&mut self, bins: usize) -> &[WindowStat] {
+        if self.profile.as_ref().is_none_or(|(b, _)| *b != bins) {
+            self.profile = Some((bins, self.view.site_profile(bins)));
+        }
+        self.profile.as_ref().map_or(&[], |(_, p)| p)
+    }
+
     /// Files whose names contain the picker query, as indices into `files`.
     pub(super) fn matching_files(&self, query: &str) -> Vec<usize> {
         let query = query.to_lowercase();
@@ -280,6 +326,7 @@ impl<'a> App<'a> {
             match key.code {
                 KeyCode::Char('c' | 'C') => self.color = self.color.next(),
                 KeyCode::Char('l' | 'L') => self.letters = !self.letters,
+                KeyCode::Char('o' | 'O') => self.cycle_overview(),
                 KeyCode::Char('t' | 'T') => self.toggle_sidebar_tab(),
                 _ => self.message = Some(String::from("Unknown chord")),
             }
@@ -291,7 +338,9 @@ impl<'a> App<'a> {
             KeyCode::Char('q') if ctrl => self.should_quit = true,
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
-                self.message = Some(String::from("Ctrl+K: C color · L letters · T sidebar tab"));
+                self.message = Some(String::from(
+                    "Ctrl+K: C color · L letters · O overview · T sidebar tab",
+                ));
             }
             KeyCode::Char('g') if ctrl => {
                 self.overlay = Overlay::GoTo {
@@ -328,6 +377,7 @@ impl<'a> App<'a> {
             KeyCode::F(3) if shift => self.find_next(false),
             KeyCode::F(3) => self.find_next(true),
             KeyCode::F(4) => self.letters = !self.letters,
+            KeyCode::F(5) => self.cycle_overview(),
             KeyCode::Left if ctrl && shift => self.resize_names(-2),
             KeyCode::Right if ctrl && shift => self.resize_names(2),
             KeyCode::Left if alt && shift => self.move_site(-(self.grid_sites() as isize)),
@@ -758,6 +808,11 @@ impl<'a> App<'a> {
         self.clamp_scroll();
     }
 
+    fn cycle_overview(&mut self) {
+        self.overview = self.overview.next();
+        self.message = Some(format!("Overview: {}", self.overview.label()));
+    }
+
     fn toggle_sidebar_tab(&mut self) {
         if self.partitions.is_none() {
             self.message = Some(String::from("No partitions found"));
@@ -914,6 +969,7 @@ impl<'a> App<'a> {
                 self.partitions = partitions;
                 self.message = message;
                 self.view = view;
+                self.profile = None;
                 self.file_index = index;
                 self.selected.clear();
                 self.anchor = None;
@@ -1175,6 +1231,30 @@ mod test {
         assert!(app.partitions.is_none());
         app.handle_key(key(KeyCode::Char('}')));
         assert_eq!(app.message.as_deref(), Some("No partitions found"));
+    }
+
+    #[test]
+    fn test_overview_modes() {
+        let files = [
+            PathBuf::from(FILE),
+            PathBuf::from("tests/files/simple_aa.fas"),
+        ];
+        let mut app = app(&files);
+        assert_eq!(app.overview, OverviewMode::Residues);
+        app.handle_key(key(KeyCode::F(5)));
+        assert_eq!(app.overview, OverviewMode::Occupancy);
+        assert_eq!(app.message.as_deref(), Some("Overview: Site occupancy"));
+        app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+        app.handle_key(key(KeyCode::Char('o')));
+        assert_eq!(app.overview, OverviewMode::Variable);
+        assert_eq!(app.site_profile(3).len(), 3);
+        // The mode carries over to the next file; its profile does not.
+        app.handle_key(with(KeyCode::PageDown, KeyModifiers::CONTROL));
+        assert_eq!(app.overview, OverviewMode::Variable);
+        assert!(app.profile.is_none());
+        app.handle_key(key(KeyCode::F(5)));
+        app.handle_key(key(KeyCode::F(5)));
+        assert_eq!(app.overview, OverviewMode::Residues);
     }
 
     #[test]

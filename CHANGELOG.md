@@ -34,6 +34,7 @@ New Features:
 - `segul view align` calls runs of sites windows instead of chunks. Set their size with `--window`; `--chunk` still works.
 - `segul view align` shows the partitions of concatenated alignments, read from a NEXUS `sets` block in the file or a `<name>_partition.nex` or `<name>_partition.txt` file next to it. A track above the ruler names each partition, `{` and `}` jump between them, Ctrl+G goes to a site, partition, `partition:site` (a site counted within the partition), or taxon and suggests matching partitions as you type, and the sidebar lists partitions with their gap and variable-site shares (Ctrl+K T switches between windows and partitions). Codon position subsets of a gene share one band.
 - `segul view align` no longer has paged windows (Ctrl+K P), which showed one window at a time. Windows, their sizes, and `[` and `]` stay.
+- `segul view align` switches the overview above the alignment between residues, site occupancy (share of taxa with data at each site), variable and parsimony-informative sites, and a missing-data map of every taxon with F5 or Ctrl+K O. The legend line shows a key to each graph, and the sidebar lists the share of informative sites (PI) with gaps and variable sites.
 - New `segul view tree` opens Newick, Extended Newick, NEXUS, PhyloXML, and NeXML trees in an interactive terminal viewer laid out like `segul view align`. It stays fast on trees with hundreds of thousands of tips and draws only the rows in view. Fold clades with Space, move between trees in a file with `[` and `]`, find tips with Ctrl+F, switch between branch lengths and a cladogram with F4, and copy a subtree as Newick with Ctrl+C. Support, branch lengths, and annotation values (such as BEAST `posterior`) are layers you show or hide with 1 to 9, and F2 colors branches by a layer.
 - `segul view tree` roots the tree on the branch above the cursor with `r`, at the midpoint with `R`, and goes back to the file's root with Ctrl+R. Support values and annotations stay with their branches. Zoom keeps the spot under the cursor or mouse in place, Option+wheel zooms as well as Ctrl+wheel, `0` fits the whole tree, and a branch length scale sits below the tree as well as above it.
 - `segul view tree` and the SEGUI tree viewer center each clade's node midway between its first and last child, so nested clades no longer drift toward their top tips.
@@ -113,6 +114,7 @@ Library Changes:
 - `RerunOptions` gains `input_overrides` and `aux_overrides` to replace a workflow step's input files. New `rerun_workflow_step` runs one step at a time, reading earlier steps' reports from the output folder, `rerun_recipe` runs an in-memory `WorkflowRecipe`, and `find_step_report`, `find_step_report_path`, and `workflow_output_dir` locate step outputs. `WorkflowRecipe` gains `input_steps`, `first_file_step`, `dependents`, and `validate`.
 - Added `segul_core::report::batch`: `WorkflowSample`, `SampleLayout`, `discover_samples`, `collect_step_files`, `rerun_workflow_batch`, `rerun_recipe_batch`, `SampleOutcome`, `BatchResult`, and `write_batch_summary`.
 - `AlignmentView::chunk_stats` and `ChunkStat` are renamed to `window_stats` and `WindowStat`. The old names remain as deprecated aliases.
+- `WindowStat` adds `informative_fraction`, the share of parsimony-informative sites. New `AlignmentView::site_profile` splits the whole alignment into even runs of sites for overview graphs, and `AlignmentView::occupancy_grid` gives the share of cells with data per taxon bin and site bin for missing-data maps.
 
 Breaking Changes:
 
@@ -121,6 +123,7 @@ Breaking Changes:
 - The per-sample read summary CSV is written as `read-summary.csv` instead of `default-read-summary.csv`.
 - `ContigSummaryHandler::summarize` and `try_summarize` return `ContigSummaryFiles` instead of the summary path.
 - `RerunOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
+- `WindowStat` has a new `informative_fraction` field, so code that builds it as a struct literal must set it.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 
 Migration:
