@@ -17,6 +17,7 @@ New Features:
 - Global `--checksum <none|outputs|inputs|all>` flag (and `SEGUL_CHECKSUM` env var) for opt-in SHA-256 hashing of input and output files.
 - New `segul report verify` command (with `--scope`, `--json`, `--input-dir`, and `--output-dir`) to check recorded SHA-256 digests and file sizes, exiting non-zero on missing or mismatched files.
 - New `segul run <report.json|segul-workflow.json>` command to deterministically replay single analyses or multi-step pipelines with optional `--verify-inputs`.
+- `segul run` runs a workflow on new samples: `--input <STEP>=<PATH>` swaps in files or a folder for a step, and `--batch <DIR>` runs the workflow once per subfolder (or per file with `--batch-by file`) into its own output folder, keeps going when a sample fails, and writes `batch-summary.csv` comparing the samples.
 - New `segul report workflow` and `segul report methods` commands to export multi-step `segul-workflow.json` recipes and publication-ready Methods text in Markdown or plain text.
 - `segul read summary` now defaults to `--mode complete` (matching SEGUI) and renames the middle mode from `default` to `basic` (`--mode default` remains accepted as an alias). The per-sample CSV is named `read-summary.csv`.
 - `segul read summary` adds error-probability–aware quality metrics (`effective_mean_QScore`, `mean_error_rate`, `Q10_pct`, `Q15_pct`, `Q40_pct`, `distinct_QScores`, expected errors per read and per 100 bp, expected error-free read share, and read-level base survival at Q10/Q20/Q30), sequence complexity (`mean_complexity`, `low_complexity_reads_pct`), homopolymer run and 3'-terminal tail statistics with homopolymer quality gap, extended length metrics (`N90`, `L50`, `auN`, `empty_reads`), strand skew (`AT_skew`, `GC_skew`), quantitative GC shape (`GC_stdev`, `GC_normal_divergence_pct`, `GC_peaks`), and lightweight FASTQ header metadata (`platform`, Illumina chastity-failed reads, run/lane group count) in both `basic` and `complete` modes.
@@ -106,6 +107,8 @@ Library Changes:
 - Added `segul_core::core::tree::support` under the `tree` feature: `SupportScheme` (bootstrap, UFboot, posterior, SH-aLRT with UFboot, and custom cutoffs) sorts node support into `SupportClass::Strong` and `Weak`, `SupportClassifier` reads a tree's support scale once, and `node_support` returns both values of labels such as `82.1/99`.
 - Added `SupportParts` (named values of labels such as `82.1/0.97/99`, with guessed or given names), `is_support_label`, `SupportPartLayer`, and `support_layers` to `segul_core::core::tree`. `SupportClassifier` now reads its value by name, with each value on its own scale, and gains `with_parts`, `with_part`, `part`, `part_name`, and `parts`. It is `Clone` but no longer `Copy`. `TreeView::named_clades` skips support labels with several values, and `overview::support_values` reads UFboot or the first value from them.
 - Added `segul_core::core::tree::collapse` under the `tree` feature: `CollapseRule` (cutoff and value), `collapse_tree`, and the `TreeCollapse` task with `TaskKind::TreeCollapse` and `TreeCollapseParams` reports. `TreeView` gains `set_collapse`, `is_collapsed`, `collapsed_count`, `collapse_rule`, `source_tree`, `source_id`, and `collapsed_id`; rerooting a collapsed view reroots the tree before collapsing. `SupportParts::default_part` gives UFboot or the first value, and the support overview reads the tree before collapsing.
+- `ReplayOptions` gains `input_overrides` and `aux_overrides` to replace a workflow step's input files. New `replay_workflow_step` runs one step at a time, reading earlier steps' reports from the output folder, `replay_recipe` runs an in-memory `WorkflowRecipe`, and `find_step_report`, `find_step_report_path`, and `workflow_output_dir` locate step outputs. `WorkflowRecipe` gains `input_steps`, `first_file_step`, `dependents`, and `validate`.
+- Added `segul_core::report::batch`: `WorkflowSample`, `SampleLayout`, `discover_samples`, `collect_step_files`, `replay_workflow_batch`, `replay_recipe_batch`, `SampleOutcome`, `BatchResult`, and `write_batch_summary`.
 - `AlignmentView::chunk_stats` and `ChunkStat` are renamed to `window_stats` and `WindowStat`. The old names remain as deprecated aliases.
 
 Breaking Changes:
@@ -114,6 +117,7 @@ Breaking Changes:
 - `SummaryMode::Default` is renamed to `SummaryMode::Basic`, and `SummaryMode::default()` now returns `SummaryMode::Complete`. `SummaryMode::from_str` still accepts `"default"` as an alias for `Basic`.
 - The per-sample read summary CSV is written as `read-summary.csv` instead of `default-read-summary.csv`.
 - `ContigSummaryHandler::summarize` and `try_summarize` return `ContigSummaryFiles` instead of the summary path.
+- `ReplayOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 
 Migration:
@@ -122,6 +126,7 @@ Migration:
 - Callers expecting `PartitionParser` to collapse codon subsets into a single whole-locus range should read each subset entry directly or combine ranges across subsets explicitly.
 - Replace `SummaryMode::Default` with `SummaryMode::Basic` in Rust callers, and pass `--mode basic` on the CLI if you only want the single CSV without Complete mode outputs.
 - Use `files.summary` for the CSV path and `files.report` for the JSON report.
+- Add `..Default::default()` to `ReplayOptions { ... }` literals.
 
 ## v0.25.0 - 2026-11-09
 

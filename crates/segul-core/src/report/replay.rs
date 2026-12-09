@@ -11,7 +11,7 @@ use super::checksum::ChecksumMode;
 use super::paths::{resolve_base_dir, resolve_portable_path};
 use super::spec::{TaskKind, TaskParameters};
 use super::verify::{VerifyScope, verify_report};
-use super::workflow::{WorkflowInputSource, WorkflowRecipe};
+use super::workflow::{WorkflowInputSource, WorkflowRecipe, WorkflowStep};
 use super::{FrontendInfo, ReportContext, RunReport, SourceMode};
 
 /// Options controlling how a `report.json` or `segul-workflow.json` is replayed.
@@ -27,6 +27,11 @@ pub struct ReplayOptions {
     pub checksum_mode: Option<ChecksumMode>,
     /// Frontend identity recorded in the new `report.json`.
     pub frontend: FrontendInfo,
+    /// Replace the primary files of workflow steps that read external files,
+    /// keyed by step id. Lets a workflow run on new samples.
+    pub input_overrides: HashMap<String, Vec<PathBuf>>,
+    /// Replace auxiliary files of workflow steps, keyed by step id, then role.
+    pub aux_overrides: HashMap<String, HashMap<String, PathBuf>>,
 }
 
 /// Replay a single `report.json`, returning the newly written [`RunReport`].
@@ -92,89 +97,106 @@ pub fn replay_report(report_path: &Path, opts: &ReplayOptions) -> Result<RunRepo
 /// from earlier steps into later steps.
 pub fn replay_workflow(workflow_path: &Path, opts: &ReplayOptions) -> Result<Vec<RunReport>> {
     let recipe = WorkflowRecipe::from_path(workflow_path)?;
-    let root_out = opts
-        .output_dir
-        .clone()
-        .unwrap_or_else(|| PathBuf::from(&recipe.name));
-    fs::create_dir_all(&root_out)
+    let root_out = workflow_output_dir(&recipe, opts);
+    replay_recipe(&recipe, &root_out, opts)
+}
+
+/// Replay every step of an in-memory [`WorkflowRecipe`] into `root_out`.
+pub fn replay_recipe(
+    recipe: &WorkflowRecipe,
+    root_out: &Path,
+    opts: &ReplayOptions,
+) -> Result<Vec<RunReport>> {
+    fs::create_dir_all(root_out)
         .with_context(|| format!("Failed creating {}", root_out.display()))?;
-
-    let checksum_mode = ChecksumMode::resolve(opts.checksum_mode);
-    let ctx = ReportContext {
-        frontend: opts.frontend.clone(),
-        checksum_mode,
-        source_mode: SourceMode::Files,
-        input_dir: None,
-    };
-
+    let ctx = workflow_context(opts);
     let mut step_outputs: HashMap<String, (PathBuf, RunReport)> = HashMap::new();
     let mut reports = Vec::with_capacity(recipe.steps.len());
-
     for step in &recipe.steps {
         let step_out_dir = root_out.join(&step.output_subdir);
-        let primary = match &step.inputs {
-            WorkflowInputSource::Files { base_dir, files } => {
-                let base = match &opts.input_base {
-                    Some(dir) => dir.clone(),
-                    None => resolve_base_dir(base_dir, None),
-                };
-                files
-                    .iter()
-                    .map(|f| resolve_portable_path(&base, f))
-                    .collect::<Vec<_>>()
-            }
-            WorkflowInputSource::FromStep { step_id, roles } => {
-                let (prev_dir, prev_report) = step_outputs.get(step_id).with_context(|| {
-                    format!(
-                        "Workflow step '{}' references missing step '{}'",
-                        step.id, step_id
-                    )
-                })?;
-                let mut selected: Vec<PathBuf> = prev_report
-                    .outputs
-                    .files
-                    .iter()
-                    .filter(|o| roles.is_empty() || roles.iter().any(|r| r == &o.role))
-                    .map(|o| resolve_portable_path(prev_dir, &o.path))
-                    .collect();
-                alphanumeric_sort::sort_path_slice(&mut selected);
-                if selected.is_empty() {
-                    bail!(
-                        "Workflow step '{}' produced no matching output files for '{}'",
-                        step_id,
-                        step.id
-                    );
-                }
-                selected
-            }
-        };
-
-        let auxiliary: Vec<(String, PathBuf)> = step
-            .auxiliary
-            .iter()
-            .map(|a| {
-                let base = match &opts.input_base {
-                    Some(dir) => dir.clone(),
-                    None => resolve_base_dir(&a.base_dir, None),
-                };
-                (a.role.clone(), resolve_portable_path(&base, &a.path))
-            })
-            .collect();
-
-        let params = TaskParameters::from_json_value(step.kind, &step.parameters)?;
-        let report = execute_task(
-            step.kind,
-            &params,
-            &primary,
-            &auxiliary,
-            &step_out_dir,
-            &ctx,
-        )?;
+        let report = run_workflow_step(step, &step_out_dir, opts, &ctx, &step_outputs)?;
         step_outputs.insert(step.id.clone(), (step_out_dir, report.clone()));
         reports.push(report);
     }
-
     Ok(reports)
+}
+
+/// Replay one step of a workflow into `root_out/<output_subdir>`.
+///
+/// Inputs from earlier steps are read from the `report.json` they left in
+/// `root_out`, so steps can run one at a time, pause, and resume.
+pub fn replay_workflow_step(
+    recipe: &WorkflowRecipe,
+    index: usize,
+    root_out: &Path,
+    opts: &ReplayOptions,
+) -> Result<RunReport> {
+    let step = recipe
+        .steps
+        .get(index)
+        .with_context(|| format!("Workflow has no step {}", index + 1))?;
+    let mut step_outputs: HashMap<String, (PathBuf, RunReport)> = HashMap::new();
+    if let WorkflowInputSource::FromStep { step_id, .. } = &step.inputs {
+        let upstream = recipe.steps[..index]
+            .iter()
+            .find(|s| &s.id == step_id)
+            .with_context(|| {
+                format!(
+                    "Workflow step '{}' references missing step '{}'",
+                    step.id, step_id
+                )
+            })?;
+        let upstream_dir = root_out.join(&upstream.output_subdir);
+        let report = find_step_report(&upstream_dir)
+            .with_context(|| format!("Run step '{}' first", upstream.id))?;
+        step_outputs.insert(upstream.id.clone(), (upstream_dir, report));
+    }
+    let ctx = workflow_context(opts);
+    run_workflow_step(
+        step,
+        &root_out.join(&step.output_subdir),
+        opts,
+        &ctx,
+        &step_outputs,
+    )
+}
+
+/// Output directory for a workflow run: the override, or the recipe name.
+pub fn workflow_output_dir(recipe: &WorkflowRecipe, opts: &ReplayOptions) -> PathBuf {
+    opts.output_dir
+        .clone()
+        .unwrap_or_else(|| PathBuf::from(&recipe.name))
+}
+
+/// Load the `report.json` a step wrote into `step_dir`.
+pub fn find_step_report(step_dir: &Path) -> Result<RunReport> {
+    RunReport::from_path(&find_step_report_path(step_dir)?)
+}
+
+/// Path of the `report.json` a step wrote into `step_dir`: the default name
+/// or a single prefixed `<prefix>_report.json`.
+pub fn find_step_report_path(step_dir: &Path) -> Result<PathBuf> {
+    let default = step_dir.join(super::DEFAULT_REPORT_NAME);
+    if default.is_file() {
+        return Ok(default);
+    }
+    let suffix = format!("_{}", super::DEFAULT_REPORT_NAME);
+    let mut found: Vec<PathBuf> = fs::read_dir(step_dir)
+        .with_context(|| format!("Failed reading {}", step_dir.display()))?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| {
+            path.is_file()
+                && path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.ends_with(&suffix))
+        })
+        .collect();
+    match found.len() {
+        0 => bail!("No report found in {}", step_dir.display()),
+        1 => Ok(found.remove(0)),
+        _ => bail!("More than one report found in {}", step_dir.display()),
+    }
 }
 
 /// Execute a single SEGUL task from its canonical [`TaskKind`] and
@@ -977,6 +999,94 @@ pub fn execute_task(
     not(any(feature = "align", feature = "sequence", feature = "tree")),
     allow(dead_code)
 )]
+fn workflow_context(opts: &ReplayOptions) -> ReportContext {
+    ReportContext {
+        frontend: opts.frontend.clone(),
+        checksum_mode: ChecksumMode::resolve(opts.checksum_mode),
+        source_mode: SourceMode::Files,
+        input_dir: None,
+    }
+}
+
+fn run_workflow_step(
+    step: &WorkflowStep,
+    step_out_dir: &Path,
+    opts: &ReplayOptions,
+    ctx: &ReportContext,
+    step_outputs: &HashMap<String, (PathBuf, RunReport)>,
+) -> Result<RunReport> {
+    let primary = resolve_step_primary(step, opts, step_outputs)?;
+    let auxiliary = resolve_step_auxiliary(step, opts);
+    let params = TaskParameters::from_json_value(step.kind, &step.parameters)?;
+    execute_task(step.kind, &params, &primary, &auxiliary, step_out_dir, ctx)
+}
+
+fn resolve_step_primary(
+    step: &WorkflowStep,
+    opts: &ReplayOptions,
+    step_outputs: &HashMap<String, (PathBuf, RunReport)>,
+) -> Result<Vec<PathBuf>> {
+    match &step.inputs {
+        WorkflowInputSource::Files { base_dir, files } => {
+            if let Some(files) = opts.input_overrides.get(&step.id) {
+                if files.is_empty() {
+                    bail!("No input files given for workflow step '{}'", step.id);
+                }
+                return Ok(files.clone());
+            }
+            let base = match &opts.input_base {
+                Some(dir) => dir.clone(),
+                None => resolve_base_dir(base_dir, None),
+            };
+            Ok(files
+                .iter()
+                .map(|f| resolve_portable_path(&base, f))
+                .collect())
+        }
+        WorkflowInputSource::FromStep { step_id, roles } => {
+            let (prev_dir, prev_report) = step_outputs.get(step_id).with_context(|| {
+                format!(
+                    "Workflow step '{}' references missing step '{}'",
+                    step.id, step_id
+                )
+            })?;
+            let mut selected: Vec<PathBuf> = prev_report
+                .outputs
+                .files
+                .iter()
+                .filter(|o| roles.is_empty() || roles.iter().any(|r| r == &o.role))
+                .map(|o| resolve_portable_path(prev_dir, &o.path))
+                .collect();
+            alphanumeric_sort::sort_path_slice(&mut selected);
+            if selected.is_empty() {
+                bail!(
+                    "Workflow step '{}' produced no matching output files for '{}'",
+                    step_id,
+                    step.id
+                );
+            }
+            Ok(selected)
+        }
+    }
+}
+
+fn resolve_step_auxiliary(step: &WorkflowStep, opts: &ReplayOptions) -> Vec<(String, PathBuf)> {
+    let overrides = opts.aux_overrides.get(&step.id);
+    step.auxiliary
+        .iter()
+        .map(|a| {
+            if let Some(path) = overrides.and_then(|o| o.get(&a.role)) {
+                return (a.role.clone(), path.clone());
+            }
+            let base = match &opts.input_base {
+                Some(dir) => dir.clone(),
+                None => resolve_base_dir(&a.base_dir, None),
+            };
+            (a.role.clone(), resolve_portable_path(&base, &a.path))
+        })
+        .collect()
+}
+
 fn aux_path<'a>(auxiliary: &'a [(String, PathBuf)], role: &str) -> Option<&'a Path> {
     auxiliary
         .iter()

@@ -1,6 +1,7 @@
 //! Unified, reproducible `report.json` provenance, statistics, verification,
 //! replay, workflow lineage, and publication methods export.
 
+pub mod batch;
 pub mod checksum;
 pub mod compat;
 pub mod lineage;

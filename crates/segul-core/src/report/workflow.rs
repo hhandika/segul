@@ -5,7 +5,7 @@ use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -15,7 +15,7 @@ use crate::helper::utils;
 use super::RunReport;
 use super::lineage::canonical_or_normalized;
 use super::paths::resolve_portable_path;
-use super::spec::TaskKind;
+use super::spec::{TaskKind, TaskParameters};
 
 /// Schema version for `segul-workflow.json`.
 pub const WORKFLOW_SCHEMA_VERSION: u32 = 1;
@@ -85,6 +85,66 @@ impl WorkflowRecipe {
         }
         let json = serde_json::to_string_pretty(self)?;
         fs::write(path, json).with_context(|| format!("Failed writing {}", path.display()))
+    }
+
+    /// Steps that read files from outside the workflow, as primary or
+    /// auxiliary inputs. These are the inputs a frontend can swap.
+    pub fn input_steps(&self) -> impl Iterator<Item = &WorkflowStep> {
+        self.steps.iter().filter(|step| {
+            matches!(step.inputs, WorkflowInputSource::Files { .. }) || !step.auxiliary.is_empty()
+        })
+    }
+
+    /// First step that reads external primary files, used for batch samples.
+    pub fn first_file_step(&self) -> Option<&WorkflowStep> {
+        self.steps
+            .iter()
+            .find(|step| matches!(step.inputs, WorkflowInputSource::Files { .. }))
+    }
+
+    /// Check that step ids and output folders are unique, every step reads
+    /// from an earlier step, and parameters match each step's task.
+    pub fn validate(&self) -> Result<()> {
+        if self.steps.is_empty() {
+            bail!("Workflow has no steps");
+        }
+        let mut ids: HashSet<&str> = HashSet::new();
+        let mut subdirs: HashSet<&str> = HashSet::new();
+        for step in &self.steps {
+            if let WorkflowInputSource::FromStep { step_id, .. } = &step.inputs
+                && !ids.contains(step_id.as_str())
+            {
+                bail!(
+                    "Step '{}' reads from '{}', which must come before it",
+                    step.id,
+                    step_id
+                );
+            }
+            if !ids.insert(step.id.as_str()) {
+                bail!("Duplicate step id '{}'", step.id);
+            }
+            if step.output_subdir.trim().is_empty() {
+                bail!("Step '{}' has no output folder", step.id);
+            }
+            if !subdirs.insert(step.output_subdir.as_str()) {
+                bail!("Duplicate output folder '{}'", step.output_subdir);
+            }
+            TaskParameters::from_json_value(step.kind, &step.parameters)
+                .with_context(|| format!("Invalid parameters for step '{}'", step.id))?;
+        }
+        Ok(())
+    }
+
+    /// Ids of steps that read their inputs from `step_id`.
+    pub fn dependents(&self, step_id: &str) -> Vec<&str> {
+        self.steps
+            .iter()
+            .filter(|step| {
+                matches!(&step.inputs, WorkflowInputSource::FromStep { step_id: id, .. }
+                    if id == step_id)
+            })
+            .map(|step| step.id.as_str())
+            .collect()
     }
 
     /// Walk `parent_reports` transitively starting at `leaf_report` and

@@ -14,6 +14,7 @@ use segul_core::color::{Colormap, CvdKind, Palette};
 use segul_core::compute::DevicePreference;
 use segul_core::plot::spec::PlotFormat;
 use segul_core::report::ChecksumMode;
+use segul_core::report::batch::SampleLayout;
 use segul_core::report::methods::MethodsFormat;
 use segul_core::report::verify::VerifyScope;
 
@@ -145,6 +146,28 @@ pub(crate) struct RunArgs {
         help = "Verify recorded input hashes and sizes before re-running"
     )]
     pub(crate) verify_inputs: bool,
+    #[arg(
+        long = "input",
+        value_name = "STEP=PATH",
+        help = "Use new input files or a folder for a workflow step"
+    )]
+    pub(crate) inputs: Vec<String>,
+    #[arg(
+        long,
+        value_name = "DIR",
+        conflicts_with = "inputs",
+        help = "Run the workflow once per sample in a folder"
+    )]
+    pub(crate) batch: Option<PathBuf>,
+    #[arg(
+        long = "batch-by",
+        default_value_t = SampleLayout::Folder,
+        requires = "batch",
+        value_parser = builder::PossibleValuesParser::new(["folder", "file"])
+            .map(|x| x.parse::<SampleLayout>().expect("Invalid sample layout")),
+        help = "Treat each subfolder or each file as a sample"
+    )]
+    pub(crate) batch_by: SampleLayout,
 }
 
 #[derive(Subcommand)]

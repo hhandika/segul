@@ -1,13 +1,18 @@
 //! CLI handlers for `segul run` and `segul report`.
 
+use std::collections::HashMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
+use anyhow::{Context, Result, bail};
 use colored::Colorize;
+use segul_core::report::batch::{collect_step_files, discover_samples, replay_recipe_batch};
 use segul_core::report::methods::render_methods_from_path;
-use segul_core::report::replay::{ReplayOptions, replay_report, replay_workflow};
+use segul_core::report::replay::{
+    ReplayOptions, replay_recipe, replay_report, workflow_output_dir,
+};
 use segul_core::report::verify::{FileVerifyStatus, verify_report};
-use segul_core::report::workflow::WorkflowRecipe;
+use segul_core::report::workflow::{WorkflowInputSource, WorkflowRecipe};
 use segul_core::report::{FrontendInfo, ReportContext, RunReport};
 
 use crate::cli::OutputCli;
@@ -28,40 +33,97 @@ impl<'a> RunCliParser<'a> {
         if let Some(output) = &self.args.output {
             self.check_output_dir_exist(output, self.args.force);
         }
-        let opts = ReplayOptions {
+        let mut opts = ReplayOptions {
             input_base: self.args.input_dir.clone(),
             output_dir: self.args.output.clone(),
             verify_inputs: self.args.verify_inputs,
             checksum_mode: Some(ctx.checksum_mode),
             frontend: FrontendInfo::cli(clap::crate_version!()),
+            ..Default::default()
         };
-        if RunReport::is_run_report_file(&self.args.file) {
-            match replay_report(&self.args.file, &opts) {
-                Ok(report) => {
-                    log::info!("{}", "Replay Complete".yellow());
-                    log::info!("{:18}: {}", "Task", report.kind);
-                    log::info!("{:18}: {}", "Output dir", report.outputs.output_dir);
-                }
-                Err(err) => {
-                    log::error!("{:#}", err);
-                    std::process::exit(1);
-                }
-            }
+        let is_report = RunReport::is_run_report_file(&self.args.file);
+        let result = if is_report {
+            self.run_report(&opts)
         } else {
-            match replay_workflow(&self.args.file, &opts) {
-                Ok(reports) => {
-                    log::info!("{}", "Workflow Complete".yellow());
-                    log::info!("{:18}: {}", "Steps executed", reports.len());
-                    if let Some(last) = reports.last() {
-                        log::info!("{:18}: {}", "Final output", last.outputs.output_dir);
-                    }
+            WorkflowRecipe::from_path(&self.args.file).and_then(|recipe| {
+                opts.input_overrides = self.parse_inputs(&recipe)?;
+                match &self.args.batch {
+                    Some(dir) => self.run_batch(&recipe, dir, &opts),
+                    None => self.run_workflow(&recipe, &opts),
                 }
-                Err(err) => {
-                    log::error!("{:#}", err);
-                    std::process::exit(1);
-                }
-            }
+            })
+        };
+        if let Err(err) = result {
+            log::error!("{:#}", err);
+            std::process::exit(1);
         }
+    }
+
+    fn run_report(&self, opts: &ReplayOptions) -> Result<()> {
+        if self.args.batch.is_some() || !self.args.inputs.is_empty() {
+            bail!("--input and --batch need a workflow file");
+        }
+        let report = replay_report(&self.args.file, opts)?;
+        log::info!("{}", "Replay Complete".yellow());
+        log::info!("{:18}: {}", "Task", report.kind);
+        log::info!("{:18}: {}", "Output dir", report.outputs.output_dir);
+        Ok(())
+    }
+
+    fn run_workflow(&self, recipe: &WorkflowRecipe, opts: &ReplayOptions) -> Result<()> {
+        let root_out = workflow_output_dir(recipe, opts);
+        let reports = replay_recipe(recipe, &root_out, opts)?;
+        log::info!("{}", "Workflow Complete".yellow());
+        log::info!("{:18}: {}", "Steps executed", reports.len());
+        if let Some(last) = reports.last() {
+            log::info!("{:18}: {}", "Final output", last.outputs.output_dir);
+        }
+        Ok(())
+    }
+
+    fn run_batch(&self, recipe: &WorkflowRecipe, dir: &Path, opts: &ReplayOptions) -> Result<()> {
+        let samples = discover_samples(recipe, dir, self.args.batch_by)?;
+        log::info!("{:18}: {}", "Samples", samples.len());
+        let result = replay_recipe_batch(recipe, &samples, opts)?;
+        log::info!("{}", "Batch Complete".yellow());
+        log::info!(
+            "{:18}: {}",
+            "Succeeded",
+            result.samples.len() - result.failed()
+        );
+        for sample in result.samples.iter().filter(|s| !s.succeeded()) {
+            log::warn!(
+                "{:18}: {}",
+                sample.name,
+                sample.error.as_deref().unwrap_or("Failed")
+            );
+        }
+        log::info!("{:18}: {}", "Summary", result.summary.display());
+        if result.failed() > 0 {
+            bail!(
+                "{} of {} samples failed",
+                result.failed(),
+                result.samples.len()
+            );
+        }
+        Ok(())
+    }
+
+    fn parse_inputs(&self, recipe: &WorkflowRecipe) -> Result<HashMap<String, Vec<PathBuf>>> {
+        let mut overrides: HashMap<String, Vec<PathBuf>> = HashMap::new();
+        for value in &self.args.inputs {
+            let (step_id, path) = value
+                .split_once('=')
+                .with_context(|| format!("Expected STEP=PATH, got '{value}'"))?;
+            let step = recipe
+                .steps
+                .iter()
+                .find(|s| s.id == step_id && matches!(s.inputs, WorkflowInputSource::Files { .. }))
+                .with_context(|| format!("No step '{step_id}' that reads input files"))?;
+            let files = collect_step_files(step, Path::new(path))?;
+            overrides.entry(step.id.clone()).or_default().extend(files);
+        }
+        Ok(overrides)
     }
 }
 

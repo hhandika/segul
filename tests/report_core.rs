@@ -2,7 +2,7 @@
 //! replay, workflow lineage, backward compatibility, and methods export.
 
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
@@ -198,6 +198,7 @@ fn test_align_summary_v2_and_v1_compat_and_replay() {
             frontend: FrontendInfo::gui("0.6.0"),
             checksum_mode: Some(ChecksumMode::All),
             verify_inputs: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -294,6 +295,7 @@ fn test_lineage_workflow_export_and_replay_concat() {
             frontend: FrontendInfo::python("0.1.0"),
             checksum_mode: Some(ChecksumMode::All),
             verify_inputs: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -340,6 +342,7 @@ fn test_contig_report_compat_and_replay() {
             frontend: FrontendInfo::cli("0.25.0"),
             checksum_mode: Some(ChecksumMode::Outputs),
             verify_inputs: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -389,6 +392,7 @@ fn test_read_report_compat_and_replay() {
             frontend: FrontendInfo::python("0.1.0"),
             checksum_mode: Some(ChecksumMode::All),
             verify_inputs: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -423,6 +427,7 @@ fn test_maf_summary_replay() {
             frontend: FrontendInfo::gui("0.6.0"),
             checksum_mode: Some(ChecksumMode::Outputs),
             verify_inputs: false,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -455,6 +460,7 @@ fn test_sequence_id_replay() {
             frontend: FrontendInfo::cli("0.25.0"),
             checksum_mode: Some(ChecksumMode::All),
             verify_inputs: true,
+            ..Default::default()
         },
     )
     .unwrap();
@@ -509,8 +515,172 @@ fn test_sequence_rename_id_map_replay() {
             frontend: FrontendInfo::cli("0.25.0"),
             checksum_mode: Some(ChecksumMode::All),
             verify_inputs: true,
+            ..Default::default()
         },
     )
     .unwrap();
     assert_eq!(report1.outputs.files.len(), replayed.outputs.files.len());
+}
+
+/// Record filter -> concat on `tests/files/gappy` and export it as a workflow.
+fn write_filter_concat_workflow(dir: &Path) -> PathBuf {
+    use segul_core::core::align::concat::AlignmentConcatenation;
+    use segul_core::core::align::filter::{AlignmentFiltering, FilteringParameters};
+    use segul_core::helper::finder::SeqFileFinder;
+    use segul_core::helper::types::{DataType, InputFmt, OutputFmt, PartitionFmt};
+    use segul_core::report::spec::{AlignFilterCriterion, AlignFilterParams};
+    use segul_core::report::workflow::WorkflowRecipe;
+
+    let step1_dir = dir.join("rec_filter");
+    let step2_dir = dir.join("rec_concat");
+    let files = SeqFileFinder::new(Path::new("tests/files/gappy")).find(&InputFmt::Nexus);
+    let ctx = ReportContext::new(FrontendInfo::cli("0.25.0"), ChecksumMode::Outputs);
+    AlignmentFiltering::new(
+        &files,
+        &InputFmt::Nexus,
+        &DataType::Dna,
+        &step1_dir,
+        &FilteringParameters::MinTax(2),
+    )
+    .with_report_context(ctx.clone())
+    .filter_with_report(
+        AlignFilterParams {
+            input_format: "nexus".to_string(),
+            datatype: "dna".to_string(),
+            criterion: AlignFilterCriterion::MinTaxCount { min_taxa: 2 },
+            concat: false,
+            output_format: None,
+            partition_format: None,
+            prefix: None,
+        },
+        &[],
+    )
+    .unwrap();
+    let mut filtered = SeqFileFinder::new(&step1_dir).find(&InputFmt::Nexus);
+    let prefix_path = step2_dir.join("concat");
+    AlignmentConcatenation::new(
+        &InputFmt::Nexus,
+        &step2_dir,
+        &OutputFmt::Nexus,
+        &PartitionFmt::Nexus,
+        &prefix_path,
+    )
+    .with_report_context(ctx)
+    .concat_with_report(&mut filtered, &DataType::Dna, Some("concat"))
+    .unwrap();
+    let recipe =
+        WorkflowRecipe::from_report_chain(&step2_dir.join("concat_report.json"), Some("wf"))
+            .unwrap();
+    let wf_path = dir.join("segul-workflow.json");
+    recipe.write(&wf_path).unwrap();
+    wf_path
+}
+
+fn copy_gappy(dest: &Path, genes: &[&str]) {
+    fs::create_dir_all(dest).unwrap();
+    for gene in genes {
+        let name = format!("{gene}.nex");
+        fs::copy(Path::new("tests/files/gappy").join(&name), dest.join(&name)).unwrap();
+    }
+}
+
+#[test]
+fn test_workflow_step_wise_replay_with_input_override() {
+    use segul_core::report::replay::{ReplayOptions, find_step_report, replay_workflow_step};
+    use segul_core::report::workflow::WorkflowRecipe;
+    use std::collections::HashMap;
+
+    let tmp = TempDir::new().unwrap();
+    let wf_path = write_filter_concat_workflow(tmp.path());
+    let recipe = WorkflowRecipe::from_path(&wf_path).unwrap();
+    recipe.validate().unwrap();
+    assert_eq!(recipe.input_steps().count(), 1);
+    assert_eq!(
+        recipe.dependents(&recipe.steps[0].id),
+        vec![recipe.steps[1].id.as_str()]
+    );
+
+    let new_inputs = tmp.path().join("new_sample");
+    copy_gappy(&new_inputs, &["gene_1", "gene_2"]);
+    let files = vec![new_inputs.join("gene_1.nex"), new_inputs.join("gene_2.nex")];
+    let opts = ReplayOptions {
+        input_overrides: HashMap::from([(recipe.steps[0].id.clone(), files.clone())]),
+        ..Default::default()
+    };
+    let root_out = tmp.path().join("stepwise");
+
+    // Step 2 cannot run before step 1 has written its report.
+    assert!(replay_workflow_step(&recipe, 1, &root_out, &opts).is_err());
+
+    let first = replay_workflow_step(&recipe, 0, &root_out, &opts).unwrap();
+    assert_eq!(first.inputs.primary.len(), files.len());
+    let second = replay_workflow_step(&recipe, 1, &root_out, &opts).unwrap();
+    assert_eq!(second.kind, TaskKind::AlignConcat);
+    let step2_dir = root_out.join(&recipe.steps[1].output_subdir);
+    assert_eq!(
+        find_step_report(&step2_dir).unwrap().kind,
+        TaskKind::AlignConcat
+    );
+    assert!(replay_workflow_step(&recipe, 2, &root_out, &opts).is_err());
+}
+
+#[test]
+fn test_workflow_batch_continues_past_failures() {
+    use segul_core::report::batch::{
+        BATCH_SUMMARY_NAME, SampleLayout, discover_samples, replay_workflow_batch,
+    };
+    use segul_core::report::replay::ReplayOptions;
+    use segul_core::report::workflow::WorkflowRecipe;
+
+    let tmp = TempDir::new().unwrap();
+    let wf_path = write_filter_concat_workflow(tmp.path());
+    let recipe = WorkflowRecipe::from_path(&wf_path).unwrap();
+
+    let batch_dir = tmp.path().join("samples");
+    copy_gappy(&batch_dir.join("sample_a"), &["gene_1", "gene_2", "gene_3"]);
+    copy_gappy(&batch_dir.join("sample_b"), &["gene_2", "gene_4"]);
+    fs::create_dir_all(batch_dir.join("sample_c")).unwrap();
+    fs::write(
+        batch_dir.join("sample_c").join("broken.nex"),
+        "not a nexus file",
+    )
+    .unwrap();
+    fs::create_dir_all(batch_dir.join("empty")).unwrap();
+
+    let samples = discover_samples(&recipe, &batch_dir, SampleLayout::Folder).unwrap();
+    let names: Vec<&str> = samples.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, vec!["sample_a", "sample_b", "sample_c"]);
+
+    let out = tmp.path().join("batch_out");
+    let result = replay_workflow_batch(
+        &wf_path,
+        &samples,
+        &ReplayOptions {
+            output_dir: Some(out.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(result.samples.len(), 3);
+    assert_eq!(result.failed(), 1);
+    assert!(result.samples[0].succeeded());
+    assert!(!result.samples[2].succeeded());
+    assert!(
+        out.join("sample_a")
+            .join(&recipe.steps[1].output_subdir)
+            .is_dir()
+    );
+
+    assert_eq!(result.summary, out.join(BATCH_SUMMARY_NAME));
+    let summary = fs::read_to_string(&result.summary).unwrap();
+    let mut lines = summary.lines();
+    assert!(
+        lines
+            .next()
+            .unwrap()
+            .starts_with("sample,status,steps_done")
+    );
+    assert!(lines.next().unwrap().starts_with("sample_a,done,2/2"));
+    assert!(lines.next().unwrap().starts_with("sample_b,done,2/2"));
+    assert!(lines.next().unwrap().starts_with("sample_c,failed,0/2"));
 }

@@ -141,3 +141,99 @@ fn test_cli_chained_workflow_and_methods() {
     assert!(md.contains("1. **"));
     assert!(md.contains("2. **"));
 }
+
+#[test]
+fn test_cli_workflow_new_inputs_and_batch() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let step1_out = tmp.path().join("filtered_50p");
+    let step2_dir = tmp.path().join("concat");
+    let wf_file = tmp.path().join("segul-workflow.json");
+
+    utils::segul(tmp.path())
+        .args(["align", "filter", "-d"])
+        .arg(fixture_dir("gappy"))
+        .args(["-f", "nexus", "--percent", "0.5", "-o", "filtered"])
+        .assert()
+        .success();
+    utils::segul(tmp.path())
+        .args(["align", "concat", "-d"])
+        .arg(&step1_out)
+        .args(["-f", "nexus", "-F", "nexus", "-p", "nexus", "-o"])
+        .arg(&step2_dir)
+        .assert()
+        .success();
+    utils::segul(tmp.path())
+        .args(["report", "workflow"])
+        .arg(step2_dir.join("report.json"))
+        .args(["-o"])
+        .arg(&wf_file)
+        .assert()
+        .success();
+    let recipe = segul_core::report::workflow::WorkflowRecipe::from_path(&wf_file).unwrap();
+    let first_step = recipe.steps[0].id.clone();
+
+    // Two samples, each a copy of part of the gappy loci.
+    let samples = tmp.path().join("samples");
+    for (sample, genes) in [("s1", ["gene_1", "gene_2"]), ("s2", ["gene_3", "gene_4"])] {
+        let dir = samples.join(sample);
+        fs::create_dir_all(&dir).unwrap();
+        for gene in genes {
+            let name = format!("{gene}.nex");
+            fs::copy(fixture_dir("gappy").join(&name), dir.join(&name)).unwrap();
+        }
+    }
+
+    // One run on new inputs.
+    let single_out = tmp.path().join("single");
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&wf_file)
+        .arg("--input")
+        .arg(format!("{}={}", first_step, samples.join("s1").display()))
+        .arg("-o")
+        .arg(&single_out)
+        .assert()
+        .success();
+    let r1 = RunReport::from_path(
+        &single_out
+            .join(&recipe.steps[0].output_subdir)
+            .join("report.json"),
+    )
+    .unwrap();
+    assert_eq!(r1.inputs.primary.len(), 2);
+
+    // Unknown step names fail.
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&wf_file)
+        .args(["--input", "missing=nowhere", "-o"])
+        .arg(tmp.path().join("bad"))
+        .assert()
+        .failure();
+
+    // Batch over both samples.
+    let batch_out = tmp.path().join("batch");
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&wf_file)
+        .arg("--batch")
+        .arg(&samples)
+        .arg("-o")
+        .arg(&batch_out)
+        .assert()
+        .success();
+    assert!(
+        batch_out
+            .join("s1")
+            .join(&recipe.steps[1].output_subdir)
+            .is_dir()
+    );
+    assert!(
+        batch_out
+            .join("s2")
+            .join(&recipe.steps[1].output_subdir)
+            .is_dir()
+    );
+    let summary = fs::read_to_string(batch_out.join("batch-summary.csv")).unwrap();
+    assert_eq!(summary.lines().count(), 3);
+}

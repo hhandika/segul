@@ -253,6 +253,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
                 verify_inputs: false,
                 checksum_mode: Some(checksum_mode),
                 frontend: FrontendInfo::mcp(frontend_version),
+                ..Default::default()
             };
             let reports = replay_workflow(&recipe_file, &opts)?;
             let mut steps = Vec::with_capacity(reports.len());
