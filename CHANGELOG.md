@@ -78,6 +78,7 @@ Performance:
 
 Library Changes:
 
+- Extracted the generic color library and renderer-agnostic plotting engine (`color`, `spec`, and feature-gated `fonts`, `render`, `batch`, and `pdf`) into a new standalone `segul-plot` crate so external programs can reuse the plotting and color API without depending on `segul-core`. `segul-core` retains SEGUL-specific `color::residue` and summary plot presets and re-exports `segul-plot` modules for compatibility.
 - `TreeSummaryStats` adds `support_histogram` and `top_topologies`, and `TreeDistanceMetricSummary` adds a per-metric `histogram`, using the new `ValueHistogram` type. The fields are optional in `report.json`, so older reports still load.
 - Added `segul_core::core::tree::distance` (`TreeDistance`, `TreeDistanceOptions`, `TreeDistanceMetric`, `TreeDistanceMode`, `TreeMatrixDiagonal`, `compute_tree_distances`, `compute_tree_distances_with_compute`, `compute_target_distances`, `compute_two_set_distances`), `ComputeBackend::tree_split_distances` + `segul_gpu::kernels::tree_distance`, `segul_core::plot::tree` (`TreeDistancePlot`, `plot_tree_distance`), and `TaskKind::TreeDistance` / `TreeDistanceParams` / `TreeDistanceStats` under the `tree` feature, plus `stats::distance::MatrixTriangle`.
 - Added `segul_core::core::tree::summary::TreeSubsample` and the `TreeDistanceOptions::subsample` field, recorded as `subsample` in `TreeDistanceParams` and `trees_thinned` in `TreeDistanceStats`.

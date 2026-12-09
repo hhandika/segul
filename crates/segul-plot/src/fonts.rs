@@ -25,7 +25,7 @@ const SYSTEM_SANS_SERIF: [&str; 7] = [
 ///
 /// # Example
 /// ```rust
-/// use segul_core::plot::fonts::PlotFonts;
+/// use segul_plot::fonts::PlotFonts;
 ///
 /// // In an app, pass the bytes of a bundled font instead.
 /// let fonts = PlotFonts::system();
@@ -124,7 +124,7 @@ impl PlotFonts {
         self.family.as_deref()
     }
 
-    pub(super) fn svg_options(&self) -> Result<usvg::Options<'static>> {
+    pub(crate) fn svg_options(&self) -> Result<usvg::Options<'static>> {
         let Some(family) = &self.family else {
             bail!("No fonts available for plot text. Add a font file or the system fonts");
         };

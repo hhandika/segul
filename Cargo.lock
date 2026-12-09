@@ -5122,7 +5122,6 @@ dependencies = [
  "bytecount",
  "chrono",
  "colored",
- "colorous",
  "csv",
  "flate2",
  "glob",
@@ -5139,19 +5138,16 @@ dependencies = [
  "num-format",
  "oxrdf",
  "oxttl",
- "plotters",
  "rayon",
  "regex",
  "reqwest",
- "resvg",
+ "segul-plot",
  "serde",
  "serde_json",
  "sha2",
- "svg2pdf",
  "sysinfo",
  "tempfile",
  "tokio",
- "usvg",
  "walkdir",
  "xxhash-rust",
  "zip",
@@ -5182,6 +5178,22 @@ dependencies = [
  "sha2",
  "tempfile",
  "walkdir",
+]
+
+[[package]]
+name = "segul-plot"
+version = "0.25.0"
+dependencies = [
+ "anyhow",
+ "colorous",
+ "log",
+ "plotters",
+ "resvg",
+ "serde",
+ "serde_json",
+ "svg2pdf",
+ "tempfile",
+ "usvg",
 ]
 
 [[package]]

@@ -19,6 +19,10 @@ to work in it.
 The repo is a Cargo workspace (edition 2024, version set once in the root
 `Cargo.toml` under `[workspace.package]`).
 
+- `crates/segul-plot/`: standalone generic color library (`color`) and
+  renderer-agnostic plotting crate (`spec`, plus feature-gated `fonts`,
+  `render`, `batch`, `pdf`), re-exported by `segul-core` for backward
+  compatibility.
 - `crates/segul-core/`: the library. All analysis code lives here.
   - `src/core/`: one module per command group (`align`, `sequence`, `read`,
     `contig`, `maf`), one file per task (`align/split.rs`,
@@ -143,6 +147,8 @@ Match the code around you. In particular:
   the existing sections (Installation, Library Changes, Migration, Breaking
   Changes, ...). Write plain sentences describing the effect for users.
 - The workspace version in the root `Cargo.toml` is the single source of
-  truth for both crates. `segul-core` must be published before `segul`.
+  truth for all workspace crates. Publish in dependency order:
+  `segul-plot` before `segul-core`, `segul-core` before `segul-gpu` and
+  `segul-mcp`, and all workspace library crates before `segul`.
 - Releases are titled with the tag name. Binaries are built by
   `release.yml` when a tag is pushed.

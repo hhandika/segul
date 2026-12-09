@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 
-use super::fonts::PlotFonts;
-use super::render::PlotRenderer;
-use super::spec::{PlotFormat, PlotSpec, PlotStyle};
+use crate::fonts::PlotFonts;
+use crate::render::PlotRenderer;
+use crate::spec::{PlotFormat, PlotSpec, PlotStyle};
 
 /// Renders charts to `<output_dir>/<prefix>_<name>.<ext>`.
 pub struct PlotWriter<'a> {
@@ -69,7 +69,7 @@ impl<'a> PlotWriter<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::plot::spec::{ChartKind, Series};
+    use crate::spec::{ChartKind, Series};
 
     #[test]
     fn test_write_and_skip() {

@@ -1,0 +1,38 @@
+[package]
+name = "segul-plot"
+version.workspace = true
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Renderer-agnostic chart specifications, SVG/PNG/PDF rendering, and accessible color palettes"
+homepage.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["plotting", "charts", "color", "svg", "wcag"]
+categories = ["visualization", "graphics"]
+
+[features]
+default = ["render"]
+render = ["dep:plotters", "dep:resvg", "dep:usvg", "dep:log"]
+pdf = ["render", "dep:svg2pdf"]
+
+[dependencies]
+anyhow.workspace = true
+colorous.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+log = { workspace = true, optional = true }
+plotters = { workspace = true, optional = true }
+resvg = { workspace = true, optional = true }
+usvg = { workspace = true, optional = true }
+svg2pdf = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
+rustdoc-args = ["--cfg", "docsrs"]
+
+[lints]
+workspace = true

@@ -73,6 +73,25 @@ jobs:
       - name: Check segul-core with selected features
         run: cargo check -p segul-core --all-targets --no-default-features --features "${{ matrix.features }}"
 
+  plot-features:
+    name: Plot Feature Matrix
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        features: ["", "render", "pdf"]
+
+    steps:
+      - name: Checkout sources
+        uses: actions/checkout@v5
+
+      - name: Install stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: stable
+
+      - name: Check segul-plot with selected features
+        run: cargo check -p segul-plot --all-targets --no-default-features --features "${{ matrix.features }}"
+
   bioconda:
     name: Bioconda Install Smoke Test
     runs-on: ubuntu-latest

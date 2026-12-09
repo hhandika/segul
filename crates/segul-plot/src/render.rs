@@ -15,10 +15,10 @@ use plotters::prelude::*;
 use plotters::style::text_anchor::{HPos, Pos, VPos};
 use resvg::tiny_skia;
 
-use super::color::ui::ChartTokens;
-use super::color::{Rgb, best_text_on};
-use super::fonts::PlotFonts;
-use super::spec::{ChartKind, PlotFormat, PlotSpec, finite_range};
+use crate::color::ui::ChartTokens;
+use crate::color::{Rgb, best_text_on};
+use crate::fonts::PlotFonts;
+use crate::spec::{ChartKind, PlotFormat, PlotSpec, finite_range};
 
 // Generic family in the SVG, so standalone SVG files use the viewer's
 // sans-serif font. PlotFonts maps it to a real font for PNG and PDF.
@@ -76,9 +76,9 @@ impl Ranged for CategoryCoord {
 ///
 /// # Example
 /// ```rust
-/// use segul_core::plot::fonts::PlotFonts;
-/// use segul_core::plot::render::PlotRenderer;
-/// use segul_core::plot::spec::{ChartKind, PlotFormat, PlotSpec, Series};
+/// use segul_plot::fonts::PlotFonts;
+/// use segul_plot::render::PlotRenderer;
+/// use segul_plot::spec::{ChartKind, PlotFormat, PlotSpec, Series};
 ///
 /// let mut spec = PlotSpec::new("Example", ChartKind::Scatter, "x", "y");
 /// spec.series.push(Series::xy("points", vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 3.0]));
@@ -892,14 +892,14 @@ fn to_pdf(tree: &usvg::Tree) -> Result<Vec<u8>> {
 
 #[cfg(not(feature = "pdf"))]
 fn to_pdf(_tree: &usvg::Tree) -> Result<Vec<u8>> {
-    anyhow::bail!("PDF output needs the `pdf` feature of segul-core")
+    anyhow::bail!("PDF output needs the `pdf` feature of segul-plot")
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::plot::color::CvdKind;
-    use crate::plot::spec::{BoxStats, HeatmapData, Series};
+    use crate::color::CvdKind;
+    use crate::spec::{BoxStats, HeatmapData, Series};
 
     #[test]
     fn test_bar_outline_rounds_value_end() {

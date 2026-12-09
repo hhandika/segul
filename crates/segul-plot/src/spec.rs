@@ -2,16 +2,16 @@
 //!
 //! A [`PlotSpec`] holds everything needed to draw a chart: the chart kind,
 //! axis titles, precomputed series, and the color style. The same spec is
-//! rendered to SVG, PNG, or PDF by [`PlotRenderer`](super::render::PlotRenderer)
-//! and can be passed as-is to other front ends (for example, Flutter through
-//! flutter_rust_bridge) so they draw exactly the same values.
+//! rendered to SVG, PNG, or PDF by `PlotRenderer` (when the `render` feature
+//! is enabled) and can be passed as-is to other front ends (for example,
+//! Flutter through flutter_rust_bridge) so they draw exactly the same values.
 use std::path::Path;
 
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use super::color::ui::ChartTokens;
-use super::color::{Colormap, CvdKind, Palette, Rgb, simulate_cvd};
+use crate::color::ui::ChartTokens;
+use crate::color::{Colormap, CvdKind, Palette, Rgb, simulate_cvd};
 
 /// Default chart width in pixels.
 pub const DEFAULT_WIDTH: u32 = 960;
