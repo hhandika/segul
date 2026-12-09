@@ -30,7 +30,7 @@ pub fn run_stdio_server(config: McpConfig) -> Result<()> {
     if stdin.is_terminal() {
         eprintln!(
             "segul mcp is a stdio MCP server.\n\
-             You do not normally run this in a terminal. nstead, register it with your AI client, which will launch it automatically. (press Ctrl+C to exit).\n\
+             You do not normally run this in a terminal. Instead, register it with your AI client, which will launch it automatically. (press Ctrl+C to exit).\n\
              Tip: run `segul mcp check ...` to test mounts or `segul mcp config --client <client> ...` to generate client config."
         );
     }
