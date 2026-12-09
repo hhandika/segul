@@ -156,13 +156,13 @@ fn test_tree_estimate_parsimony_aa_and_bootstrap_determinism() {
 }
 
 #[test]
-fn test_tree_estimate_batch_single_file_verify_replay_and_methods() {
+fn test_tree_estimate_batch_single_file_verify_rerun_and_methods() {
     let tmp = utils::create_tmp_dir().unwrap();
     let dir = env::current_dir()
         .unwrap()
         .join("tests/files/tree_estimate");
     let out1 = tmp.path().join("batch_single");
-    let out_replay = tmp.path().join("replayed");
+    let out_rerun = tmp.path().join("rerun");
 
     // Batch directory of DNA files (filter only dna_* or pass explicit files)
     let f1 = dir.join("dna_6taxa.fas");
@@ -205,18 +205,18 @@ fn test_tree_estimate_batch_single_file_verify_replay_and_methods() {
         .assert()
         .success();
 
-    // Replay report
+    // Rerun report
     utils::segul(tmp.path())
         .args(["run"])
         .arg(&rpath)
         .args(["--verify-inputs", "-o"])
-        .arg(&out_replay)
+        .arg(&out_rerun)
         .assert()
         .success();
-    assert!(out_replay.join("myrun.nwk").is_file());
+    assert!(out_rerun.join("myrun.nwk").is_file());
     assert_eq!(
         fs::read_to_string(&combined).unwrap(),
-        fs::read_to_string(out_replay.join("myrun.nwk")).unwrap()
+        fs::read_to_string(out_rerun.join("myrun.nwk")).unwrap()
     );
 
     // Methods generation

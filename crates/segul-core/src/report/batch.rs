@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use super::RunReport;
 use super::paths::{resolve_base_dir, resolve_portable_path};
-use super::replay::{ReplayOptions, find_step_report, replay_recipe, workflow_output_dir};
+use super::rerun::{RerunOptions, find_step_report, rerun_recipe, workflow_output_dir};
 use super::workflow::{WorkflowInputSource, WorkflowRecipe, WorkflowStep};
 
 /// Default file name of the batch comparison table.
@@ -55,7 +55,7 @@ impl fmt::Display for SampleLayout {
 pub struct WorkflowSample {
     /// Sample name, also the name of its output folder.
     pub name: String,
-    /// Primary files per step id, as in [`ReplayOptions::input_overrides`].
+    /// Primary files per step id, as in [`RerunOptions::input_overrides`].
     pub input_overrides: HashMap<String, Vec<PathBuf>>,
     /// Auxiliary files per step id and role.
     pub aux_overrides: HashMap<String, HashMap<String, PathBuf>>,
@@ -115,20 +115,20 @@ impl BatchResult {
 /// Run a workflow once per sample into `<output dir>/<sample name>/`.
 ///
 /// A failing sample is recorded and the batch moves on to the next one.
-pub fn replay_workflow_batch(
+pub fn rerun_workflow_batch(
     workflow_path: &Path,
     samples: &[WorkflowSample],
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
 ) -> Result<BatchResult> {
     let recipe = WorkflowRecipe::from_path(workflow_path)?;
-    replay_recipe_batch(&recipe, samples, opts)
+    rerun_recipe_batch(&recipe, samples, opts)
 }
 
 /// Run an in-memory [`WorkflowRecipe`] once per sample.
-pub fn replay_recipe_batch(
+pub fn rerun_recipe_batch(
     recipe: &WorkflowRecipe,
     samples: &[WorkflowSample],
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
 ) -> Result<BatchResult> {
     if samples.is_empty() {
         bail!("No samples to run");
@@ -147,7 +147,7 @@ pub fn replay_recipe_batch(
             let sample_opts = sample_options(opts, sample);
             // Parsers may panic on malformed files; keep the batch going.
             let run = panic::catch_unwind(AssertUnwindSafe(|| {
-                replay_recipe(recipe, &output_dir, &sample_opts)
+                rerun_recipe(recipe, &output_dir, &sample_opts)
             }))
             .unwrap_or_else(|payload| Err(anyhow!(panic_message(payload.as_ref()))));
             match run {
@@ -300,7 +300,7 @@ pub fn write_batch_summary(root_out: &Path, outcomes: &[SampleOutcome]) -> Resul
     Ok(path)
 }
 
-fn sample_options(opts: &ReplayOptions, sample: &WorkflowSample) -> ReplayOptions {
+fn sample_options(opts: &RerunOptions, sample: &WorkflowSample) -> RerunOptions {
     let mut sample_opts = opts.clone();
     sample_opts.output_dir = None;
     for (step, files) in &sample.input_overrides {

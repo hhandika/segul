@@ -6,11 +6,9 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
-use segul_core::report::batch::{collect_step_files, discover_samples, replay_recipe_batch};
+use segul_core::report::batch::{collect_step_files, discover_samples, rerun_recipe_batch};
 use segul_core::report::methods::render_methods_from_path;
-use segul_core::report::replay::{
-    ReplayOptions, replay_recipe, replay_report, workflow_output_dir,
-};
+use segul_core::report::rerun::{RerunOptions, rerun_recipe, rerun_report, workflow_output_dir};
 use segul_core::report::verify::{FileVerifyStatus, verify_report};
 use segul_core::report::workflow::{WorkflowInputSource, WorkflowRecipe};
 use segul_core::report::{FrontendInfo, ReportContext, RunReport};
@@ -33,7 +31,7 @@ impl<'a> RunCliParser<'a> {
         if let Some(output) = &self.args.output {
             self.check_output_dir_exist(output, self.args.force);
         }
-        let mut opts = ReplayOptions {
+        let mut opts = RerunOptions {
             input_base: self.args.input_dir.clone(),
             output_dir: self.args.output.clone(),
             verify_inputs: self.args.verify_inputs,
@@ -59,20 +57,20 @@ impl<'a> RunCliParser<'a> {
         }
     }
 
-    fn run_report(&self, opts: &ReplayOptions) -> Result<()> {
+    fn run_report(&self, opts: &RerunOptions) -> Result<()> {
         if self.args.batch.is_some() || !self.args.inputs.is_empty() {
             bail!("--input and --batch need a workflow file");
         }
-        let report = replay_report(&self.args.file, opts)?;
-        log::info!("{}", "Replay Complete".yellow());
+        let report = rerun_report(&self.args.file, opts)?;
+        log::info!("{}", "Rerun Complete".yellow());
         log::info!("{:18}: {}", "Task", report.kind);
         log::info!("{:18}: {}", "Output dir", report.outputs.output_dir);
         Ok(())
     }
 
-    fn run_workflow(&self, recipe: &WorkflowRecipe, opts: &ReplayOptions) -> Result<()> {
+    fn run_workflow(&self, recipe: &WorkflowRecipe, opts: &RerunOptions) -> Result<()> {
         let root_out = workflow_output_dir(recipe, opts);
-        let reports = replay_recipe(recipe, &root_out, opts)?;
+        let reports = rerun_recipe(recipe, &root_out, opts)?;
         log::info!("{}", "Workflow Complete".yellow());
         log::info!("{:18}: {}", "Steps executed", reports.len());
         if let Some(last) = reports.last() {
@@ -81,10 +79,10 @@ impl<'a> RunCliParser<'a> {
         Ok(())
     }
 
-    fn run_batch(&self, recipe: &WorkflowRecipe, dir: &Path, opts: &ReplayOptions) -> Result<()> {
+    fn run_batch(&self, recipe: &WorkflowRecipe, dir: &Path, opts: &RerunOptions) -> Result<()> {
         let samples = discover_samples(recipe, dir, self.args.batch_by)?;
         log::info!("{:18}: {}", "Samples", samples.len());
-        let result = replay_recipe_batch(recipe, &samples, opts)?;
+        let result = rerun_recipe_batch(recipe, &samples, opts)?;
         log::info!("{}", "Batch Complete".yellow());
         log::info!(
             "{:18}: {}",

@@ -46,7 +46,7 @@ impl<'a> SummaryViewParser<'a> {
                 }
                 Ok(_) => {
                     eprintln!(
-                        "{file_name} is a minimal/basic read report. Re-run `segul read summary --mode complete` for full viewer metrics."
+                        "{file_name} is a minimal/basic read report. Rerun `segul read summary --mode complete` for full viewer metrics."
                     );
                     std::process::exit(1);
                 }

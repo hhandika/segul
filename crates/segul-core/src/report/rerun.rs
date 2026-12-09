@@ -1,4 +1,4 @@
-//! Cross-frontend replay for single `report.json` files and multi-step
+//! Cross-frontend rerun for single `report.json` files and multi-step
 //! `segul-workflow.json` recipes.
 
 use std::collections::HashMap;
@@ -14,9 +14,9 @@ use super::verify::{VerifyScope, verify_report};
 use super::workflow::{WorkflowInputSource, WorkflowRecipe, WorkflowStep};
 use super::{FrontendInfo, ReportContext, RunReport, SourceMode};
 
-/// Options controlling how a `report.json` or `segul-workflow.json` is replayed.
+/// Options controlling how a `report.json` or `segul-workflow.json` is rerun.
 #[derive(Debug, Clone, Default)]
-pub struct ReplayOptions {
+pub struct RerunOptions {
     /// Override the base directory used to resolve recorded input paths.
     pub input_base: Option<PathBuf>,
     /// Override the output directory.
@@ -34,8 +34,8 @@ pub struct ReplayOptions {
     pub aux_overrides: HashMap<String, HashMap<String, PathBuf>>,
 }
 
-/// Replay a single `report.json`, returning the newly written [`RunReport`].
-pub fn replay_report(report_path: &Path, opts: &ReplayOptions) -> Result<RunReport> {
+/// Rerun a single `report.json`, returning the newly written [`RunReport`].
+pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport> {
     let report = RunReport::from_path(report_path)?;
     if opts.verify_inputs {
         let verification = verify_report(
@@ -93,19 +93,19 @@ pub fn replay_report(report_path: &Path, opts: &ReplayOptions) -> Result<RunRepo
     )
 }
 
-/// Replay every step of a `segul-workflow.json` sequentially, chaining outputs
+/// Rerun every step of a `segul-workflow.json` sequentially, chaining outputs
 /// from earlier steps into later steps.
-pub fn replay_workflow(workflow_path: &Path, opts: &ReplayOptions) -> Result<Vec<RunReport>> {
+pub fn rerun_workflow(workflow_path: &Path, opts: &RerunOptions) -> Result<Vec<RunReport>> {
     let recipe = WorkflowRecipe::from_path(workflow_path)?;
     let root_out = workflow_output_dir(&recipe, opts);
-    replay_recipe(&recipe, &root_out, opts)
+    rerun_recipe(&recipe, &root_out, opts)
 }
 
-/// Replay every step of an in-memory [`WorkflowRecipe`] into `root_out`.
-pub fn replay_recipe(
+/// Rerun every step of an in-memory [`WorkflowRecipe`] into `root_out`.
+pub fn rerun_recipe(
     recipe: &WorkflowRecipe,
     root_out: &Path,
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
 ) -> Result<Vec<RunReport>> {
     fs::create_dir_all(root_out)
         .with_context(|| format!("Failed creating {}", root_out.display()))?;
@@ -121,15 +121,15 @@ pub fn replay_recipe(
     Ok(reports)
 }
 
-/// Replay one step of a workflow into `root_out/<output_subdir>`.
+/// Rerun one step of a workflow into `root_out/<output_subdir>`.
 ///
 /// Inputs from earlier steps are read from the `report.json` they left in
 /// `root_out`, so steps can run one at a time, pause, and resume.
-pub fn replay_workflow_step(
+pub fn rerun_workflow_step(
     recipe: &WorkflowRecipe,
     index: usize,
     root_out: &Path,
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
 ) -> Result<RunReport> {
     let step = recipe
         .steps
@@ -162,7 +162,7 @@ pub fn replay_workflow_step(
 }
 
 /// Output directory for a workflow run: the override, or the recipe name.
-pub fn workflow_output_dir(recipe: &WorkflowRecipe, opts: &ReplayOptions) -> PathBuf {
+pub fn workflow_output_dir(recipe: &WorkflowRecipe, opts: &RerunOptions) -> PathBuf {
     opts.output_dir
         .clone()
         .unwrap_or_else(|| PathBuf::from(&recipe.name))
@@ -264,7 +264,7 @@ pub fn execute_task(
                     DistanceGroupingSpec::Regex { pattern } => SampleGrouping::from_regex(pattern)?,
                     DistanceGroupingSpec::MapFile { .. } => {
                         let map_path = aux_path(auxiliary, "group_map")
-                            .context("Missing group_map auxiliary input for distance replay")?;
+                            .context("Missing group_map auxiliary input for distance rerun")?;
                         handle = handle.with_group_map_path(map_path.to_path_buf());
                         SampleGrouping::from_map_file(map_path)?
                     }
@@ -274,7 +274,7 @@ pub fn execute_task(
                             .into_iter()
                             .collect();
                         let suggestion = SampleGrouping::detect(&ids)
-                            .context("Could not auto-detect sample groups during replay")?;
+                            .context("Could not auto-detect sample groups during rerun")?;
                         suggestion.to_grouping()
                     }
                 };
@@ -999,7 +999,7 @@ pub fn execute_task(
     not(any(feature = "align", feature = "sequence", feature = "tree")),
     allow(dead_code)
 )]
-fn workflow_context(opts: &ReplayOptions) -> ReportContext {
+fn workflow_context(opts: &RerunOptions) -> ReportContext {
     ReportContext {
         frontend: opts.frontend.clone(),
         checksum_mode: ChecksumMode::resolve(opts.checksum_mode),
@@ -1011,7 +1011,7 @@ fn workflow_context(opts: &ReplayOptions) -> ReportContext {
 fn run_workflow_step(
     step: &WorkflowStep,
     step_out_dir: &Path,
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
     ctx: &ReportContext,
     step_outputs: &HashMap<String, (PathBuf, RunReport)>,
 ) -> Result<RunReport> {
@@ -1023,7 +1023,7 @@ fn run_workflow_step(
 
 fn resolve_step_primary(
     step: &WorkflowStep,
-    opts: &ReplayOptions,
+    opts: &RerunOptions,
     step_outputs: &HashMap<String, (PathBuf, RunReport)>,
 ) -> Result<Vec<PathBuf>> {
     match &step.inputs {
@@ -1070,7 +1070,7 @@ fn resolve_step_primary(
     }
 }
 
-fn resolve_step_auxiliary(step: &WorkflowStep, opts: &ReplayOptions) -> Vec<(String, PathBuf)> {
+fn resolve_step_auxiliary(step: &WorkflowStep, opts: &RerunOptions) -> Vec<(String, PathBuf)> {
     let overrides = opts.aux_overrides.get(&step.id);
     step.auxiliary
         .iter()

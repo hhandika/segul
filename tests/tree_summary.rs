@@ -63,24 +63,24 @@ fn test_tree_summary_defaults_and_beast_burnin_ca_nexus() {
     assert_eq!(stats.method, "mcc");
     assert!(stats.rooted);
 
-    // Verify, replay, and methods on the report.
+    // Verify, rerun, and methods on the report.
     utils::segul(tmp.path())
         .args(["report", "verify"])
         .arg(&rpath)
         .assert()
         .success();
 
-    let replay_out = tmp.path().join("beast_replay");
+    let rerun_out = tmp.path().join("beast_rerun");
     utils::segul(tmp.path())
         .args(["run"])
         .arg(&rpath)
         .args(["--verify-inputs", "-o"])
-        .arg(&replay_out)
+        .arg(&rerun_out)
         .assert()
         .success();
     assert_eq!(
         fs::read_to_string(&nwk_path).unwrap(),
-        fs::read_to_string(replay_out.join("tree_summary.nwk")).unwrap()
+        fs::read_to_string(rerun_out.join("tree_summary.nwk")).unwrap()
     );
 
     utils::segul(tmp.path())
@@ -166,7 +166,7 @@ fn test_tree_summary_unrooted_methods_and_all_output_formats() {
 }
 
 #[test]
-fn test_tree_summary_partial_taxa_target_replay_and_errors() {
+fn test_tree_summary_partial_taxa_target_rerun_and_errors() {
     let tmp = utils::create_tmp_dir().unwrap();
     let gene_trees = env::current_dir()
         .unwrap()
@@ -193,7 +193,7 @@ fn test_tree_summary_partial_taxa_target_replay_and_errors() {
         .assert()
         .failure();
 
-    // Target + --allow-partial-taxa computes exact decisive gCF support and replays cleanly
+    // Target + --allow-partial-taxa computes exact decisive gCF support and reruns cleanly
     let out = tmp.path().join("partial_target");
     utils::segul(tmp.path())
         .args(["tree", "summary", "-i"])
@@ -208,16 +208,16 @@ fn test_tree_summary_partial_taxa_target_replay_and_errors() {
     let clades_csv = fs::read_to_string(out.join("tree_summary_clades.csv")).unwrap();
     assert!(clades_csv.contains(",2,3,"));
 
-    let replay_out = tmp.path().join("partial_replay");
+    let rerun_out = tmp.path().join("partial_rerun");
     utils::segul(tmp.path())
         .args(["run"])
         .arg(out.join("report.json"))
         .args(["-o"])
-        .arg(&replay_out)
+        .arg(&rerun_out)
         .assert()
         .success();
     assert_eq!(
         fs::read_to_string(out.join("tree_summary.nwk")).unwrap(),
-        fs::read_to_string(replay_out.join("tree_summary.nwk")).unwrap()
+        fs::read_to_string(rerun_out.join("tree_summary.nwk")).unwrap()
     );
 }

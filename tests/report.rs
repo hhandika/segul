@@ -12,7 +12,7 @@ fn fixture_dir(name: &str) -> PathBuf {
 }
 
 #[test]
-fn test_cli_checksum_verify_and_run_replay() {
+fn test_cli_checksum_verify_and_run_rerun() {
     let tmp = utils::create_tmp_dir().unwrap();
     let out1 = tmp.path().join("summary_1");
     let out2 = tmp.path().join("summary_2");
@@ -47,7 +47,7 @@ fn test_cli_checksum_verify_and_run_replay() {
     assert!(parsed_verify.passed);
     assert_eq!(parsed_verify.mismatched, 0);
 
-    // 3. Replay from report.json via `segul run`.
+    // 3. Rerun from report.json via `segul run`.
     utils::segul(tmp.path())
         .args(["run"])
         .arg(&report_path)
@@ -104,7 +104,7 @@ fn test_cli_chained_workflow_and_methods() {
     let r2 = RunReport::from_path(&step2_report).unwrap();
     assert_eq!(r2.run.parent_reports.len(), 1);
 
-    // Export workflow and replay via `segul run`.
+    // Export workflow and rerun via `segul run`.
     utils::segul(tmp.path())
         .args(["report", "workflow"])
         .arg(&step2_report)

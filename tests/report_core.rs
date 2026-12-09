@@ -1,5 +1,5 @@
 //! Integration tests for unified `report.json`, checksums, verification,
-//! replay, workflow lineage, backward compatibility, and methods export.
+//! rerun, workflow lineage, backward compatibility, and methods export.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -145,13 +145,13 @@ fn test_sha256_and_synthetic_verify_statuses() {
 }
 
 #[test]
-fn test_align_summary_v2_and_v1_compat_and_replay() {
+fn test_align_summary_v2_and_v1_compat_and_rerun() {
     use segul_core::core::align::summarize::AlignmentSummary;
     use segul_core::helper::finder::SeqFileFinder;
     use segul_core::helper::types::{DataType, InputFmt};
     use segul_core::report::RunReport;
     use segul_core::report::methods::{MethodsFormat, render_methods};
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
     use segul_core::report::stats::ReportStatistics;
     use segul_core::stats::align_report::AlignReport;
     use segul_core::stats::distance_report::DistanceReport;
@@ -189,10 +189,10 @@ fn test_align_summary_v2_and_v1_compat_and_replay() {
     let verify = verify_report(&rpath, None, None, VerifyScope::All).unwrap();
     assert!(verify.passed);
 
-    // Replay into out2 and verify identical statistics.
-    let replayed = replay_report(
+    // Rerun into out2 and verify identical statistics.
+    let rerun = rerun_report(
         &rpath,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2.clone()),
             input_base: Some(PathBuf::from("tests/files/gappy")),
             frontend: FrontendInfo::gui("0.6.0"),
@@ -202,12 +202,12 @@ fn test_align_summary_v2_and_v1_compat_and_replay() {
         },
     )
     .unwrap();
-    let ReportStatistics::Align(rep2_stats) = replayed.typed_statistics().unwrap().unwrap() else {
+    let ReportStatistics::Align(rep2_stats) = rerun.typed_statistics().unwrap().unwrap() else {
         panic!("Expected Align statistics");
     };
     assert_eq!(rep2_stats.summary, parsed_v2.summary);
     assert_eq!(rep2_stats.loci.len(), parsed_v2.loci.len());
-    assert_eq!(v2.parameters, replayed.parameters);
+    assert_eq!(v2.parameters, rerun.parameters);
 
     // Legacy DistanceReport compat check using real legacy fixture.
     let dist_legacy_raw = fs::read_to_string("tests/files/plot/distance-report.json").unwrap();
@@ -215,27 +215,27 @@ fn test_align_summary_v2_and_v1_compat_and_replay() {
     assert!(!dist_legacy.model.is_empty());
 
     // Methods rendering in both Markdown and PlainText.
-    let md = render_methods(std::slice::from_ref(&replayed), MethodsFormat::Markdown);
-    let txt = render_methods(&[replayed], MethodsFormat::PlainText);
+    let md = render_methods(std::slice::from_ref(&rerun), MethodsFormat::Markdown);
+    let txt = render_methods(&[rerun], MethodsFormat::PlainText);
     assert!(md.contains("## Methods"));
     assert!(txt.contains("Methods"));
 }
 
 #[test]
-fn test_lineage_workflow_export_and_replay_concat() {
+fn test_lineage_workflow_export_and_rerun_concat() {
     use segul_core::core::align::concat::AlignmentConcatenation;
     use segul_core::core::align::filter::{AlignmentFiltering, FilteringParameters};
     use segul_core::helper::finder::SeqFileFinder;
     use segul_core::helper::types::{DataType, InputFmt, OutputFmt, PartitionFmt};
     use segul_core::report::methods::{MethodsFormat, render_methods};
-    use segul_core::report::replay::{ReplayOptions, replay_workflow};
+    use segul_core::report::rerun::{RerunOptions, rerun_workflow};
     use segul_core::report::spec::{AlignFilterCriterion, AlignFilterParams, TaskParameters};
     use segul_core::report::workflow::WorkflowRecipe;
 
     let tmp = TempDir::new().unwrap();
     let step1_dir = tmp.path().join("step1_filter");
     let step2_dir = tmp.path().join("step2_concat");
-    let wf_out_dir = tmp.path().join("workflow_replay");
+    let wf_out_dir = tmp.path().join("workflow_rerun");
 
     let input_dir = PathBuf::from("tests/files/gappy");
     let files = SeqFileFinder::new(&input_dir).find(&InputFmt::Nexus);
@@ -278,7 +278,7 @@ fn test_lineage_workflow_export_and_replay_concat() {
     assert_eq!(step2.run.parent_reports.len(), 1);
     assert_eq!(step2.run.parent_reports[0].kind, TaskKind::AlignFilter);
 
-    // Export workflow from step2 report chain and replay it.
+    // Export workflow from step2 report chain and rerun it.
     let step2_report_path = step2_dir.join("concat_report.json");
     let recipe =
         WorkflowRecipe::from_report_chain(&step2_report_path, Some("filter-and-concat")).unwrap();
@@ -287,9 +287,9 @@ fn test_lineage_workflow_export_and_replay_concat() {
     let wf_path = tmp.path().join("segul-workflow.json");
     recipe.write(&wf_path).unwrap();
 
-    let replayed_reports = replay_workflow(
+    let rerun_reports = rerun_workflow(
         &wf_path,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(wf_out_dir),
             input_base: Some(input_dir),
             frontend: FrontendInfo::python("0.1.0"),
@@ -299,24 +299,24 @@ fn test_lineage_workflow_export_and_replay_concat() {
         },
     )
     .unwrap();
-    assert_eq!(replayed_reports.len(), 2);
-    assert_eq!(replayed_reports[1].kind, TaskKind::AlignConcat);
+    assert_eq!(rerun_reports.len(), 2);
+    assert_eq!(rerun_reports[1].kind, TaskKind::AlignConcat);
     assert!(matches!(
-        replayed_reports[1].typed_parameters().unwrap(),
+        rerun_reports[1].typed_parameters().unwrap(),
         TaskParameters::AlignConcat(_)
     ));
 
-    let methods = render_methods(&replayed_reports, MethodsFormat::Markdown);
+    let methods = render_methods(&rerun_reports, MethodsFormat::Markdown);
     assert!(methods.contains("1. **"));
     assert!(methods.contains("2. **"));
 }
 
 #[test]
-fn test_contig_report_compat_and_replay() {
+fn test_contig_report_compat_and_rerun() {
     use segul_core::core::contig::summarize::ContigSummaryHandler;
     use segul_core::helper::finder::ContigFileFinder;
     use segul_core::helper::types::ContigFmt;
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
     use segul_core::report::stats::ReportStatistics;
     use segul_core::stats::contig_report::ContigReport;
 
@@ -334,9 +334,9 @@ fn test_contig_report_compat_and_replay() {
     let c1_legacy = ContigReport::from_json(&serde_json::to_string(&c1).unwrap()).unwrap();
     assert_eq!(c1.summary, c1_legacy.summary);
 
-    let replayed = replay_report(
+    let rerun = rerun_report(
         &written.report,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2),
             input_base: None,
             frontend: FrontendInfo::cli("0.25.0"),
@@ -346,17 +346,17 @@ fn test_contig_report_compat_and_replay() {
         },
     )
     .unwrap();
-    let ReportStatistics::Contig(c2) = replayed.typed_statistics().unwrap().unwrap() else {
+    let ReportStatistics::Contig(c2) = rerun.typed_statistics().unwrap().unwrap() else {
         panic!("Expected Contig statistics");
     };
     assert_eq!(c1.summary, c2.summary);
 }
 
 #[test]
-fn test_read_report_compat_and_replay() {
+fn test_read_report_compat_and_rerun() {
     use segul_core::core::read::summarize::GenomicReadSummary;
     use segul_core::helper::types::{SeqReadFmt, SummaryMode};
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
     use segul_core::report::stats::ReportStatistics;
     use segul_core::stats::fastq::report::ReadReport;
 
@@ -384,9 +384,9 @@ fn test_read_report_compat_and_replay() {
     let r1_legacy = ReadReport::from_json(&serde_json::to_string(&r1).unwrap()).unwrap();
     assert_eq!(r1.samples.len(), r1_legacy.samples.len());
 
-    let replayed = replay_report(
+    let rerun = rerun_report(
         &report_path,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2),
             input_base: None,
             frontend: FrontendInfo::python("0.1.0"),
@@ -396,17 +396,17 @@ fn test_read_report_compat_and_replay() {
         },
     )
     .unwrap();
-    let ReportStatistics::Read(r2) = replayed.typed_statistics().unwrap().unwrap() else {
+    let ReportStatistics::Read(r2) = rerun.typed_statistics().unwrap().unwrap() else {
         panic!("Expected Read statistics");
     };
     assert_eq!(r1.samples.len(), r2.samples.len());
 }
 
 #[test]
-fn test_maf_summary_replay() {
+fn test_maf_summary_rerun() {
     use segul_core::core::maf::summary::MafSummary;
     use segul_core::helper::finder::MafFileFinder;
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
 
     let tmp = TempDir::new().unwrap();
     let out1 = tmp.path().join("m1");
@@ -419,9 +419,9 @@ fn test_maf_summary_replay() {
         .unwrap();
     assert_eq!(written.run_report.kind, TaskKind::MafSummary);
 
-    let replayed = replay_report(
+    let rerun = rerun_report(
         &written.report,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2),
             input_base: None,
             frontend: FrontendInfo::gui("0.6.0"),
@@ -431,15 +431,15 @@ fn test_maf_summary_replay() {
         },
     )
     .unwrap();
-    assert_eq!(replayed.statistics, written.run_report.statistics);
+    assert_eq!(rerun.statistics, written.run_report.statistics);
 }
 
 #[test]
-fn test_sequence_id_replay() {
+fn test_sequence_id_rerun() {
     use segul_core::core::sequence::id::SequenceID;
     use segul_core::helper::finder::SeqFileFinder;
     use segul_core::helper::types::{DataType, InputFmt};
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
 
     let tmp = TempDir::new().unwrap();
     let out1 = tmp.path().join("s1");
@@ -452,9 +452,9 @@ fn test_sequence_id_replay() {
         .run_with_report(false)
         .unwrap();
 
-    let replayed = replay_report(
+    let rerun = rerun_report(
         &out1.join("report.json"),
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2),
             input_base: None,
             frontend: FrontendInfo::cli("0.25.0"),
@@ -464,16 +464,16 @@ fn test_sequence_id_replay() {
         },
     )
     .unwrap();
-    assert_eq!(report1.outputs.files.len(), replayed.outputs.files.len());
+    assert_eq!(report1.outputs.files.len(), rerun.outputs.files.len());
 }
 
 #[test]
-fn test_sequence_rename_id_map_replay() {
+fn test_sequence_rename_id_map_rerun() {
     use segul_core::core::sequence::rename::{SeqRenamingParameters, SequenceRenaming};
     use segul_core::helper::finder::SeqFileFinder;
     use segul_core::helper::types::{DataType, InputFmt, OutputFmt};
     use segul_core::parser::delimited;
-    use segul_core::report::replay::{ReplayOptions, replay_report};
+    use segul_core::report::rerun::{RerunOptions, rerun_report};
     use segul_core::report::spec::SequenceRenameParams;
 
     let tmp = TempDir::new().unwrap();
@@ -507,9 +507,9 @@ fn test_sequence_rename_id_map_replay() {
     .rename_with_report(&files, params, &auxiliary)
     .unwrap();
 
-    let replayed = replay_report(
+    let rerun = rerun_report(
         &out1.join("report.json"),
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out2),
             input_base: None,
             frontend: FrontendInfo::cli("0.25.0"),
@@ -519,7 +519,7 @@ fn test_sequence_rename_id_map_replay() {
         },
     )
     .unwrap();
-    assert_eq!(report1.outputs.files.len(), replayed.outputs.files.len());
+    assert_eq!(report1.outputs.files.len(), rerun.outputs.files.len());
 }
 
 /// Record filter -> concat on `tests/files/gappy` and export it as a workflow.
@@ -585,8 +585,8 @@ fn copy_gappy(dest: &Path, genes: &[&str]) {
 }
 
 #[test]
-fn test_workflow_step_wise_replay_with_input_override() {
-    use segul_core::report::replay::{ReplayOptions, find_step_report, replay_workflow_step};
+fn test_workflow_step_wise_rerun_with_input_override() {
+    use segul_core::report::rerun::{RerunOptions, find_step_report, rerun_workflow_step};
     use segul_core::report::workflow::WorkflowRecipe;
     use std::collections::HashMap;
 
@@ -603,33 +603,33 @@ fn test_workflow_step_wise_replay_with_input_override() {
     let new_inputs = tmp.path().join("new_sample");
     copy_gappy(&new_inputs, &["gene_1", "gene_2"]);
     let files = vec![new_inputs.join("gene_1.nex"), new_inputs.join("gene_2.nex")];
-    let opts = ReplayOptions {
+    let opts = RerunOptions {
         input_overrides: HashMap::from([(recipe.steps[0].id.clone(), files.clone())]),
         ..Default::default()
     };
     let root_out = tmp.path().join("stepwise");
 
     // Step 2 cannot run before step 1 has written its report.
-    assert!(replay_workflow_step(&recipe, 1, &root_out, &opts).is_err());
+    assert!(rerun_workflow_step(&recipe, 1, &root_out, &opts).is_err());
 
-    let first = replay_workflow_step(&recipe, 0, &root_out, &opts).unwrap();
+    let first = rerun_workflow_step(&recipe, 0, &root_out, &opts).unwrap();
     assert_eq!(first.inputs.primary.len(), files.len());
-    let second = replay_workflow_step(&recipe, 1, &root_out, &opts).unwrap();
+    let second = rerun_workflow_step(&recipe, 1, &root_out, &opts).unwrap();
     assert_eq!(second.kind, TaskKind::AlignConcat);
     let step2_dir = root_out.join(&recipe.steps[1].output_subdir);
     assert_eq!(
         find_step_report(&step2_dir).unwrap().kind,
         TaskKind::AlignConcat
     );
-    assert!(replay_workflow_step(&recipe, 2, &root_out, &opts).is_err());
+    assert!(rerun_workflow_step(&recipe, 2, &root_out, &opts).is_err());
 }
 
 #[test]
 fn test_workflow_batch_continues_past_failures() {
     use segul_core::report::batch::{
-        BATCH_SUMMARY_NAME, SampleLayout, discover_samples, replay_workflow_batch,
+        BATCH_SUMMARY_NAME, SampleLayout, discover_samples, rerun_workflow_batch,
     };
-    use segul_core::report::replay::ReplayOptions;
+    use segul_core::report::rerun::RerunOptions;
     use segul_core::report::workflow::WorkflowRecipe;
 
     let tmp = TempDir::new().unwrap();
@@ -652,10 +652,10 @@ fn test_workflow_batch_continues_past_failures() {
     assert_eq!(names, vec!["sample_a", "sample_b", "sample_c"]);
 
     let out = tmp.path().join("batch_out");
-    let result = replay_workflow_batch(
+    let result = rerun_workflow_batch(
         &wf_path,
         &samples,
-        &ReplayOptions {
+        &RerunOptions {
             output_dir: Some(out.clone()),
             ..Default::default()
         },

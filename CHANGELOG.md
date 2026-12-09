@@ -9,14 +9,14 @@ Installation:
 
 New Features:
 
-- New `segul tree distance` subcommand for computing pairwise phylogenetic tree distances (`rf`, `nrf`, `wrf`, `kf`, or `all`) across all-vs-all, reference `--target`, and two-set `--against` modes, supporting per-file `--burnin`, `--rooted`/`--unrooted` auto-detection, `--allow-partial-taxa` bitset split projection, `--triangle`/`--diagonal`/`--long` CSV outputs, optional `segul-gpu` CubeCL acceleration, Schema v2 `report.json` + replay, and `--plot` heatmaps, histograms, and target distance charts.
+- New `segul tree distance` subcommand for computing pairwise phylogenetic tree distances (`rf`, `nrf`, `wrf`, `kf`, or `all`) across all-vs-all, reference `--target`, and two-set `--against` modes, supporting per-file `--burnin`, `--rooted`/`--unrooted` auto-detection, `--allow-partial-taxa` bitset split projection, `--triangle`/`--diagonal`/`--long` CSV outputs, optional `segul-gpu` CubeCL acceleration, Schema v2 `report.json` + rerun, and `--plot` heatmaps, histograms, and target distance charts.
 - `segul tree distance` subsamples large tree sets after burn-in with `--thin N` (every N-th tree) or `--sample N` (N evenly spaced trees per file). Runs that would compare too many tree pairs stop with an error that suggests how many trees to keep, instead of running out of memory.
 - New `segul tree summary` subcommand for high-performance phylogenetic summary tree construction and annotation (`mcc` default, `mrc`, `mre`, `strict`, `map`, and `target` modes), supporting per-file burn-in (`count` or `%`), parallel Zobrist-hashed clade accumulation, $O(N \log N)$ Euler-RMQ Common Ancestor (`ca`) node heights, exact Chen–Shao 95% HPD intervals, BEAST/FigTree/NHX numeric and categorical annotation summarization, optional `--allow-partial-taxa` decisive-tree gCF mapping and shared-taxon consensus, per-clade and topology credible-set CSVs, post-summary rooting, and Newick/Extended Newick/NEXUS/PhyloXML/NeXML output.
 - New `segul tree infer` subcommand for inferring phylogenetic trees from DNA or amino acid alignments using distance-based methods (`nj`, `bionj`, `upgma` with `p`, `jc69`, `k2p`, `tn93`, and `poisson` models) and Maximum Parsimony (`mp`/`parsimony` with exact Branch-and-Bound, parallel stepwise addition + NNI/SPR/TBR swapping, `acctran`/`deltran`/`none` branch lengths, and `missing`/`fifth` gap handling), plus parallel bootstrapping (`--bootstrap`), outgroup/midpoint rooting, and single- or multi-tree output across Newick, NEXUS, PhyloXML, and NeXML.
 - Unified reproducible `report.json` (`<prefix>_report.json`) written by every SEGUL command across CLI, SEGUI, and PySEGUL, recording Schema v2 provenance, sorted POSIX-relative input/output manifests, canonical `parameters`, chained `parent_reports`, and task `statistics` (preserving existing summary report payloads under `"statistics"`).
 - Global `--checksum <none|outputs|inputs|all>` flag (and `SEGUL_CHECKSUM` env var) for opt-in SHA-256 hashing of input and output files.
 - New `segul report verify` command (with `--scope`, `--json`, `--input-dir`, and `--output-dir`) to check recorded SHA-256 digests and file sizes, exiting non-zero on missing or mismatched files.
-- New `segul run <report.json|segul-workflow.json>` command to deterministically replay single analyses or multi-step pipelines with optional `--verify-inputs`.
+- New `segul run <report.json|segul-workflow.json>` command to deterministically rerun single analyses or multi-step pipelines with optional `--verify-inputs`.
 - `segul run` runs a workflow on new samples: `--input <STEP>=<PATH>` swaps in files or a folder for a step, and `--batch <DIR>` runs the workflow once per subfolder (or per file with `--batch-by file`) into its own output folder, keeps going when a sample fails, and writes `batch-summary.csv` comparing the samples.
 - New `segul report workflow` and `segul report methods` commands to export multi-step `segul-workflow.json` recipes and publication-ready Methods text in Markdown or plain text.
 - `segul read summary` now defaults to `--mode complete` (matching SEGUI) and renames the middle mode from `default` to `basic` (`--mode default` remains accepted as an alias). The per-sample CSV is named `read-summary.csv`.
@@ -62,7 +62,7 @@ Bug Fixes:
 
 - `segul view tree` joins every clade to the exact middle of the line linking its children, including clades of two tips, instead of on its last child's line. A blank line goes between children only where a clade needs one to be centered. Clicks and scrolling follow the new layout.
 - `segul view tree` draws the scale bar as long as the axis says: its end marks were one column too close together, so short bars looked shorter than their length.
-- `segul run` replays `sequence rename` reports made with `--replace-id` instead of failing, and reports an unknown rename mode as an error.
+- `segul run` reruns `sequence rename` reports made with `--replace-id` instead of failing, and reports an unknown rename mode as an error.
 - Per-read mean quality scores now round to the nearest integer instead of truncating, and `mean_read_QScore` averages exact per-read means.
 - Read sample names strip compound FASTQ extensions (`.fastq.gz`, `.fq.gz`) instead of leaving `.fastq` attached, and non-ACGTN bases are reported in `other_bases`.
 - Contig summaries of empty files no longer fail, and single-contig files report a length SD of 0 instead of NaN.
@@ -93,7 +93,7 @@ Library Changes:
 - Added `TreeView::ladderize`, `ladder`, and `interval_extent`, `segul_core::core::tree::overview` (lineages through time, tip depths, branch lengths, support, node ages, histograms, kernel densities, and ready-to-draw `overview_plot`), and `segul_core::core::tree::shape` (vertical, circular, and unrooted whole-tree layouts). Exhaustive matches on `TreeScale` or `LayerValue` need the new variants.
 - Added `segul_core::core::tree::summary` (`TreeSummarization`, `summarize_trees`, `TreeSummaryOptions`, `TreeSummaryResult`, `SummaryMethod`, `BranchLengthStrategy`, `BurninSpec`, `ProgressReporter` support), chunked parallel tree readers (`count_trees_file`, `read_trees_chunked_par`), `Tree::taxon_id`, annotation-preserving tree rooting, and `TaskKind::TreeSummary` / `TreeSummaryParams` / `TreeSummaryStats` under the `tree` feature.
 - Added `segul_core::core::tree::estimate` (`TreeEstimation`, `estimate_matrix`, `DistanceMatrix`, `TreeMethod`, `estimate_nj`, `estimate_bionj`, `estimate_upgma`, `estimate_parsimony`, `reroot_outgroup`, `reroot_midpoint`) and `TaskKind::TreeInfer` / `TreeInferParams` / `TreeInferStats` under the `tree` feature, widening `stats::distance` to `#[cfg(any(feature = "align", feature = "tree"))]`.
-- Added `segul_core::report` (`RunReport`, `RunReportBuilder`, `ReportContext`, `ChecksumMode`, `verify_report`, `replay_report`, `replay_workflow`, `WorkflowRecipe`, `render_methods`, and `compat::parse_report_payload` for reading both Schema v2 `report.json` and legacy flat `*-report.json`).
+- Added `segul_core::report` (`RunReport`, `RunReportBuilder`, `ReportContext`, `ChecksumMode`, `verify_report`, `rerun_report`, `rerun_workflow`, `WorkflowRecipe`, `render_methods`, and `compat::parse_report_payload` for reading both Schema v2 `report.json` and legacy flat `*-report.json`).
 - Updated `AlignReport::from_json`, `ContigReport::from_json`, `DistanceReport::from_json`, and `ReadReport::from_json` to deserialize both Schema v2 and legacy flat JSON reports, and sorted input file discovery in `helper::finder`.
 - Added byte-slice helpers for alphabet validation, distance encoding, translation (`codon_table`, `translate_bytes`), and streaming FASTA reading (`for_each_record`).
 - Added `SiteRange` in `helper::types` and extended `Partition` with `ranges: Vec<SiteRange>`, `model: Option<String>`, and helpers (`from_range`, `from_ranges`, `effective_ranges`, `has_stride`, `max_site`, `sorted_site_positions`, `contiguous_site_runs`).
@@ -107,8 +107,8 @@ Library Changes:
 - Added `segul_core::core::tree::support` under the `tree` feature: `SupportScheme` (bootstrap, UFboot, posterior, SH-aLRT with UFboot, and custom cutoffs) sorts node support into `SupportClass::Strong` and `Weak`, `SupportClassifier` reads a tree's support scale once, and `node_support` returns both values of labels such as `82.1/99`.
 - Added `SupportParts` (named values of labels such as `82.1/0.97/99`, with guessed or given names), `is_support_label`, `SupportPartLayer`, and `support_layers` to `segul_core::core::tree`. `SupportClassifier` now reads its value by name, with each value on its own scale, and gains `with_parts`, `with_part`, `part`, `part_name`, and `parts`. It is `Clone` but no longer `Copy`. `TreeView::named_clades` skips support labels with several values, and `overview::support_values` reads UFboot or the first value from them.
 - Added `segul_core::core::tree::collapse` under the `tree` feature: `CollapseRule` (cutoff and value), `collapse_tree`, and the `TreeCollapse` task with `TaskKind::TreeCollapse` and `TreeCollapseParams` reports. `TreeView` gains `set_collapse`, `is_collapsed`, `collapsed_count`, `collapse_rule`, `source_tree`, `source_id`, and `collapsed_id`; rerooting a collapsed view reroots the tree before collapsing. `SupportParts::default_part` gives UFboot or the first value, and the support overview reads the tree before collapsing.
-- `ReplayOptions` gains `input_overrides` and `aux_overrides` to replace a workflow step's input files. New `replay_workflow_step` runs one step at a time, reading earlier steps' reports from the output folder, `replay_recipe` runs an in-memory `WorkflowRecipe`, and `find_step_report`, `find_step_report_path`, and `workflow_output_dir` locate step outputs. `WorkflowRecipe` gains `input_steps`, `first_file_step`, `dependents`, and `validate`.
-- Added `segul_core::report::batch`: `WorkflowSample`, `SampleLayout`, `discover_samples`, `collect_step_files`, `replay_workflow_batch`, `replay_recipe_batch`, `SampleOutcome`, `BatchResult`, and `write_batch_summary`.
+- `RerunOptions` gains `input_overrides` and `aux_overrides` to replace a workflow step's input files. New `rerun_workflow_step` runs one step at a time, reading earlier steps' reports from the output folder, `rerun_recipe` runs an in-memory `WorkflowRecipe`, and `find_step_report`, `find_step_report_path`, and `workflow_output_dir` locate step outputs. `WorkflowRecipe` gains `input_steps`, `first_file_step`, `dependents`, and `validate`.
+- Added `segul_core::report::batch`: `WorkflowSample`, `SampleLayout`, `discover_samples`, `collect_step_files`, `rerun_workflow_batch`, `rerun_recipe_batch`, `SampleOutcome`, `BatchResult`, and `write_batch_summary`.
 - `AlignmentView::chunk_stats` and `ChunkStat` are renamed to `window_stats` and `WindowStat`. The old names remain as deprecated aliases.
 
 Breaking Changes:
@@ -117,7 +117,7 @@ Breaking Changes:
 - `SummaryMode::Default` is renamed to `SummaryMode::Basic`, and `SummaryMode::default()` now returns `SummaryMode::Complete`. `SummaryMode::from_str` still accepts `"default"` as an alias for `Basic`.
 - The per-sample read summary CSV is written as `read-summary.csv` instead of `default-read-summary.csv`.
 - `ContigSummaryHandler::summarize` and `try_summarize` return `ContigSummaryFiles` instead of the summary path.
-- `ReplayOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
+- `RerunOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 
 Migration:
@@ -126,7 +126,7 @@ Migration:
 - Callers expecting `PartitionParser` to collapse codon subsets into a single whole-locus range should read each subset entry directly or combine ranges across subsets explicitly.
 - Replace `SummaryMode::Default` with `SummaryMode::Basic` in Rust callers, and pass `--mode basic` on the CLI if you only want the single CSV without Complete mode outputs.
 - Use `files.summary` for the CSV path and `files.report` for the JSON report.
-- Add `..Default::default()` to `ReplayOptions { ... }` literals.
+- Add `..Default::default()` to `RerunOptions { ... }` literals.
 
 ## v0.25.0 - 2026-11-09
 

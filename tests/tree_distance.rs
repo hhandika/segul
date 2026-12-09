@@ -6,7 +6,7 @@ use std::fs;
 use segul_core::report::{ReportStatistics, RunReport, TaskKind};
 
 #[test]
-fn test_tree_distance_all_vs_all_metrics_long_plot_and_replay() {
+fn test_tree_distance_all_vs_all_metrics_long_plot_and_rerun() {
     let tmp = utils::create_tmp_dir().unwrap();
     let input = env::current_dir()
         .unwrap()
@@ -81,17 +81,17 @@ fn test_tree_distance_all_vs_all_metrics_long_plot_and_replay() {
         .assert()
         .success();
 
-    let replay_out = tmp.path().join("boot_replay");
+    let rerun_out = tmp.path().join("boot_rerun");
     utils::segul(tmp.path())
         .args(["run"])
         .arg(&rpath)
         .args(["--verify-inputs", "-o"])
-        .arg(&replay_out)
+        .arg(&rerun_out)
         .assert()
         .success();
     assert_eq!(
         rf_csv,
-        fs::read_to_string(replay_out.join("tree_distance_rf.csv")).unwrap()
+        fs::read_to_string(rerun_out.join("tree_distance_rf.csv")).unwrap()
     );
 
     utils::segul(tmp.path())
@@ -159,7 +159,7 @@ fn test_tree_distance_target_and_partial_taxa() {
 }
 
 #[test]
-fn test_tree_distance_two_set_file_and_dir_with_replay() {
+fn test_tree_distance_two_set_file_and_dir_with_rerun() {
     let tmp = utils::create_tmp_dir().unwrap();
     let set_a = env::current_dir()
         .unwrap()
@@ -196,17 +196,17 @@ fn test_tree_distance_two_set_file_and_dir_with_replay() {
     assert_eq!(rows[0], ",ref1,ref2");
 
     let rpath = out.join("cmp_report.json");
-    let replay_out = tmp.path().join("two_set_replay");
+    let rerun_out = tmp.path().join("two_set_rerun");
     utils::segul(tmp.path())
         .args(["run"])
         .arg(&rpath)
         .arg("-o")
-        .arg(&replay_out)
+        .arg(&rerun_out)
         .assert()
         .success();
     assert_eq!(
         mat,
-        fs::read_to_string(replay_out.join("cmp_rf.csv")).unwrap()
+        fs::read_to_string(rerun_out.join("cmp_rf.csv")).unwrap()
     );
 }
 

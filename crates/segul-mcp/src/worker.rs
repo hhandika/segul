@@ -26,7 +26,7 @@ use segul_core::plot::maf::plot_maf_summary;
 use segul_core::plot::read::plot_read_summary;
 use segul_core::plot::spec::{PlotFormat, PlotStyle};
 use segul_core::plot::tree::plot_tree_distance;
-use segul_core::report::replay::{ReplayOptions, execute_task, replay_workflow};
+use segul_core::report::rerun::{RerunOptions, execute_task, rerun_workflow};
 use segul_core::report::workflow::WorkflowRecipe;
 use segul_core::report::{
     ChecksumMode, FrontendInfo, ReportContext, RunReport, SourceMode, TaskKind, TaskParameters,
@@ -247,7 +247,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             fs::create_dir_all(&output_dir)?;
             let recipe_file = output_dir.join("segul-workflow.json");
             recipe.write(&recipe_file)?;
-            let opts = ReplayOptions {
+            let opts = RerunOptions {
                 input_base,
                 output_dir: Some(output_dir.clone()),
                 verify_inputs: false,
@@ -255,7 +255,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
                 frontend: FrontendInfo::mcp(frontend_version),
                 ..Default::default()
             };
-            let reports = replay_workflow(&recipe_file, &opts)?;
+            let reports = rerun_workflow(&recipe_file, &opts)?;
             let mut steps = Vec::with_capacity(reports.len());
             for (step, report) in recipe.steps.iter().zip(reports) {
                 let step_dir = output_dir.join(&step.output_subdir);

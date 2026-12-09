@@ -91,7 +91,7 @@ pub(crate) enum MainSubcommand {
     Sequence(SequenceSubcommand),
     #[command(subcommand, about = "Phylogenetic tree analyses", name = "tree")]
     Tree(TreeSubcommand),
-    #[command(about = "Re-run a report.json or segul-workflow.json", name = "run")]
+    #[command(about = "Rerun a report.json or segul-workflow.json", name = "run")]
     Run(RunArgs),
     #[command(
         subcommand,
@@ -143,7 +143,7 @@ pub(crate) struct RunArgs {
     pub(crate) force: bool,
     #[arg(
         long = "verify-inputs",
-        help = "Verify recorded input hashes and sizes before re-running"
+        help = "Verify recorded input hashes and sizes before rerunning"
     )]
     pub(crate) verify_inputs: bool,
     #[arg(
