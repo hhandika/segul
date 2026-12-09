@@ -1,58 +1,65 @@
-//! Render a [`PlotSpec`] to SVG, PNG, or PDF.
+//! Render a [`PlotSpec`] to SVG, PNG, PDF, or Typst.
 //!
-//! Charts are drawn once as SVG with `plotters`. PNG (`resvg`) and PDF
-//! (`svg2pdf`, behind the `pdf` feature) are converted from that SVG, using
-//! the fonts given in [`PlotFonts`].
+//! By default (`render` feature), charts are drawn as SVG with `plotters` and
+//! converted to PNG (`resvg`) or PDF (`svg2pdf`, behind `pdf`). When using
+//! [`PlotBackend::Typst`] (with the `typst` feature), charts are generated as
+//! Typst markup and compiled in process.
 use std::fs;
+#[cfg(feature = "render")]
 use std::ops::Range;
 use std::path::Path;
 
-use anyhow::{Context, Result, anyhow};
+#[cfg(feature = "render")]
+use anyhow::anyhow;
+use anyhow::{Context, Result};
+#[cfg(feature = "render")]
 use plotters::coord::Shift;
+#[cfg(feature = "render")]
 use plotters::coord::ranged1d::{DefaultFormatting, KeyPointHint};
+#[cfg(feature = "render")]
 use plotters::coord::types::RangedCoordf64;
+#[cfg(feature = "render")]
 use plotters::prelude::*;
+#[cfg(feature = "render")]
 use plotters::style::text_anchor::{HPos, Pos, VPos};
+#[cfg(feature = "render")]
 use resvg::tiny_skia;
 
+#[cfg(feature = "render")]
 use crate::color::ui::ChartTokens;
+#[cfg(feature = "render")]
 use crate::color::{Rgb, best_text_on};
 use crate::fonts::PlotFonts;
-use crate::spec::{ChartKind, PlotFormat, PlotSpec, finite_range};
+#[cfg(feature = "render")]
+use crate::layout::{
+    AXIS_TITLE_SIZE, BAR_RADIUS, COLORBAR_SPACE, COLORBAR_WIDTH, LABEL_SIZE, MARGIN,
+    MAX_ANNOTATED_CELLS, TITLE_SIZE, X_LABEL_AREA, Y_LABEL_AREA, format_tick, label_width,
+    legend_headroom, padded_range, rotate_labels, truncate_label, x_label_area,
+};
+#[cfg(feature = "render")]
+use crate::spec::ChartKind;
+use crate::spec::{PlotBackend, PlotFormat, PlotSpec};
+use crate::typst::{TypstExporter, TypstOptions};
 
+#[cfg(feature = "render")]
 // Generic family in the SVG, so standalone SVG files use the viewer's
 // sans-serif font. PlotFonts maps it to a real font for PNG and PDF.
 const FONT: &str = "sans-serif";
-const TITLE_SIZE: f64 = 22.0;
-const AXIS_TITLE_SIZE: f64 = 17.0;
-const LABEL_SIZE: f64 = 14.0;
-const MARGIN: u32 = 16;
-const Y_LABEL_AREA: u32 = 80;
-const X_LABEL_AREA: u32 = 56;
-// Approximate legend row height and padding in pixels.
-const LEGEND_ROW: u32 = 20;
-const LEGEND_PADDING: u32 = 24;
-const TITLE_AREA: u32 = 40;
-// Approximate label character width in pixels at LABEL_SIZE.
-const CHAR_WIDTH: u32 = 8;
-const MAX_LABEL_CHARS: usize = 24;
-const COLORBAR_SPACE: u32 = 110;
-const COLORBAR_WIDTH: i32 = 20;
-// Heatmaps with more cells than this skip value annotations.
-const MAX_ANNOTATED_CELLS: usize = 144;
-// Corner radius of bar ends in pixels, matching SEGUI chart bars.
-const BAR_RADIUS: f64 = 4.0;
+#[cfg(feature = "render")]
 // Line segments per rounded corner.
 const CORNER_STEPS: u32 = 6;
 
+#[cfg(feature = "render")]
 type Area<'b> = DrawingArea<SVGBackend<'b>, Shift>;
 
 /// Categorical axis: category `i` sits at `i`, with a tick on every category.
+#[cfg(feature = "render")]
 #[derive(Clone)]
 struct CategoryCoord {
     count: usize,
 }
 
+#[cfg(feature = "render")]
 impl Ranged for CategoryCoord {
     type FormatOption = DefaultFormatting;
     type ValueType = f64;
@@ -72,7 +79,7 @@ impl Ranged for CategoryCoord {
     }
 }
 
-/// Draws a [`PlotSpec`] and writes it as SVG, PNG, or PDF.
+/// Draws a [`PlotSpec`] and writes it as SVG, PNG, PDF, or Typst.
 ///
 /// # Example
 /// ```rust
@@ -82,17 +89,20 @@ impl Ranged for CategoryCoord {
 ///
 /// let mut spec = PlotSpec::new("Example", ChartKind::Scatter, "x", "y");
 /// spec.series.push(Series::xy("points", vec![1.0, 2.0, 3.0], vec![2.0, 4.0, 3.0]));
-/// // SVG needs no fonts. For PNG and PDF, pass a font from the app
-/// // with `PlotFonts::from_data` or use `PlotFonts::system()`.
+/// // Typst source (and Plotters SVG) need no fonts. For PNG, PDF, or Typst
+/// // compilation, pass a font with `PlotFonts::from_data` or `PlotFonts::system()`.
 /// let fonts = PlotFonts::new();
-/// let svg = PlotRenderer::new(&spec, &fonts)
-///     .render_bytes(&PlotFormat::Svg)
+/// let typ = PlotRenderer::new(&spec, &fonts)
+///     .render_bytes(&PlotFormat::Typst)
 ///     .unwrap();
-/// assert!(String::from_utf8(svg).unwrap().contains("<svg"));
+/// assert!(String::from_utf8(typ).unwrap().contains("#segul-chart()"));
 /// ```
 pub struct PlotRenderer<'a> {
     spec: &'a PlotSpec,
     fonts: &'a PlotFonts,
+    backend: PlotBackend,
+    typst_options: TypstOptions,
+    #[cfg(feature = "render")]
     chrome: Chrome,
 }
 
@@ -101,14 +111,36 @@ impl<'a> PlotRenderer<'a> {
         Self {
             spec,
             fonts,
+            backend: PlotBackend::default(),
+            typst_options: TypstOptions::default(),
+            #[cfg(feature = "render")]
             chrome: Chrome::new(&ChartTokens::default()),
         }
+    }
+
+    /// Select the rendering backend (`Plotters` or `Typst`).
+    pub fn with_backend(mut self, backend: PlotBackend) -> Self {
+        self.backend = backend;
+        self
+    }
+
+    /// Customize options used when exporting or rendering with Typst.
+    pub fn with_typst_options(mut self, options: TypstOptions) -> Self {
+        self.typst_options = options;
+        self
+    }
+
+    /// Active rendering backend.
+    pub fn backend(&self) -> PlotBackend {
+        self.backend
     }
 
     /// Render the plot and write it to `output`, creating parent directories.
     pub fn render(&self, output: &Path, format: &PlotFormat) -> Result<()> {
         let bytes = self.render_bytes(format)?;
-        if let Some(parent) = output.parent() {
+        if let Some(parent) = output.parent()
+            && !parent.as_os_str().is_empty()
+        {
             fs::create_dir_all(parent).with_context(|| {
                 format!(
                     "Failed creating an output directory for {}",
@@ -121,23 +153,83 @@ impl<'a> PlotRenderer<'a> {
     }
 
     /// Render the plot to bytes in the given format.
-    /// PDF needs the `pdf` feature.
+    ///
+    /// - `PlotFormat::Typst` needs no fonts or extra features.
+    /// - `PlotBackend::Plotters` PDF needs the `pdf` feature.
+    /// - `PlotBackend::Typst` SVG/PNG/PDF needs the `typst` feature.
     pub fn render_bytes(&self, format: &PlotFormat) -> Result<Vec<u8>> {
-        let svg = self.to_svg()?;
+        if *format == PlotFormat::Typst {
+            return Ok(self.to_typst()?.into_bytes());
+        }
+        match self.backend {
+            PlotBackend::Plotters => self.render_plotters_bytes(format),
+            PlotBackend::Typst => self.render_typst_bytes(format),
+        }
+    }
+
+    /// Generate Typst source for the plot.
+    pub fn to_typst(&self) -> Result<String> {
+        TypstExporter::new(self.spec)
+            .with_options(self.typst_options.clone())
+            .to_typst()
+    }
+
+    /// Render the plot as an SVG string using the active backend.
+    pub fn to_svg(&self) -> Result<String> {
+        match self.backend {
+            PlotBackend::Plotters => self.to_plotters_svg(),
+            PlotBackend::Typst => self.to_typst_svg(),
+        }
+    }
+
+    #[cfg(feature = "render")]
+    fn render_plotters_bytes(&self, format: &PlotFormat) -> Result<Vec<u8>> {
+        let svg = self.to_plotters_svg()?;
         match format {
             PlotFormat::Svg => Ok(svg.into_bytes()),
             PlotFormat::Png => to_png(&self.parse_svg(&svg)?, self.spec.style.png_scale),
             PlotFormat::Pdf => to_pdf(&self.parse_svg(&svg)?),
+            PlotFormat::Typst => Ok(self.to_typst()?.into_bytes()),
         }
     }
 
+    #[cfg(not(feature = "render"))]
+    fn render_plotters_bytes(&self, _format: &PlotFormat) -> Result<Vec<u8>> {
+        anyhow::bail!("Plotters rendering needs the `render` feature of segul-plot")
+    }
+
+    #[cfg(feature = "typst")]
+    fn render_typst_bytes(&self, format: &PlotFormat) -> Result<Vec<u8>> {
+        TypstExporter::new(self.spec)
+            .with_options(self.typst_options.clone())
+            .render_bytes(format, self.fonts)
+    }
+
+    #[cfg(not(feature = "typst"))]
+    fn render_typst_bytes(&self, _format: &PlotFormat) -> Result<Vec<u8>> {
+        anyhow::bail!("Typst compilation needs the `typst` feature of segul-plot")
+    }
+
+    #[cfg(feature = "typst")]
+    fn to_typst_svg(&self) -> Result<String> {
+        TypstExporter::new(self.spec)
+            .with_options(self.typst_options.clone())
+            .render_svg(self.fonts)
+    }
+
+    #[cfg(not(feature = "typst"))]
+    fn to_typst_svg(&self) -> Result<String> {
+        anyhow::bail!("Typst SVG rendering needs the `typst` feature of segul-plot")
+    }
+
+    #[cfg(feature = "render")]
     fn parse_svg(&self, svg: &str) -> Result<usvg::Tree> {
         let options = self.fonts.svg_options()?;
         usvg::Tree::from_str(svg, &options).context("Failed parsing the rendered SVG")
     }
 
-    /// Render the plot as an SVG string.
-    pub fn to_svg(&self) -> Result<String> {
+    #[cfg(feature = "render")]
+    fn to_plotters_svg(&self) -> Result<String> {
         self.spec.validate()?;
         let size = (self.spec.style.width, self.spec.style.height);
         let mut svg = String::new();
@@ -156,6 +248,14 @@ impl<'a> PlotRenderer<'a> {
         Ok(svg)
     }
 
+    #[cfg(not(feature = "render"))]
+    fn to_plotters_svg(&self) -> Result<String> {
+        anyhow::bail!("Plotters rendering needs the `render` feature of segul-plot")
+    }
+}
+
+#[cfg(feature = "render")]
+impl<'a> PlotRenderer<'a> {
     fn draw_xy(&self, root: &Area) -> Result<()> {
         let spec = self.spec;
         let xs: Vec<f64> = spec.series.iter().flat_map(|s| s.x.clone()).collect();
@@ -168,7 +268,11 @@ impl<'a> PlotRenderer<'a> {
             })
             .collect();
         let x_range = padded_range(&xs, false);
-        let y_range = self.legend_headroom(padded_range(&ys, false));
+        let y_range = legend_headroom(
+            padded_range(&ys, false),
+            spec.series.len(),
+            spec.style.height,
+        );
         let mut chart = ChartBuilder::on(root)
             .caption(&spec.title, (FONT, TITLE_SIZE))
             .margin(MARGIN)
@@ -279,7 +383,7 @@ impl<'a> PlotRenderer<'a> {
         } else {
             spec.series.iter().flat_map(|s| s.y.clone()).collect()
         };
-        let y_range = self.legend_headroom(padded_range(&ys, true));
+        let y_range = legend_headroom(padded_range(&ys, true), n_series, spec.style.height);
         let y_start = y_range.start;
         let mut chart = self.categorical_chart(root, &spec.categories, y_range)?;
 
@@ -460,7 +564,7 @@ impl<'a> PlotRenderer<'a> {
         let (n_rows, n_cols) = (heatmap.rows.len(), heatmap.cols.len());
         let (min, max) = heatmap.range().unwrap_or((0.0, 1.0));
         let span = if max > min { max - min } else { 1.0 };
-        let x_label_area = self.x_label_area(&heatmap.cols);
+        let x_label_area = x_label_area(&heatmap.cols, spec.style.width, spec.style.height);
         let y_label_area = label_width(&heatmap.rows) + AXIS_TITLE_SIZE as u32 * 2;
         let mut chart = ChartBuilder::on(root)
             .caption(&spec.title, (FONT, TITLE_SIZE))
@@ -606,7 +710,11 @@ impl<'a> PlotRenderer<'a> {
         let mut chart = ChartBuilder::on(root)
             .caption(&spec.title, (FONT, TITLE_SIZE))
             .margin(MARGIN)
-            .x_label_area_size(self.x_label_area(categories))
+            .x_label_area_size(x_label_area(
+                categories,
+                spec.style.width,
+                spec.style.height,
+            ))
             .y_label_area_size(Y_LABEL_AREA)
             .build_cartesian_2d(category_coord(categories.len()), y_range)
             .map_err(draw_error)?;
@@ -636,7 +744,7 @@ impl<'a> PlotRenderer<'a> {
         categories: &[String],
         y_start: f64,
     ) -> Result<()> {
-        let rotate = self.rotate_labels(categories);
+        let rotate = rotate_labels(categories, self.spec.style.width);
         let base = TextStyle::from((FONT, LABEL_SIZE).into_font()).color(&self.chrome.text);
         let style = if rotate {
             base.transform(FontTransform::Rotate270)
@@ -655,122 +763,17 @@ impl<'a> PlotRenderer<'a> {
         }
         Ok(())
     }
-
-    /// Extend the y range so the legend in the upper right corner sits above the data.
-    fn legend_headroom(&self, range: Range<f64>) -> Range<f64> {
-        let n_series = self.spec.series.len() as u32;
-        if n_series < 2 {
-            return range;
-        }
-        let plot_height = self
-            .spec
-            .style
-            .height
-            .saturating_sub(MARGIN * 2 + TITLE_AREA + X_LABEL_AREA)
-            .max(1) as f64;
-        let legend_height = (n_series * LEGEND_ROW + LEGEND_PADDING) as f64;
-        let fraction = (legend_height / plot_height).min(0.5);
-        let span = range.end - range.start;
-        range.start..range.start + span / (1.0 - fraction)
-    }
-
-    fn rotate_labels(&self, categories: &[String]) -> bool {
-        if categories.is_empty() {
-            return false;
-        }
-        let plot_width = self
-            .spec
-            .style
-            .width
-            .saturating_sub(Y_LABEL_AREA + MARGIN * 2);
-        let slot = plot_width / categories.len() as u32;
-        label_width(categories) + 8 > slot
-    }
-
-    fn x_label_area(&self, categories: &[String]) -> u32 {
-        if self.rotate_labels(categories) {
-            let max = self.spec.style.height / 3;
-            (label_width(categories) + AXIS_TITLE_SIZE as u32 * 2 + 8).min(max)
-        } else {
-            X_LABEL_AREA
-        }
-    }
 }
 
+#[cfg(feature = "render")]
 fn category_coord(count: usize) -> CategoryCoord {
     CategoryCoord { count }
-}
-
-/// Data range padded by 5% on each side. `from_zero` anchors bars at zero.
-fn padded_range(values: &[f64], from_zero: bool) -> Range<f64> {
-    let (mut min, mut max) = finite_range(values).unwrap_or((0.0, 1.0));
-    if from_zero {
-        min = min.min(0.0);
-        max = max.max(0.0);
-    }
-    if min == max {
-        let pad = if min == 0.0 { 1.0 } else { min.abs() * 0.1 };
-        return (min - pad)..(max + pad);
-    }
-    let pad = (max - min) * 0.05;
-    let start = if from_zero && min == 0.0 {
-        0.0
-    } else {
-        min - pad
-    };
-    let end = if from_zero && max == 0.0 {
-        0.0
-    } else {
-        max + pad
-    };
-    start..end
-}
-
-/// Short tick label: plain decimals for typical values, scientific notation
-/// for very large or very small ones.
-fn format_tick(value: &f64) -> String {
-    let abs = value.abs();
-    if abs == 0.0 {
-        return "0".to_string();
-    }
-    if !(1e-3..1e6).contains(&abs) {
-        return format!("{:.1e}", value);
-    }
-    let text = format!("{:.3}", value);
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    if text == "-0" {
-        "0".to_string()
-    } else {
-        text.to_string()
-    }
-}
-
-/// Shorten long labels in the middle, keeping both ends.
-/// Sample names often differ only at the end.
-fn truncate_label(label: &str) -> String {
-    let chars: Vec<char> = label.chars().collect();
-    if chars.len() <= MAX_LABEL_CHARS {
-        return label.to_string();
-    }
-    let head = (MAX_LABEL_CHARS - 1) / 2;
-    let tail = MAX_LABEL_CHARS - 1 - head;
-    let start: String = chars[..head].iter().collect();
-    let end: String = chars[chars.len() - tail..].iter().collect();
-    format!("{}…{}", start, end)
-}
-
-fn label_width(labels: &[String]) -> u32 {
-    let chars = labels
-        .iter()
-        .map(|l| l.chars().count().min(MAX_LABEL_CHARS))
-        .max()
-        .unwrap_or(0);
-    chars as u32 * CHAR_WIDTH
 }
 
 /// Draw a bar from `corners[0]` (base) to `corners[1]` (value end) in data
 /// coordinates: the fill, then an outline in the line color. Rounded bars
 /// get rounded corners at the value end, like SEGUI chart bars.
+#[cfg(feature = "render")]
 fn draw_bar<X, Y>(
     root: &Area,
     chart: &ChartContext<SVGBackend, Cartesian2d<X, Y>>,
@@ -797,6 +800,7 @@ where
 /// Outline of a bar in pixels, from `base` to `end`, with the two corners
 /// at `end` rounded by up to `radius`. The radius shrinks to fit narrow or
 /// short bars, and bars hanging below the base round their lower end.
+#[cfg(feature = "render")]
 fn bar_outline(x0: i32, x1: i32, base: i32, end: i32, radius: f64) -> Vec<(i32, i32)> {
     let (left, right) = (x0.min(x1) as f64, x0.max(x1) as f64);
     let (base, end) = (base as f64, end as f64);
@@ -832,6 +836,7 @@ fn bar_outline(x0: i32, x1: i32, base: i32, end: i32, radius: f64) -> Vec<(i32, 
 }
 
 /// Chart chrome in plotters colors.
+#[cfg(feature = "render")]
 struct Chrome {
     background: RGBColor,
     text: RGBColor,
@@ -841,6 +846,7 @@ struct Chrome {
     legend: RGBColor,
 }
 
+#[cfg(feature = "render")]
 impl Chrome {
     fn new(tokens: &ChartTokens) -> Self {
         Self {
@@ -854,14 +860,17 @@ impl Chrome {
     }
 }
 
+#[cfg(feature = "render")]
 fn to_rgb(color: Rgb) -> RGBColor {
     RGBColor(color.r, color.g, color.b)
 }
 
+#[cfg(feature = "render")]
 fn draw_error<E: std::error::Error + Send + Sync>(error: DrawingAreaErrorKind<E>) -> anyhow::Error {
     anyhow!("Failed drawing plot: {}", error)
 }
 
+#[cfg(feature = "render")]
 fn to_png(tree: &usvg::Tree, scale: f32) -> Result<Vec<u8>> {
     let scale = if scale > 0.0 { scale } else { 1.0 };
     let size = tree
@@ -880,7 +889,7 @@ fn to_png(tree: &usvg::Tree, scale: f32) -> Result<Vec<u8>> {
     pixmap.encode_png().context("Failed encoding PNG")
 }
 
-#[cfg(feature = "pdf")]
+#[cfg(all(feature = "render", feature = "pdf"))]
 fn to_pdf(tree: &usvg::Tree) -> Result<Vec<u8>> {
     svg2pdf::to_pdf(
         tree,
@@ -890,7 +899,7 @@ fn to_pdf(tree: &usvg::Tree) -> Result<Vec<u8>> {
     .map_err(|e| anyhow!("Failed converting plot to PDF: {}", e))
 }
 
-#[cfg(not(feature = "pdf"))]
+#[cfg(all(feature = "render", not(feature = "pdf")))]
 fn to_pdf(_tree: &usvg::Tree) -> Result<Vec<u8>> {
     anyhow::bail!("PDF output needs the `pdf` feature of segul-plot")
 }
@@ -898,9 +907,14 @@ fn to_pdf(_tree: &usvg::Tree) -> Result<Vec<u8>> {
 #[cfg(test)]
 mod test {
     use super::*;
+    #[cfg(feature = "render")]
     use crate::color::CvdKind;
-    use crate::spec::{BoxStats, HeatmapData, Series};
+    use crate::spec::ChartKind;
+    use crate::spec::Series;
+    #[cfg(feature = "render")]
+    use crate::spec::{BoxStats, HeatmapData};
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_bar_outline_rounds_value_end() {
         // A bar from y = 100 (base) up to y = 20, 10 pixels wide.
@@ -915,6 +929,7 @@ mod test {
         assert!(points.iter().all(|&(_, y)| (20..=100).contains(&y)));
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_bar_outline_below_base_and_small() {
         // Negative bars hang below the base and round their lower end.
@@ -937,10 +952,24 @@ mod test {
         spec
     }
 
+    #[cfg(feature = "render")]
     fn render_svg(spec: &PlotSpec) -> String {
-        PlotRenderer::new(spec, &PlotFonts::new()).to_svg().unwrap()
+        PlotRenderer::new(spec, &PlotFonts::new())
+            .with_backend(PlotBackend::Plotters)
+            .to_svg()
+            .unwrap()
     }
 
+    #[test]
+    fn test_render_typst_source_without_fonts() {
+        let spec = scatter();
+        let fonts = PlotFonts::new();
+        let renderer = PlotRenderer::new(&spec, &fonts);
+        let typ = renderer.render_bytes(&PlotFormat::Typst).unwrap();
+        assert!(String::from_utf8(typ).unwrap().contains("#segul-chart()"));
+    }
+
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_svg_without_fonts() {
         let spec = scatter();
@@ -951,6 +980,7 @@ mod test {
         assert!(renderer.render_bytes(&PlotFormat::Png).is_err());
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_png_and_pdf() {
         let spec = scatter();
@@ -966,6 +996,25 @@ mod test {
         }
     }
 
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_render_with_typst_backend() {
+        let spec = scatter();
+        let fonts = PlotFonts::system();
+        if fonts.is_empty() {
+            return;
+        }
+        let renderer = PlotRenderer::new(&spec, &fonts).with_backend(PlotBackend::Typst);
+        assert_eq!(renderer.backend(), PlotBackend::Typst);
+        let pdf = renderer.render_bytes(&PlotFormat::Pdf).unwrap();
+        assert_eq!(&pdf[..5], b"%PDF-");
+        let svg = renderer.to_svg().unwrap();
+        assert!(svg.contains("<svg"));
+        let png = renderer.render_bytes(&PlotFormat::Png).unwrap();
+        assert_eq!(&png[..8], b"\x89PNG\r\n\x1a\n");
+    }
+
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_to_file() {
         let dir = tempfile::TempDir::with_prefix("plot").unwrap();
@@ -977,6 +1026,7 @@ mod test {
         assert!(output.is_file());
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_line_band() {
         let mut spec = PlotSpec::new("Line", ChartKind::Line, "x", "y");
@@ -987,6 +1037,7 @@ mod test {
         assert!(render_svg(&spec).contains("<polygon"));
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_bars() {
         for kind in [ChartKind::Bar, ChartKind::StackedBar] {
@@ -1001,6 +1052,7 @@ mod test {
         }
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_histogram() {
         let mut spec = PlotSpec::new("Hist", ChartKind::Histogram, "x", "count");
@@ -1009,6 +1061,7 @@ mod test {
         assert!(render_svg(&spec).contains("<rect"));
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_heatmap_with_cvd() {
         let mut spec = PlotSpec::new("Heatmap", ChartKind::Heatmap, "", "");
@@ -1026,6 +1079,7 @@ mod test {
         assert!(svg.contains(">\n0.5\n<"));
     }
 
+    #[cfg(feature = "render")]
     #[test]
     fn test_render_boxes() {
         let mut spec = PlotSpec::new("Box", ChartKind::BoxPlot, "", "value");
@@ -1040,25 +1094,8 @@ mod test {
     fn test_render_invalid_spec() {
         let spec = PlotSpec::new("Empty", ChartKind::Bar, "", "");
         let fonts = PlotFonts::new();
+        assert!(PlotRenderer::new(&spec, &fonts).to_typst().is_err());
+        #[cfg(feature = "render")]
         assert!(PlotRenderer::new(&spec, &fonts).to_svg().is_err());
-    }
-
-    #[test]
-    fn test_truncate_label() {
-        assert_eq!(truncate_label("short"), "short");
-        let label = "Genus_species_specimen_001_extra_long_name";
-        let short = truncate_label(label);
-        assert_eq!(short.chars().count(), MAX_LABEL_CHARS);
-        assert!(short.starts_with("Genus_speci"));
-        assert!(short.ends_with("long_name"));
-    }
-
-    #[test]
-    fn test_format_tick() {
-        assert_eq!(format_tick(&0.0), "0");
-        assert_eq!(format_tick(&0.125), "0.125");
-        assert_eq!(format_tick(&20.0), "20");
-        assert_eq!(format_tick(&3.5952e-7), "3.6e-7");
-        assert_eq!(format_tick(&2_500_000.0), "2.5e6");
     }
 }

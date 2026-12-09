@@ -1,13 +1,14 @@
-//! Renderer-agnostic chart specifications, SVG/PNG/PDF rendering, and
+//! Renderer-agnostic chart specifications, SVG/PNG/PDF/Typst rendering, and
 //! accessible color palettes.
 //!
 //! `segul-plot` separates chart construction from rendering:
 //! 1. Build a [`PlotSpec`](spec::PlotSpec) describing the chart kind, axes,
 //!    data series, and [`PlotStyle`](spec::PlotStyle) (always available, even
 //!    with `default-features = false`).
-//! 2. Render to SVG, PNG, or PDF (`pdf` feature) with `PlotRenderer` when the
-//!    default `render` feature is enabled, or serialize [`PlotSpec`](spec::PlotSpec)
-//!    to JSON for external front ends.
+//! 2. Export to `.typ` source with [`TypstExporter`](typst::TypstExporter) or
+//!    [`TypstDocument`](typst::TypstDocument) (always available), render to SVG,
+//!    PNG, or PDF (`pdf` feature) with `PlotRenderer` (`render` feature), or
+//!    compile Typst directly to PDF/SVG/PNG (`typst` feature).
 //!
 //! ## Cargo features
 //!
@@ -15,6 +16,7 @@
 //! |----------|---------|--------------------------------------------------------|
 //! | `render` | Yes     | SVG/PNG rendering (`plotters`, `resvg`, `usvg`, `log`) |
 //! | `pdf`    | No      | PDF export via `svg2pdf` (enables `render`)            |
+//! | `typst`  | No      | Embedded Typst compiler for PDF, SVG, and PNG output   |
 //!
 //! ## Example
 //! ```rust
@@ -32,11 +34,13 @@
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 pub mod color;
+mod layout;
 pub mod spec;
+pub mod typst;
 
-#[cfg(feature = "render")]
+#[cfg(any(feature = "render", feature = "typst"))]
 pub mod batch;
-#[cfg(feature = "render")]
+#[cfg(any(feature = "render", feature = "typst"))]
 pub mod fonts;
-#[cfg(feature = "render")]
+#[cfg(any(feature = "render", feature = "typst"))]
 pub mod render;

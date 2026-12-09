@@ -78,7 +78,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       matrix:
-        features: ["", "render", "pdf"]
+        features: ["", "render", "pdf", "typst", "render,typst", "pdf,typst"]
 
     steps:
       - name: Checkout sources

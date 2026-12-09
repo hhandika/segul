@@ -1,0 +1,411 @@
+//! Embedded Typst compiler and PDF/SVG/PNG exporters (`typst` feature).
+use std::sync::{Arc, LazyLock};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use anyhow::{Context, Result, anyhow, bail};
+use typst::diag::{FileError, FileResult, SourceDiagnostic};
+use typst::foundations::{Bytes, Datetime, Duration, Smart};
+use typst::layout::Abs;
+use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
+use typst::text::{Font, FontBook};
+use typst::utils::{LazyHash, Scalar};
+use typst::{Library, LibraryExt, World, WorldExt};
+use typst_layout::{Page, PagedDocument};
+use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
+use typst_render::RenderOptions;
+use typst_svg::SvgOptions;
+
+use crate::fonts::{PlotFonts, TypstFontSet};
+use crate::layout::PX_TO_PT;
+use crate::typst::{TypstOptions, TypstPdfStandard};
+
+static LIBRARY: LazyLock<LazyHash<Library>> =
+    LazyLock::new(|| LazyHash::new(<Library as LibraryExt>::default()));
+
+struct PlotWorld {
+    fonts: Arc<TypstFontSet>,
+    main_id: FileId,
+    source: Source,
+}
+
+impl PlotWorld {
+    fn new(source: &str, fonts: Arc<TypstFontSet>) -> Self {
+        let vpath = VirtualPath::new("plot.typ").expect("Valid virtual path");
+        let main_id = FileId::new(RootedPath::new(VirtualRoot::Project, vpath));
+        let source = Source::new(main_id, source.to_string());
+        Self {
+            fonts,
+            main_id,
+            source,
+        }
+    }
+}
+
+impl World for PlotWorld {
+    fn library(&self) -> &LazyHash<Library> {
+        &LIBRARY
+    }
+
+    fn book(&self) -> &LazyHash<FontBook> {
+        &self.fonts.book
+    }
+
+    fn main(&self) -> FileId {
+        self.main_id
+    }
+
+    fn source(&self, id: FileId) -> FileResult<Source> {
+        if id == self.main_id {
+            Ok(self.source.clone())
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+
+    fn file(&self, id: FileId) -> FileResult<Bytes> {
+        if id == self.main_id {
+            Ok(Bytes::from_string(self.source.text().to_string()))
+        } else {
+            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+        }
+    }
+
+    fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.fonts.get(index).cloned()
+    }
+
+    fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
+        None
+    }
+}
+
+pub(crate) fn compile_document(
+    source: &str,
+    fonts: &PlotFonts,
+    requested_family: Option<&str>,
+) -> Result<PagedDocument> {
+    let font_set = fonts.typst_fonts(requested_family)?;
+    let world = PlotWorld::new(source, font_set);
+    let warned = typst::compile::<PagedDocument>(&world);
+    for warning in &warned.warnings {
+        log::warn!("Typst warning: {}", format_diagnostic(&world, warning));
+    }
+    match warned.output {
+        Ok(doc) => Ok(doc),
+        Err(errors) => {
+            let messages: Vec<String> = errors
+                .iter()
+                .map(|diag| format_diagnostic(&world, diag))
+                .collect();
+            bail!("Failed compiling Typst plot: {}", messages.join("; "))
+        }
+    }
+}
+
+pub(crate) fn export_pdf(doc: &PagedDocument, options: &TypstOptions) -> Result<Vec<u8>> {
+    let standards = match options.pdf_standard {
+        TypstPdfStandard::Default => PdfStandards::default(),
+        TypstPdfStandard::PdfA2b => PdfStandards::new(&[PdfStandard::A_2b])
+            .map_err(|e| anyhow!("Invalid PDF/A-2b standard: {}", e.message()))?,
+        TypstPdfStandard::PdfA3b => PdfStandards::new(&[PdfStandard::A_3b])
+            .map_err(|e| anyhow!("Invalid PDF/A-3b standard: {}", e.message()))?,
+    };
+    let timestamp = match options.pdf_standard {
+        TypstPdfStandard::Default => None,
+        TypstPdfStandard::PdfA2b | TypstPdfStandard::PdfA3b => Some(current_utc_timestamp()),
+    };
+    let pdf_options = PdfOptions {
+        ident: Smart::Auto,
+        creator: Smart::Custom(Some(format!("segul-plot {}", env!("CARGO_PKG_VERSION")))),
+        timestamp,
+        standards,
+        tagged: options.tagged_pdf,
+        ..Default::default()
+    };
+    typst_pdf::pdf(doc, &pdf_options).map_err(|errors| {
+        let messages: Vec<String> = errors.iter().map(|e| e.message.to_string()).collect();
+        anyhow!("Failed exporting Typst PDF: {}", messages.join("; "))
+    })
+}
+
+fn current_utc_timestamp() -> Timestamp {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = (rem / 3_600) as u8;
+    let minute = ((rem % 3_600) / 60) as u8;
+    let second = (rem % 60) as u8;
+    let (year, month, day) = civil_from_days(days);
+    let dt = Datetime::from_ymd_hms(year, month, day, hour, minute, second)
+        .or_else(|| Datetime::from_ymd_hms(2026, 1, 1, 0, 0, 0))
+        .expect("Valid fallback UTC datetime");
+    Timestamp::new_utc(dt)
+}
+
+// Howard Hinnant's civil-from-days conversion (days since 1970-01-01).
+fn civil_from_days(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (year as i32, m as u8, d as u8)
+}
+
+pub(crate) fn export_svg_page(page: &Page) -> String {
+    typst_svg::svg(page, &SvgOptions::default())
+}
+
+pub(crate) fn export_svg_merged(doc: &PagedDocument, gap_pt: f64) -> String {
+    typst_svg::svg_merged(doc, &SvgOptions::default(), Abs::pt(gap_pt.max(0.0)))
+}
+
+pub(crate) fn export_png_page(page: &Page, png_scale: f32) -> Result<Vec<u8>> {
+    let opts = render_options(png_scale);
+    let pixmap = typst_render::render(page, &opts);
+    pixmap.encode_png().context("Failed encoding PNG")
+}
+
+pub(crate) fn export_png_merged(
+    doc: &PagedDocument,
+    png_scale: f32,
+    gap_pt: f64,
+) -> Result<Vec<u8>> {
+    if doc.pages().len() <= 1 {
+        let page = doc
+            .pages()
+            .first()
+            .context("Typst compilation produced no pages")?;
+        return export_png_page(page, png_scale);
+    }
+    let opts = render_options(png_scale);
+    let pixmap = typst_render::render_merged(doc, &opts, Abs::pt(gap_pt.max(0.0)), None);
+    pixmap.encode_png().context("Failed encoding PNG")
+}
+
+fn render_options(png_scale: f32) -> RenderOptions {
+    let scale = if png_scale.is_finite() && png_scale > 0.0 {
+        png_scale
+    } else {
+        1.0
+    };
+    let pixel_per_pt = f64::from(scale) / PX_TO_PT;
+    RenderOptions {
+        pixel_per_pt: Scalar::new(pixel_per_pt),
+        render_bleed: false,
+    }
+}
+
+fn format_diagnostic(world: &PlotWorld, diag: &SourceDiagnostic) -> String {
+    if let Some(range) = world.range(diag.span)
+        && let Some((line, col)) = world.source.lines().byte_to_line_column(range.start)
+    {
+        return format!("line {}:{}: {}", line + 1, col + 1, diag.message);
+    }
+    diag.message.to_string()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::color::{CvdKind, Theme};
+    use crate::spec::{BoxStats, ChartKind, HeatmapData, PlotFormat, PlotSpec, Series};
+    use crate::typst::{
+        TypstDocument, TypstDocumentMode, TypstExporter, TypstFigure, TypstPageLayout,
+        TypstPageSize,
+    };
+
+    fn test_fonts() -> PlotFonts {
+        PlotFonts::system()
+    }
+
+    fn all_chart_specs() -> Vec<PlotSpec> {
+        let mut scatter = PlotSpec::new("Scatter #1", ChartKind::Scatter, "x [bp]", "y ($)");
+        scatter.series.push(Series::xy(
+            "alpha",
+            vec![1.0, 2.0, 3.0],
+            vec![3.0, 1.0, 2.5],
+        ));
+        scatter
+            .series
+            .push(Series::xy("beta", vec![1.0, 2.5], vec![2.0, 2.8]));
+
+        let mut line = PlotSpec::new("Line Band", ChartKind::Line, "pos", "depth");
+        let mut s = Series::xy(
+            "cov",
+            vec![1.0, 2.0, 3.0, 4.0, 5.0],
+            vec![10.0, 14.0, f64::NAN, 12.0, 16.0],
+        );
+        s.lower = Some(vec![7.0, 10.0, f64::NAN, 9.0, 12.0]);
+        s.upper = Some(vec![13.0, 18.0, f64::NAN, 15.0, 20.0]);
+        line.series.push(s);
+
+        let mut bar = PlotSpec::new("Bars", ChartKind::Bar, "sample", "delta");
+        bar.categories = vec![
+            "Genus_species_specimen_001_long".into(),
+            "sample_B".into(),
+            "sample_C".into(),
+        ];
+        bar.series
+            .push(Series::categorical("a", vec![5.0, -2.0, 3.0]));
+        bar.series
+            .push(Series::categorical("b", vec![3.0, f64::NAN, 4.0]));
+
+        let mut stacked = PlotSpec::new("Stacked", ChartKind::StackedBar, "sample", "count");
+        stacked.categories = vec!["s1".into(), "s2".into()];
+        stacked
+            .series
+            .push(Series::categorical("a", vec![2.0, 4.0]));
+        stacked
+            .series
+            .push(Series::categorical("b", vec![3.0, 1.0]));
+
+        let mut hist = PlotSpec::new("Histogram", ChartKind::Histogram, "gc", "loci");
+        hist.series
+            .push(Series::histogram("gc", &[0.3, 0.4, 0.42, 0.55, 0.6], 4));
+
+        let mut heatmap = PlotSpec::new("Heatmap", ChartKind::Heatmap, "col", "row");
+        heatmap.heatmap = Some(
+            HeatmapData::new(
+                vec!["r1".into(), "r2".into()],
+                vec!["c1".into(), "c2".into()],
+                vec![0.0, 0.5, f64::NAN, 1.0],
+            )
+            .unwrap(),
+        );
+        heatmap.style.cvd = Some(CvdKind::Deuteranopia);
+
+        let mut boxes = PlotSpec::new("Boxes", ChartKind::BoxPlot, "group", "len");
+        boxes
+            .boxes
+            .push(BoxStats::from_values("g1", &[1.0, 2.0, 3.0, 4.0, 25.0]).unwrap());
+        boxes
+            .boxes
+            .push(BoxStats::from_values("g2", &[2.0, 3.0, 3.5, 4.0]).unwrap());
+
+        vec![scatter, line, bar, stacked, hist, heatmap, boxes]
+    }
+
+    #[test]
+    fn test_compile_all_chart_kinds_to_pdf_svg_png() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        for spec in all_chart_specs() {
+            let exporter = TypstExporter::new(&spec);
+            let pdf = exporter.render_pdf(&fonts).unwrap();
+            assert_eq!(&pdf[..5], b"%PDF-", "failed PDF for {:?}", spec.kind);
+
+            let svg = exporter.render_svg(&fonts).unwrap();
+            assert!(svg.contains("<svg"), "failed SVG for {:?}", spec.kind);
+
+            let png = exporter.render_png(&fonts).unwrap();
+            assert_eq!(
+                &png[..8],
+                b"\x89PNG\r\n\x1a\n",
+                "failed PNG for {:?}",
+                spec.kind
+            );
+        }
+    }
+
+    #[test]
+    fn test_compile_empty_fonts_fails() {
+        let spec = all_chart_specs().into_iter().next().unwrap();
+        let fonts = PlotFonts::new();
+        let exporter = TypstExporter::new(&spec);
+        assert!(exporter.render_pdf(&fonts).is_err());
+        assert!(exporter.render_svg(&fonts).is_err());
+        assert!(exporter.render_png(&fonts).is_err());
+    }
+
+    #[test]
+    fn test_compile_fragment_mode_and_pdf_a2b_dark_theme() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let spec = &all_chart_specs()[0];
+        let options = TypstOptions {
+            mode: TypstDocumentMode::Fragment,
+            theme: Theme::Dark,
+            pdf_standard: TypstPdfStandard::PdfA2b,
+            ..Default::default()
+        };
+        let pdf = TypstExporter::new(spec)
+            .with_options(options)
+            .render_pdf(&fonts)
+            .unwrap();
+        assert_eq!(&pdf[..5], b"%PDF-");
+    }
+
+    #[test]
+    fn test_compile_multi_plot_document() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let specs = all_chart_specs();
+        let figures: Vec<TypstFigure> = specs
+            .iter()
+            .enumerate()
+            .map(|(i, s)| {
+                TypstFigure::new(s)
+                    .with_caption(format!("Panel {} [summary]", i + 1))
+                    .with_label(format!("fig-{}", i + 1))
+            })
+            .collect();
+        let layout = TypstPageLayout {
+            page: TypstPageSize::A4,
+            columns: 2,
+            title: Some("SEGUL Summary Report".into()),
+            subtitle: Some("All 7 chart kinds".into()),
+            panel_labels: true,
+            ..Default::default()
+        };
+        let doc = TypstDocument::new(figures).with_layout(layout);
+        let pdf = doc.render_pdf(&fonts).unwrap();
+        assert_eq!(&pdf[..5], b"%PDF-");
+
+        let svg_pages = doc.render_svg_pages(&fonts).unwrap();
+        assert!(!svg_pages.is_empty());
+        assert!(svg_pages.iter().all(|s| s.contains("<svg")));
+
+        let merged_svg = doc.render_svg_merged(&fonts, 12.0).unwrap();
+        assert!(merged_svg.contains("<svg"));
+
+        let png_pages = doc.render_png_pages(&fonts).unwrap();
+        assert_eq!(png_pages.len(), svg_pages.len());
+        assert_eq!(&png_pages[0][..8], b"\x89PNG\r\n\x1a\n");
+
+        let dir = tempfile::TempDir::with_prefix("typst_doc").unwrap();
+        let out_pdf = dir.path().join("report.pdf");
+        doc.render(&out_pdf, &PlotFormat::Pdf, &fonts).unwrap();
+        assert!(out_pdf.is_file());
+    }
+
+    #[test]
+    fn test_compile_png_dimensions_match_style() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let spec = &all_chart_specs()[0];
+        let png = TypstExporter::new(spec).render_png(&fonts).unwrap();
+        // PNG IHDR stores big-endian width and height at byte offsets 16..24.
+        let width = u32::from_be_bytes(png[16..20].try_into().unwrap());
+        let height = u32::from_be_bytes(png[20..24].try_into().unwrap());
+        let expected_w = (spec.style.width as f32 * spec.style.png_scale).round() as u32;
+        let expected_h = (spec.style.height as f32 * spec.style.png_scale).round() as u32;
+        assert!((width as i32 - expected_w as i32).abs() <= 1);
+        assert!((height as i32 - expected_h as i32).abs() <= 1);
+    }
+}

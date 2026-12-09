@@ -1,14 +1,23 @@
-//! Fonts for PNG and PDF output.
+//! Fonts for PNG, PDF, and Typst output.
 //!
-//! SVG output names the generic `sans-serif` family and needs no fonts.
-//! PNG and PDF draw text with the fonts held here: font files supplied by
-//! the caller (for example, a font bundled with an app), the system fonts,
-//! or both. Fonts added by the caller take precedence over system fonts.
+//! Standalone SVG output via Plotters names the generic `sans-serif` family
+//! and needs no fonts. PNG, PDF, and Typst rendering draw text with the fonts
+//! held here: font files supplied by the caller (for example, a font bundled
+//! with an app), the system fonts, or both. Fonts added by the caller take
+//! precedence over system fonts.
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(feature = "typst")]
+use std::sync::OnceLock;
 
 use anyhow::{Context, Result, bail};
-use usvg::fontdb::{self, Database};
+use fontdb::{self, Database};
+#[cfg(feature = "typst")]
+use typst::foundations::Bytes;
+#[cfg(feature = "typst")]
+use typst::text::{Font, FontBook};
+#[cfg(feature = "typst")]
+use typst::utils::LazyHash;
 
 // Common sans-serif families, tried in order when only system fonts are loaded.
 const SYSTEM_SANS_SERIF: [&str; 7] = [
@@ -21,7 +30,14 @@ const SYSTEM_SANS_SERIF: [&str; 7] = [
     "Roboto",
 ];
 
-/// Fonts used to draw text in PNG and PDF plots.
+#[cfg(feature = "typst")]
+#[derive(Debug)]
+pub(crate) struct TypstFontSet {
+    pub(crate) book: LazyHash<FontBook>,
+    pub(crate) fonts: Vec<Font>,
+}
+
+/// Fonts used to draw text in PNG, PDF, and Typst plots.
 ///
 /// # Example
 /// ```rust
@@ -38,6 +54,8 @@ pub struct PlotFonts {
     db: Arc<Database>,
     // Family used for the SVG's generic `sans-serif`.
     family: Option<String>,
+    #[cfg(feature = "typst")]
+    typst_cache: Arc<OnceLock<Arc<TypstFontSet>>>,
 }
 
 impl PlotFonts {
@@ -79,6 +97,10 @@ impl PlotFonts {
                     db.set_sans_serif_family(family.as_str());
                     self.family = Some(family);
                 }
+                #[cfg(feature = "typst")]
+                {
+                    self.typst_cache = Arc::new(OnceLock::new());
+                }
                 Ok(())
             }
             None => bail!("Failed reading font data. Use a TrueType or OpenType font"),
@@ -113,6 +135,10 @@ impl PlotFonts {
             }
             self.family = family;
         }
+        #[cfg(feature = "typst")]
+        {
+            self.typst_cache = Arc::new(OnceLock::new());
+        }
     }
 
     pub fn is_empty(&self) -> bool {
@@ -124,6 +150,7 @@ impl PlotFonts {
         self.family.as_deref()
     }
 
+    #[cfg(feature = "render")]
     pub(crate) fn svg_options(&self) -> Result<usvg::Options<'static>> {
         let Some(family) = &self.family else {
             bail!("No fonts available for plot text. Add a font file or the system fonts");
@@ -134,6 +161,112 @@ impl PlotFonts {
             ..Default::default()
         })
     }
+
+    #[cfg(feature = "typst")]
+    pub(crate) fn typst_fonts(&self, requested_family: Option<&str>) -> Result<Arc<TypstFontSet>> {
+        let matches_default = requested_family.is_none()
+            || requested_family
+                .zip(self.family.as_deref())
+                .is_some_and(|(req, def)| req.eq_ignore_ascii_case(def));
+        if matches_default {
+            if let Some(cached) = self.typst_cache.get() {
+                return Ok(Arc::clone(cached));
+            }
+            let built = Arc::new(self.build_typst_fonts(requested_family)?);
+            let _ = self.typst_cache.set(Arc::clone(&built));
+            return Ok(built);
+        }
+        Ok(Arc::new(self.build_typst_fonts(requested_family)?))
+    }
+
+    #[cfg(feature = "typst")]
+    fn build_typst_fonts(&self, requested_family: Option<&str>) -> Result<TypstFontSet> {
+        let mut selected = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for face in self.db.faces() {
+            if matches!(face.source, fontdb::Source::Binary(_)) {
+                push_unique_id(&mut selected, &mut seen, face.id);
+            }
+        }
+        if let Some(req) = requested_family {
+            for face in self.db.faces() {
+                if face_has_family(face, req) {
+                    push_unique_id(&mut selected, &mut seen, face.id);
+                }
+            }
+        }
+        if let Some(def) = &self.family {
+            for face in self.db.faces() {
+                if face_has_family(face, def) {
+                    push_unique_id(&mut selected, &mut seen, face.id);
+                }
+            }
+        }
+        if let Some(fallback) = SYSTEM_SANS_SERIF
+            .iter()
+            .find(|name| has_family(&self.db, name))
+        {
+            for face in self.db.faces() {
+                if face_has_family(face, fallback) {
+                    push_unique_id(&mut selected, &mut seen, face.id);
+                }
+            }
+        }
+        if selected.is_empty()
+            && let Some(first_family) = self
+                .db
+                .faces()
+                .next()
+                .and_then(|f| f.families.first())
+                .map(|(n, _)| n.as_str())
+        {
+            for face in self.db.faces() {
+                if face_has_family(face, first_family) {
+                    push_unique_id(&mut selected, &mut seen, face.id);
+                }
+            }
+        }
+
+        let mut book = FontBook::new();
+        let mut fonts = Vec::new();
+        for id in selected {
+            self.db.with_face_data(id, |data, face_index| {
+                let bytes = Bytes::new(data.to_vec());
+                if let Some(font) = Font::new(bytes, face_index) {
+                    book.push(font.info().clone());
+                    fonts.push(font);
+                }
+            });
+        }
+
+        if fonts.is_empty() {
+            bail!("No fonts available for plot text. Add a font file or the system fonts");
+        }
+
+        Ok(TypstFontSet {
+            book: LazyHash::new(book),
+            fonts,
+        })
+    }
+}
+
+#[cfg(feature = "typst")]
+fn push_unique_id(
+    selected: &mut Vec<fontdb::ID>,
+    seen: &mut std::collections::HashSet<fontdb::ID>,
+    id: fontdb::ID,
+) {
+    if seen.insert(id) {
+        selected.push(id);
+    }
+}
+
+#[cfg(feature = "typst")]
+fn face_has_family(face: &fontdb::FaceInfo, name: &str) -> bool {
+    face.families
+        .iter()
+        .any(|(family, _)| family.eq_ignore_ascii_case(name))
 }
 
 fn has_family(db: &Database, name: &str) -> bool {
@@ -150,7 +283,10 @@ mod test {
         let fonts = PlotFonts::new();
         assert!(fonts.is_empty());
         assert!(fonts.family().is_none());
+        #[cfg(feature = "render")]
         assert!(fonts.svg_options().is_err());
+        #[cfg(feature = "typst")]
+        assert!(fonts.typst_fonts(None).is_err());
     }
 
     #[test]
@@ -163,7 +299,10 @@ mod test {
         let fonts = PlotFonts::system();
         if !fonts.is_empty() {
             assert!(fonts.family().is_some());
+            #[cfg(feature = "render")]
             assert!(fonts.svg_options().is_ok());
+            #[cfg(feature = "typst")]
+            assert!(!fonts.typst_fonts(None).unwrap().fonts.is_empty());
         }
     }
 }

@@ -4,17 +4,26 @@ version.workspace = true
 authors.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "Renderer-agnostic chart specifications, SVG/PNG/PDF rendering, and accessible color palettes"
+description = "Renderer-agnostic chart specifications, SVG/PNG/PDF/Typst rendering, and accessible color palettes"
 homepage.workspace = true
 repository.workspace = true
 readme = "README.md"
-keywords = ["plotting", "charts", "color", "svg", "wcag"]
+keywords = ["plotting", "charts", "color", "svg", "typst"]
 categories = ["visualization", "graphics"]
 
 [features]
 default = ["render"]
-render = ["dep:plotters", "dep:resvg", "dep:usvg", "dep:log"]
+render = ["dep:plotters", "dep:resvg", "dep:usvg", "dep:fontdb", "dep:log"]
 pdf = ["render", "dep:svg2pdf"]
+typst = [
+    "dep:typst",
+    "dep:typst-layout",
+    "dep:typst-pdf",
+    "dep:typst-svg",
+    "dep:typst-render",
+    "dep:fontdb",
+    "dep:log",
+]
 
 [dependencies]
 anyhow.workspace = true
@@ -26,6 +35,12 @@ plotters = { workspace = true, optional = true }
 resvg = { workspace = true, optional = true }
 usvg = { workspace = true, optional = true }
 svg2pdf = { workspace = true, optional = true }
+fontdb = { workspace = true, optional = true }
+typst = { workspace = true, optional = true }
+typst-layout = { workspace = true, optional = true }
+typst-pdf = { workspace = true, optional = true }
+typst-svg = { workspace = true, optional = true }
+typst-render = { workspace = true, optional = true }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -48,10 +48,11 @@ pub enum PlotFormat {
     Svg,
     Png,
     Pdf,
+    Typst,
 }
 
 impl PlotFormat {
-    /// Infer the plot format from a file extension (svg, png, or pdf).
+    /// Infer the plot format from a file extension (svg, png, pdf, or typ).
     pub fn from_path(path: &Path) -> Result<Self> {
         let ext = path
             .extension()
@@ -67,7 +68,13 @@ impl PlotFormat {
             Self::Svg => "svg",
             Self::Png => "png",
             Self::Pdf => "pdf",
+            Self::Typst => "typ",
         }
+    }
+
+    /// Whether the default rendering backend needs loaded fonts for this format.
+    pub fn needs_fonts(&self) -> bool {
+        PlotBackend::default().needs_fonts(self)
     }
 }
 
@@ -85,7 +92,49 @@ impl std::str::FromStr for PlotFormat {
             "svg" => Ok(Self::Svg),
             "png" => Ok(Self::Png),
             "pdf" => Ok(Self::Pdf),
-            _ => bail!("Unsupported plot format '{}'. Use svg, png, or pdf", s),
+            "typ" | "typst" => Ok(Self::Typst),
+            _ => bail!("Unsupported plot format '{}'. Use svg, png, pdf, or typ", s),
+        }
+    }
+}
+
+/// Rendering engine used to produce chart outputs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum PlotBackend {
+    #[cfg_attr(any(feature = "render", not(feature = "typst")), default)]
+    Plotters,
+    #[cfg_attr(all(not(feature = "render"), feature = "typst"), default)]
+    Typst,
+}
+
+impl PlotBackend {
+    /// Whether this backend requires loaded fonts when rendering `format`.
+    pub fn needs_fonts(&self, format: &PlotFormat) -> bool {
+        !matches!(
+            (self, format),
+            (_, PlotFormat::Typst) | (Self::Plotters, PlotFormat::Svg)
+        )
+    }
+}
+
+impl std::fmt::Display for PlotBackend {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        match self {
+            Self::Plotters => write!(f, "plotters"),
+            Self::Typst => write!(f, "typst"),
+        }
+    }
+}
+
+impl std::str::FromStr for PlotBackend {
+    type Err = anyhow::Error;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s {
+            "plotters" => Ok(Self::Plotters),
+            "typst" => Ok(Self::Typst),
+            _ => bail!("Unsupported plot backend '{}'. Use plotters or typst", s),
         }
     }
 }
@@ -519,7 +568,33 @@ mod test {
             PlotFormat::from_path(Path::new("a/plot.PDF")).unwrap(),
             PlotFormat::Pdf
         );
+        assert_eq!(
+            PlotFormat::from_path(Path::new("a/plot.TYP")).unwrap(),
+            PlotFormat::Typst
+        );
+        assert_eq!("typ".parse::<PlotFormat>().unwrap(), PlotFormat::Typst);
+        assert_eq!("typst".parse::<PlotFormat>().unwrap(), PlotFormat::Typst);
+        assert_eq!(PlotFormat::Typst.extension(), "typ");
+        assert!(!PlotFormat::Typst.needs_fonts());
         assert!(PlotFormat::from_path(Path::new("plot.jpg")).is_err());
+    }
+
+    #[test]
+    fn test_plot_backend() {
+        assert_eq!(
+            "plotters".parse::<PlotBackend>().unwrap(),
+            PlotBackend::Plotters
+        );
+        assert_eq!("typst".parse::<PlotBackend>().unwrap(), PlotBackend::Typst);
+        assert!("unknown".parse::<PlotBackend>().is_err());
+        assert!(!PlotBackend::Plotters.needs_fonts(&PlotFormat::Svg));
+        assert!(!PlotBackend::Plotters.needs_fonts(&PlotFormat::Typst));
+        assert!(PlotBackend::Plotters.needs_fonts(&PlotFormat::Png));
+        assert!(PlotBackend::Plotters.needs_fonts(&PlotFormat::Pdf));
+        assert!(!PlotBackend::Typst.needs_fonts(&PlotFormat::Typst));
+        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Svg));
+        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Png));
+        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Pdf));
     }
 
     #[test]
