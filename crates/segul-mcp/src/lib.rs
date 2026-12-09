@@ -29,8 +29,8 @@ pub fn run_stdio_server(config: McpConfig) -> Result<()> {
     let stdin = io::stdin();
     if stdin.is_terminal() {
         eprintln!(
-            "segul mcp is a stdio MCP server (waiting for JSON-RPC messages on stdin; press Ctrl+C to exit).\n\
-             You do not normally run this in a terminal—register it in your AI client so the client launches it automatically.\n\
+            "segul mcp is a stdio MCP server.\n\
+             You do not normally run this in a terminal. nstead, register it with your AI client, which will launch it automatically. (press Ctrl+C to exit).\n\
              Tip: run `segul mcp check ...` to test mounts or `segul mcp config --client <client> ...` to generate client config."
         );
     }
