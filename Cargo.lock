@@ -5148,6 +5148,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "svg2pdf",
+ "sysinfo",
  "tempfile",
  "tokio",
  "usvg",

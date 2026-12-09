@@ -16,13 +16,16 @@ pub mod workflow;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use sysinfo::{CpuRefreshKind, System};
 
+use crate::compute::ComputeDeviceInfo;
 use crate::helper::utils;
 
 pub use checksum::ChecksumMode;
@@ -31,7 +34,7 @@ pub use spec::{TaskKind, TaskParameters};
 pub use stats::ReportStatistics;
 
 /// Current schema version for the unified `report.json` envelope.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Default file name of the unified JSON report.
 pub const DEFAULT_REPORT_NAME: &str = "report.json";
@@ -95,21 +98,92 @@ impl Default for FrontendInfo {
 }
 
 /// Host platform summary recorded for reproducibility.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Hardware fields are optional: they are left out when the system does not
+/// report them, such as in some mobile sandboxes, and in reports older than
+/// schema v3.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PlatformInfo {
     pub os: String,
     pub arch: String,
+    /// Threads used by the run.
     pub threads: usize,
+    /// Operating system name and version, such as `Linux (Ubuntu 26.04)`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub os_version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kernel_version: Option<String>,
+    /// Target triple of the SEGUL build, such as `x86_64-unknown-linux-gnu`.
+    #[serde(default)]
+    pub target: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_model: Option<String>,
+    /// Physical CPU cores in the machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cpu_cores: Option<usize>,
+    /// Total memory in bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_bytes: Option<u64>,
+    /// Whether the task ran its computation on a GPU.
+    #[serde(default)]
+    pub gpu_accelerated: bool,
+    /// GPU runtime backend (`wgpu`, `cuda`, or `hip`) when GPU-accelerated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_backend: Option<String>,
+    /// GPU name when GPU-accelerated.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_model: Option<String>,
 }
 
 impl PlatformInfo {
+    /// Platform of the running process, without GPU details.
     pub fn current() -> Self {
-        Self {
-            os: std::env::consts::OS.to_string(),
-            arch: std::env::consts::ARCH.to_string(),
-            threads: rayon::current_num_threads(),
+        let mut info = host_platform().clone();
+        info.threads = rayon::current_num_threads();
+        info
+    }
+
+    /// Record the compute device a task used.
+    pub fn set_compute_device(&mut self, device: &ComputeDeviceInfo) {
+        self.gpu_accelerated = device.is_gpu;
+        if device.is_gpu {
+            self.gpu_backend = Some(device.backend.clone());
+            self.gpu_model = Some(device.name.clone());
+        } else {
+            self.gpu_backend = None;
+            self.gpu_model = None;
         }
     }
+}
+
+/// Hardware details that do not change while the process runs, read once.
+fn host_platform() -> &'static PlatformInfo {
+    static HOST: OnceLock<PlatformInfo> = OnceLock::new();
+    HOST.get_or_init(|| {
+        let mut sys = System::new();
+        sys.refresh_cpu_list(CpuRefreshKind::nothing());
+        sys.refresh_memory();
+        let cpu_model = sys
+            .cpus()
+            .first()
+            .map(|cpu| cpu.brand().trim().to_string())
+            .filter(|brand| !brand.is_empty());
+        let memory_bytes = Some(sys.total_memory()).filter(|bytes| *bytes > 0);
+        PlatformInfo {
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            threads: 0,
+            os_version: System::long_os_version().filter(|v| !v.trim().is_empty()),
+            kernel_version: System::kernel_version().filter(|v| !v.trim().is_empty()),
+            target: env!("SEGUL_BUILD_TARGET").to_string(),
+            cpu_model,
+            cpu_cores: System::physical_core_count().filter(|cores| *cores > 0),
+            memory_bytes,
+            gpu_accelerated: false,
+            gpu_backend: None,
+            gpu_model: None,
+        }
+    })
 }
 
 /// How primary inputs were supplied by the user.
@@ -223,7 +297,7 @@ pub struct RunMetadata {
     pub parent_reports: Vec<ParentReportRef>,
 }
 
-/// Unified Schema v2 JSON report emitted by every SEGUL operation.
+/// Unified Schema v3 JSON report emitted by every SEGUL operation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
     pub schema_version: u32,
@@ -237,14 +311,14 @@ pub struct RunReport {
 }
 
 impl RunReport {
-    /// Load a v2 `RunReport` from disk.
+    /// Load a `RunReport` (schema v2 or later) from disk.
     pub fn from_path(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("Failed reading {}", path.display()))?;
         Self::from_json(&text).with_context(|| format!("Failed parsing {}", path.display()))
     }
 
-    /// Parse a v2 `RunReport` from a JSON string.
+    /// Parse a `RunReport` (schema v2 or later) from a JSON string.
     pub fn from_json(json: &str) -> Result<Self> {
         let report: Self = serde_json::from_str(json)?;
         if report.schema_version < 2 {
@@ -315,7 +389,7 @@ impl RunReport {
         Ok(())
     }
 
-    /// Check whether `path` is a v2 `RunReport` JSON file.
+    /// Check whether `path` is a `RunReport` JSON file (schema v2 or later).
     pub fn is_run_report_file(path: &Path) -> bool {
         Self::from_path(path).is_ok()
     }
@@ -333,6 +407,7 @@ pub struct RunReportBuilder {
     output_dir: PathBuf,
     outputs: Vec<(String, PathBuf)>,
     statistics: Option<Value>,
+    compute_device: Option<ComputeDeviceInfo>,
 }
 
 impl RunReportBuilder {
@@ -347,6 +422,7 @@ impl RunReportBuilder {
             output_dir: PathBuf::from("."),
             outputs: Vec::new(),
             statistics: None,
+            compute_device: None,
         }
     }
 
@@ -391,6 +467,13 @@ impl RunReportBuilder {
 
     pub fn statistics_value(mut self, stats: Value) -> Self {
         self.statistics = Some(stats);
+        self
+    }
+
+    /// Record the compute device the task used, so the report shows whether
+    /// it ran on a GPU.
+    pub fn compute_device(mut self, device: &ComputeDeviceInfo) -> Self {
+        self.compute_device = Some(device.clone());
         self
     }
 
@@ -473,12 +556,16 @@ impl RunReportBuilder {
             output_dir: paths::to_posix_string(&self.output_dir),
             files: output_records,
         };
+        let mut platform = PlatformInfo::current();
+        if let Some(device) = &self.compute_device {
+            platform.set_compute_device(device);
+        }
         let run = RunMetadata {
             segul_core_version: utils::get_crate_version(),
             frontend: self.ctx.frontend,
             timestamp_utc,
             elapsed_ms,
-            platform: PlatformInfo::current(),
+            platform,
             checksum_mode: self.ctx.checksum_mode,
             checksum_algorithm: self.ctx.checksum_mode.algorithm_name().map(str::to_string),
             parent_reports,
@@ -613,4 +700,101 @@ fn walk_files(dir: &Path) -> Vec<PathBuf> {
         .filter(|e| e.file_type().is_file())
         .map(|e| e.into_path())
         .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    fn report_json(version: u32, platform: &str) -> String {
+        format!(
+            r#"{{
+                "schema_version": {version},
+                "kind": "align.summary",
+                "run": {{
+                    "segul_core_version": "0.25.0",
+                    "frontend": {{ "name": "segul-cli", "version": "0.25.0" }},
+                    "timestamp_utc": "2026-12-09T18:00:00Z",
+                    "elapsed_ms": 10,
+                    "platform": {platform},
+                    "checksum_mode": "none"
+                }},
+                "inputs": {{ "source_mode": "files", "base_dir": ".", "primary": [] }},
+                "parameters": {{}},
+                "outputs": {{ "output_dir": "out", "files": [] }},
+                "statistics": {{ "total": 1 }}
+            }}"#
+        )
+    }
+
+    #[test]
+    fn test_current_platform_records_host() {
+        let info = PlatformInfo::current();
+        assert!(!info.target.is_empty());
+        assert!(info.threads >= 1);
+        assert!(!info.gpu_accelerated);
+        assert!(info.gpu_model.is_none());
+        if cfg!(any(target_os = "linux", target_os = "macos")) {
+            assert!(info.memory_bytes.is_some_and(|bytes| bytes > 0));
+            assert!(info.cpu_cores.is_some_and(|cores| cores >= 1));
+        }
+    }
+
+    #[test]
+    fn test_v2_report_without_hardware_reads() {
+        let platform = r#"{ "os": "linux", "arch": "x86_64", "threads": 8 }"#;
+        let json = report_json(2, platform);
+        let report = RunReport::from_json(&json).unwrap();
+        assert_eq!(report.schema_version, 2);
+        let info = &report.run.platform;
+        assert_eq!(info.threads, 8);
+        assert!(info.target.is_empty());
+        assert!(info.cpu_model.is_none());
+        assert!(info.memory_bytes.is_none());
+        assert!(!info.gpu_accelerated);
+        let stats: Value = compat::parse_report_payload(&json).unwrap();
+        assert_eq!(stats["total"], 1);
+    }
+
+    #[test]
+    fn test_compute_device_sets_gpu_fields() {
+        let mut info = PlatformInfo::current();
+        info.set_compute_device(&ComputeDeviceInfo {
+            backend: String::from("wgpu"),
+            name: String::from("Test GPU"),
+            is_gpu: true,
+        });
+        assert!(info.gpu_accelerated);
+        assert_eq!(info.gpu_backend.as_deref(), Some("wgpu"));
+        assert_eq!(info.gpu_model.as_deref(), Some("Test GPU"));
+
+        info.set_compute_device(&ComputeDeviceInfo {
+            backend: String::from("cpu"),
+            name: String::from("CPU (rayon)"),
+            is_gpu: false,
+        });
+        assert!(!info.gpu_accelerated);
+        assert!(info.gpu_backend.is_none());
+        assert!(info.gpu_model.is_none());
+        let json = serde_json::to_value(&info).unwrap();
+        assert!(json.get("gpu_model").is_none());
+        assert_eq!(json["gpu_accelerated"], false);
+    }
+
+    #[test]
+    fn test_new_report_uses_current_schema() {
+        let dir = std::env::temp_dir().join("segul-report-schema-test");
+        let report = RunReportBuilder::new(TaskKind::AlignSummary, &ReportContext::default())
+            .outputs(&dir, Vec::<(String, PathBuf)>::new())
+            .compute_device(&ComputeDeviceInfo {
+                backend: String::from("cuda"),
+                name: String::from("Test GPU"),
+                is_gpu: true,
+            })
+            .build()
+            .unwrap();
+        assert_eq!(report.schema_version, SCHEMA_VERSION);
+        assert_eq!(SCHEMA_VERSION, 3);
+        assert_eq!(report.run.platform.gpu_backend.as_deref(), Some("cuda"));
+    }
 }

@@ -61,8 +61,13 @@ reqwest = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 sha2.workspace = true
+sysinfo.workspace = true
 oxttl = { workspace = true, optional = true }
 oxrdf = { workspace = true, optional = true }
+
+# Avoid APIs that the Mac App Store and iOS sandbox reject.
+[target.'cfg(target_vendor = "apple")'.dependencies]
+sysinfo = { workspace = true, features = ["apple-app-store"] }
 
 [dev-dependencies]
 tempfile.workspace = true

@@ -97,7 +97,7 @@ impl Format {
 }
 
 impl SummaryData {
-    /// Read a unified v2 `report.json` or legacy alignment, distance, or contig report.
+    /// Read a unified `report.json` or legacy alignment, distance, or contig report.
     pub(super) fn from_path(path: &Path) -> Result<Self> {
         let text = fs::read_to_string(path)
             .with_context(|| format!("Failed reading {}", path.display()))?;

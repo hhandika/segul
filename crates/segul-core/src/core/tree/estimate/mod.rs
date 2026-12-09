@@ -418,6 +418,7 @@ impl<'a> TreeEstimation<'a> {
             Some(
                 RunReportBuilder::new(TaskKind::TreeInfer, &self.report_context)
                     .primary_inputs(&sorted)
+                    .compute_device(&self.compute.device_info())
                     .parameters(&params)?,
             )
         } else {

@@ -29,7 +29,7 @@ fn test_cli_checksum_verify_and_run_rerun() {
     let report_path = out1.join("report.json");
     assert!(report_path.is_file());
     let r1 = RunReport::from_path(&report_path).unwrap();
-    assert_eq!(r1.schema_version, 2);
+    assert_eq!(r1.schema_version, segul_core::report::SCHEMA_VERSION);
     assert!(r1.inputs.primary.iter().all(|f| f.sha256.is_some()));
     assert!(r1.outputs.files.iter().all(|f| f.sha256.is_some()));
 

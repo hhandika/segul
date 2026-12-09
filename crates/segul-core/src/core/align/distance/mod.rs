@@ -263,6 +263,7 @@ impl<'a> AlignmentDistance<'a> {
         let report_builder = RunReportBuilder::new(TaskKind::AlignDistance, &self.report_context)
             .primary_inputs(files)
             .auxiliary_inputs(aux)
+            .compute_device(&self.compute.device_info())
             .parameters(&params)
             .expect("Failed serializing distance parameters");
         let report_path = report_path(self.output_dir, prefix);

@@ -12,7 +12,9 @@ use segul_core::report::paths::{
 };
 use segul_core::report::spec::AlignConcatParams;
 use segul_core::report::verify::{FileVerifyStatus, VerifyScope, verify_report};
-use segul_core::report::{FrontendInfo, ReportContext, TaskKind, write_task_report};
+use segul_core::report::{
+    FrontendInfo, ReportContext, SCHEMA_VERSION, TaskKind, write_task_report,
+};
 
 #[test]
 fn test_portable_posix_paths() {
@@ -66,7 +68,7 @@ fn test_sha256_and_synthetic_verify_statuses() {
         None,
     )
     .unwrap();
-    assert_eq!(report.schema_version, 2);
+    assert_eq!(report.schema_version, SCHEMA_VERSION);
     assert!(report.inputs.primary[0].sha256.is_some());
     assert!(
         report
@@ -170,7 +172,7 @@ fn test_align_summary_v2_and_v1_compat_and_rerun() {
     let rpath = result.report;
     assert!(rpath.ends_with("report.json"));
     let v2 = RunReport::from_path(&rpath).unwrap();
-    assert_eq!(v2.schema_version, 2);
+    assert_eq!(v2.schema_version, SCHEMA_VERSION);
     assert_eq!(v2.kind, TaskKind::AlignSummary);
     assert_eq!(v2.run.checksum_mode, ChecksumMode::All);
     assert!(v2.inputs.primary.iter().all(|f| f.sha256.is_some()));

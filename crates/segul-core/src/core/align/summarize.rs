@@ -292,7 +292,7 @@ mod test {
         let written = summary.summarize_all(&files, Some("test"));
         assert_eq!(written.report, output.path().join("test_report.json"));
         let run = RunReport::from_path(&written.report).unwrap();
-        assert_eq!(run.schema_version, 2);
+        assert_eq!(run.schema_version, crate::report::SCHEMA_VERSION);
         assert_eq!(run.kind, TaskKind::AlignSummary);
         assert_eq!(run.inputs.primary.len(), 3);
         assert_eq!(run.outputs.files.len(), 3);

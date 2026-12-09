@@ -409,7 +409,7 @@ impl<'a> TreeDistance<'a> {
         Ok(files_out)
     }
 
-    /// Compute tree distances for `files`, write outputs, and emit a Schema v2 `report.json`.
+    /// Compute tree distances for `files`, write outputs, and emit a unified `report.json`.
     pub fn compute_with_report(
         &self,
         files: &[PathBuf],
@@ -488,7 +488,8 @@ impl<'a> TreeDistance<'a> {
 
         let report_builder = if write_report {
             let mut b = RunReportBuilder::new(TaskKind::TreeDistance, &self.report_context)
-                .primary_inputs(&sorted);
+                .primary_inputs(&sorted)
+                .compute_device(&self.compute.device_info());
             if let Some(ref target_path) = self.options.target_tree {
                 b = b.auxiliary_inputs([("target", target_path.clone())]);
             } else if !sorted_against.is_empty() {

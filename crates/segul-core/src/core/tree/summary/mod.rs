@@ -753,7 +753,7 @@ impl<'a> TreeSummarization<'a> {
         Ok(files_out)
     }
 
-    /// Summarize `files` into `output` and write a unified Schema v2 `report.json`.
+    /// Summarize `files` into `output` and write a unified `report.json`.
     pub fn summarize_with_report(
         &self,
         files: &[PathBuf],
