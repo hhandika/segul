@@ -1658,8 +1658,8 @@ mod tests {
 
         let fastq1 = b"@r1\nAC\n+\nII\n".to_vec();
         let fastq2 = b"@r2\nGT\n+\nII\n".to_vec();
-        let md5_1 = format!("{:x}", Md5::digest(&fastq1));
-        let md5_2 = format!("{:x}", Md5::digest(&fastq2));
+        let md5_1 = crate::report::checksum::hex_lower(&Md5::digest(&fastq1));
+        let md5_2 = crate::report::checksum::hex_lower(&Md5::digest(&fastq2));
 
         let mut gz_buf = Vec::new();
         {
@@ -1899,7 +1899,7 @@ mod tests {
             enc.finish().unwrap();
         }
         assert!(gz_buf.len() >= 8 * 1024 * 1024);
-        let expected_md5 = format!("{:x}", Md5::digest(&gz_buf));
+        let expected_md5 = crate::report::checksum::hex_lower(&Md5::digest(&gz_buf));
         let md5_txt = format!("{expected_md5}  ./GCA_001.fna.gz\n");
         let gz_len = gz_buf.len();
 

@@ -80,7 +80,7 @@ pub fn chart_from_ttl(ttl: &str, release: &str, data_url: &str, retrieved: &str)
             license: license_name(&license_url),
             license_url,
             retrieved: retrieved.to_string(),
-            sha256: format!("{:x}", Sha256::digest(ttl.as_bytes())),
+            sha256: crate::report::checksum::hex_lower(&Sha256::digest(ttl.as_bytes())),
         },
         citation,
         intervals,

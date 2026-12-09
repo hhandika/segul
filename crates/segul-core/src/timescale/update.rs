@@ -134,7 +134,7 @@ fn current_version(cache_dir: &Path) -> Option<ChartVersion> {
 }
 
 fn client() -> Result<Client> {
-    Ok(Client::builder()
+    Ok(crate::core::download::client::http_client_builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(TIMEOUT)
         .user_agent(concat!("segul-core/", env!("CARGO_PKG_VERSION")))

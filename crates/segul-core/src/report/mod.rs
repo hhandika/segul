@@ -160,24 +160,35 @@ impl PlatformInfo {
 fn host_platform() -> &'static PlatformInfo {
     static HOST: OnceLock<PlatformInfo> = OnceLock::new();
     HOST.get_or_init(|| {
-        let mut sys = System::new();
-        sys.refresh_cpu_list(CpuRefreshKind::nothing());
-        sys.refresh_memory();
-        let cpu_model = sys
-            .cpus()
-            .first()
-            .map(|cpu| cpu.brand().trim().to_string())
-            .filter(|brand| !brand.is_empty());
-        let memory_bytes = Some(sys.total_memory()).filter(|bytes| *bytes > 0);
+        let (cpu_model, memory_bytes) = match System::new() {
+            Ok(mut sys) => {
+                sys.refresh_cpu_list(CpuRefreshKind::nothing());
+                sys.refresh_memory();
+                let cpu_model = sys
+                    .cpus()
+                    .first()
+                    .map(|cpu| cpu.brand().trim().to_string())
+                    .filter(|brand| !brand.is_empty());
+                let memory_bytes = Some(sys.total_memory()).filter(|bytes| *bytes > 0);
+                (cpu_model, memory_bytes)
+            }
+            Err(_) => (None, None),
+        };
         PlatformInfo {
             os: std::env::consts::OS.to_string(),
             arch: std::env::consts::ARCH.to_string(),
             threads: 0,
-            os_version: System::long_os_version().filter(|v| !v.trim().is_empty()),
-            kernel_version: System::kernel_version().filter(|v| !v.trim().is_empty()),
+            os_version: System::long_os_version()
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
+            kernel_version: System::kernel_version()
+                .ok()
+                .filter(|v| !v.trim().is_empty()),
             target: env!("SEGUL_BUILD_TARGET").to_string(),
             cpu_model,
-            cpu_cores: System::physical_core_count().filter(|cores| *cores > 0),
+            cpu_cores: System::physical_core_count()
+                .ok()
+                .filter(|cores| *cores > 0),
             memory_bytes,
             gpu_accelerated: false,
             gpu_backend: None,

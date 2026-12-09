@@ -139,6 +139,34 @@ pub fn is_archive_url(url: &Url) -> bool {
     host.ends_with(".ncbi.nlm.nih.gov") || host.ends_with(".ebi.ac.uk")
 }
 
+/// Builds a `reqwest::ClientBuilder` using `rustls` with the `ring` crypto provider.
+///
+/// Installs `ring` as the process-default `rustls` provider if none is set yet.
+/// On Android, configures `webpki-roots` directly so HTTPS works without
+/// `rustls-platform-verifier` JNI initialization.
+// Intentionally use `ring` over `aws-lc-rs` so cross-platform Flutter and
+// musl builds do not need NASM or `clang-cl`.
+#[allow(deprecated)]
+pub(crate) fn http_client_builder() -> reqwest::ClientBuilder {
+    let _ = rustls::crypto::ring::default_provider().install_default();
+    let builder = Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.extend(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+        let mut tls = rustls::ClientConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("Failed configuring TLS protocol versions")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        tls.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        builder.tls_backend_preconfigured(tls)
+    };
+    builder
+}
+
 /// Pooled HTTPS client with retry, `Range` resume, and work-stealing byte-range support.
 pub struct ArchiveClient {
     http: Client,
@@ -184,7 +212,7 @@ impl ArchiveClient {
         is_allowed: Arc<dyn Fn(&Url) -> bool + Send + Sync>,
         retry_base_delay: Duration,
     ) -> Result<Self> {
-        let http = Client::builder()
+        let http = http_client_builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(CONNECT_TIMEOUT)
             .pool_max_idle_per_host(POOL_MAX_IDLE_PER_HOST)
@@ -566,7 +594,7 @@ impl ArchiveClient {
 
             let md5 = match (options.compute_md5, hasher) {
                 (false, _) => None,
-                (true, Some(h)) => Some(format!("{:x}", h.finalize())),
+                (true, Some(h)) => Some(crate::report::checksum::hex_lower(&h.finalize())),
                 (true, None) => Some(
                     compute_file_md5(dest, cancel)
                         .await
@@ -810,7 +838,7 @@ pub async fn compute_file_md5(path: &Path, cancel: &CancelSignal) -> Result<Stri
             }
             hasher.update(&buf[..n]);
         }
-        Ok(format!("{:x}", hasher.finalize()))
+        Ok(crate::report::checksum::hex_lower(&hasher.finalize()))
     })
     .await?
 }
@@ -1169,7 +1197,7 @@ mod tests {
     #[tokio::test]
     async fn test_range_resume_and_md5() {
         let payload: Vec<u8> = (0..120_000).map(|i| (i % 251) as u8).collect();
-        let expected_md5 = format!("{:x}", Md5::digest(&payload));
+        let expected_md5 = crate::report::checksum::hex_lower(&Md5::digest(&payload));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1255,7 +1283,7 @@ mod tests {
     #[tokio::test]
     async fn test_parallel_four_ranges_download() {
         let payload: Vec<u8> = (0..9_000_000).map(|i| (i % 241) as u8).collect();
-        let expected_md5 = format!("{:x}", Md5::digest(&payload));
+        let expected_md5 = crate::report::checksum::hex_lower(&Md5::digest(&payload));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let range_gets = Arc::new(AtomicUsize::new(0));
@@ -1332,7 +1360,7 @@ mod tests {
     #[tokio::test]
     async fn test_work_stealing_recovers_mid_chunk_failure() {
         let payload: Vec<u8> = (0..9_000_000).map(|i| (i % 199) as u8).collect();
-        let expected_md5 = format!("{:x}", Md5::digest(&payload));
+        let expected_md5 = crate::report::checksum::hex_lower(&Md5::digest(&payload));
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = listener.local_addr().unwrap();
         let range_gets = Arc::new(AtomicUsize::new(0));

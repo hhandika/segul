@@ -21,7 +21,7 @@ maf = []
 tree = []
 plot = ["segul-plot/render"]
 pdf = ["plot", "segul-plot/pdf"]
-download = ["dep:reqwest", "dep:tokio", "dep:md-5"]
+download = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:md-5"]
 timescale-update = ["tree", "download", "dep:oxttl", "dep:oxrdf"]
 
 [dependencies]
@@ -54,6 +54,7 @@ zip.workspace = true
 alphanumeric-sort.workspace = true
 csv.workspace = true
 reqwest = { workspace = true, optional = true }
+rustls = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 sha2.workspace = true
@@ -64,6 +65,10 @@ oxrdf = { workspace = true, optional = true }
 # Avoid APIs that the Mac App Store and iOS sandbox reject.
 [target.'cfg(target_vendor = "apple")'.dependencies]
 sysinfo = { workspace = true, features = ["apple-app-store"] }
+
+# Avoid requiring rustls-platform-verifier Android JNI initialization.
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-roots.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
