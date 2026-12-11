@@ -43,7 +43,8 @@ use crate::core::tree::collapse::{CollapseMap, CollapseRule, collapse_mapped};
 use crate::core::tree::estimate::rooting::{reroot_midpoint_mapped, reroot_on_branch_mapped};
 use crate::core::tree::support::{SupportParts, is_support_label, node_support_parts};
 use crate::parser::tree::{
-    AnnotationValue, NodeId, ParseOptions, Rootedness, Tree, TreeFmt, TreeReader,
+    AnnotationValue, NodeId, ParseOptions, Rootedness, SupportSource, Tree, TreeFmt, TreeReader,
+    split_entries,
 };
 
 const HIDDEN: u32 = u32::MAX;
@@ -485,6 +486,37 @@ impl TreeView {
     /// Rule used to collapse weak branches, if any.
     pub fn collapse_rule(&self) -> Option<&CollapseRule> {
         self.collapsed.as_ref().map(|c| &c.rule)
+    }
+
+    /// Where support is read from, as set by [`TreeView::set_support_source`].
+    pub fn support_source(&self) -> &SupportSource {
+        self.tree.support_source()
+    }
+
+    /// Reads support from `source` in the tree, the tree as read, and the
+    /// tree before collapsing. A collapse by support is redone with the new
+    /// values, and dropped when they cannot collapse it. Returns how many
+    /// branches are collapsed.
+    pub fn set_support_source(&mut self, source: SupportSource) -> Result<usize> {
+        if self.tree.support_source() == &source {
+            return Ok(self.collapsed_count());
+        }
+        self.tree.set_support_source(source.clone());
+        if let Some(original) = self.original.as_mut() {
+            original.set_support_source(source.clone());
+        }
+        let Some(collapsed) = self.collapsed.as_mut() else {
+            return Ok(0);
+        };
+        collapsed.source.set_support_source(source);
+        let rule = collapsed.rule.clone();
+        match self.set_collapse(Some(rule)) {
+            Ok(count) => Ok(count),
+            Err(error) => {
+                self.set_collapse(None)?;
+                Err(error)
+            }
+        }
     }
 
     /// The tree before weak branches were collapsed, rerooted if the view
@@ -1072,9 +1104,9 @@ impl TreeLayer for AnnotationLayer {
         tree.node_annotations(id)
             .iter()
             .chain(tree.branch_annotations(id))
-            .flat_map(|a| a.entries.iter())
+            .flat_map(|a| split_entries(&a.entries))
             .find(|(k, _)| *k == self.key)
-            .map(|(_, v)| match v {
+            .map(|(_, v)| match &v {
                 AnnotationValue::Float(x) => LayerValue::Number(*x),
                 AnnotationValue::Int(x) => LayerValue::Number(*x as f64),
                 AnnotationValue::Str(s) => s
@@ -1124,14 +1156,40 @@ pub fn annotation_keys(tree: &Tree) -> Vec<String> {
     for id in tree.preorder() {
         let annotations = tree.node_annotations(id).iter();
         for annotation in annotations.chain(tree.branch_annotations(id)) {
-            for (key, _) in &annotation.entries {
-                if seen.insert(key.as_str()) {
-                    keys.push(key.clone());
+            for (key, _) in split_entries(&annotation.entries) {
+                if seen.insert(key.clone()) {
+                    keys.push(key);
                 }
             }
         }
     }
+    // Keys joined by `/` whose parts are keys of their own repeat them.
+    let combined: Vec<String> = keys
+        .iter()
+        .filter(|key| key.contains('/') && key.split('/').all(|part| seen.contains(part.trim())))
+        .cloned()
+        .collect();
+    keys.retain(|key| !combined.contains(key));
+    // IQ-TREE `label` holds the support the Support value already shows.
+    if label_gives_support(tree) {
+        keys.retain(|key| !key.eq_ignore_ascii_case("label"));
+    }
     keys
+}
+
+// Whether support comes from a numeric `label` annotation, as in IQ-TREE
+// concordance trees.
+fn label_gives_support(tree: &Tree) -> bool {
+    let reads_label = match tree.support_source() {
+        SupportSource::Auto => true,
+        SupportSource::Label => false,
+        SupportSource::Annotation(key) => key.eq_ignore_ascii_case("label"),
+    };
+    reads_label
+        && tree
+            .preorder()
+            .filter(|&id| !tree.is_leaf(id))
+            .any(|id| tree.annotation_number(id, "label").is_some())
 }
 
 #[cfg(test)]
@@ -1546,5 +1604,92 @@ mod test {
             crate::core::tree::overview::support_values(view.source_tree()).len(),
             2
         );
+    }
+
+    // Support of internal nodes other than the root, in preorder.
+    fn supports(tree: &Tree) -> Vec<Option<f64>> {
+        tree.preorder()
+            .filter(|&id| !tree.is_leaf(id) && !tree.is_root(id))
+            .map(|id| tree.support_value(id))
+            .collect()
+    }
+
+    fn concord(name: &str) -> Tree {
+        read_tree_at(&Path::new(TREES).join(name), TreeFmt::Auto, 0).expect("Failed reading tree")
+    }
+
+    #[test]
+    fn test_iqtree_label_support() {
+        let tree = concord("iqtree_concord.cf.tree.nex");
+        assert_eq!(supports(&tree), [None, Some(100.0), Some(40.0), Some(85.0)]);
+        // `label` is the support; combined keys repeat their parts.
+        let keys = annotation_keys(&tree);
+        assert_eq!(keys, ["gCF", "gDF1", "gDF2", "gDFP", "gCF_N"]);
+    }
+
+    #[test]
+    fn test_iqtree_split_keys() {
+        let tree = concord("iqtree_concord.cf.tree");
+        assert_eq!(supports(&tree), [None, Some(100.0), Some(40.0), Some(85.0)]);
+        assert_eq!(annotation_keys(&tree), ["BS", "gSF"]);
+        let layer = AnnotationLayer::new("gSF");
+        let clade = tree
+            .preorder()
+            .find(|&id| tree.annotation_number(id, "BS") == Some(100.0))
+            .expect("Failed finding clade");
+        assert_eq!(layer.value(&tree, clade), Some(LayerValue::Number(62.4)));
+    }
+
+    #[test]
+    fn test_support_sources() {
+        let tree = concord("iqtree_concord.cf.tree.nex");
+        let sources = crate::core::tree::support::support_sources(&tree);
+        assert_eq!(sources[0], SupportSource::Annotation("gCF".to_string()));
+        assert!(sources.contains(&SupportSource::Annotation("label".to_string())));
+        assert!(!sources.contains(&SupportSource::Label));
+        assert!(!sources.iter().any(|s| s.to_string().contains('/')));
+
+        let labelled = parse_tree_str("((A,B)90,(C,D)70);").unwrap();
+        let sources = crate::core::tree::support::support_sources(&labelled);
+        assert_eq!(sources, [SupportSource::Label]);
+    }
+
+    #[test]
+    fn test_set_support_source() {
+        let mut view = TreeView::new(concord("iqtree_concord.cf.tree.nex"));
+        view.set_support_source(SupportSource::Annotation("gCF".to_string()))
+            .unwrap();
+        assert_eq!(
+            supports(view.tree()),
+            [None, Some(62.44), Some(16.76), Some(25.45)]
+        );
+        // `label` is no longer the support, so it shows as its own value.
+        assert!(annotation_keys(view.tree()).contains(&"label".to_string()));
+        // Rerooting keeps the source.
+        let tip = view.tree().leaves().next().unwrap();
+        view.root_on(tip).unwrap();
+        assert!(matches!(view.support_source(), SupportSource::Annotation(k) if k == "gCF"));
+        assert!(view.restore_root());
+        assert!(matches!(view.support_source(), SupportSource::Annotation(k) if k == "gCF"));
+        // Node labels hold no support here.
+        view.set_support_source(SupportSource::Label).unwrap();
+        assert!(supports(view.tree()).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn test_support_source_text() {
+        assert_eq!(
+            "auto".parse::<SupportSource>().unwrap(),
+            SupportSource::Auto
+        );
+        assert_eq!(
+            "node-label".parse::<SupportSource>().unwrap(),
+            SupportSource::Label
+        );
+        assert_eq!(
+            "label".parse::<SupportSource>().unwrap(),
+            SupportSource::Annotation("label".to_string())
+        );
+        assert_eq!(SupportSource::Label.to_string(), "node-label");
     }
 }

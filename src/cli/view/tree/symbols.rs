@@ -5,7 +5,7 @@
 use anyhow::{Result, bail};
 use segul_core::core::tree::collapse::CollapseRule;
 use segul_core::core::tree::support::{
-    SupportClass, SupportClassifier, SupportParts, SupportScheme, node_support,
+    SupportClass, SupportClassifier, SupportParts, SupportScheme, SupportSource, node_support,
 };
 use segul_core::parser::tree::{NodeId, Tree};
 
@@ -17,6 +17,7 @@ const FRACTION_STEP: f64 = 0.05;
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(super) enum SymbolMenuItem {
     Show,
+    Source,
     Scheme,
     Value,
     ValueNames,
@@ -30,8 +31,9 @@ pub(super) enum SymbolMenuItem {
     CollapseBelow,
 }
 
-pub(super) const SYMBOL_MENU: [SymbolMenuItem; 12] = [
+pub(super) const SYMBOL_MENU: [SymbolMenuItem; 13] = [
     SymbolMenuItem::Show,
+    SymbolMenuItem::Source,
     SymbolMenuItem::Scheme,
     SymbolMenuItem::Value,
     SymbolMenuItem::ValueNames,
@@ -44,6 +46,15 @@ pub(super) const SYMBOL_MENU: [SymbolMenuItem; 12] = [
     SymbolMenuItem::Collapse,
     SymbolMenuItem::CollapseBelow,
 ];
+
+/// Short name of where support is read from, for the menu and messages.
+pub(super) fn support_source_label(source: &SupportSource) -> String {
+    match source {
+        SupportSource::Auto => String::from("Auto"),
+        SupportSource::Label => String::from("Node label"),
+        SupportSource::Annotation(key) => key.clone(),
+    }
+}
 
 /// Shape of node symbols.
 #[derive(Debug, Clone, Copy, PartialEq, Default)]

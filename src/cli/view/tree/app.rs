@@ -10,7 +10,7 @@ use std::thread;
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_kinds};
-use segul_core::core::tree::support::SupportScheme;
+use segul_core::core::tree::support::{SupportScheme, SupportSource, support_sources};
 use segul_core::core::tree::tip_label::{ItalicRule, TipFormat, TipRename};
 use segul_core::core::tree::view::{
     Ladder, LayerValue, TreeScale, TreeView, count_trees, read_tree_at,
@@ -21,7 +21,7 @@ use segul_core::timescale::Rank;
 use super::compare::CompareState;
 use super::layers::Layers;
 use super::lines::LineLayout;
-use super::symbols::{SYMBOL_MENU, SymbolMenuItem, SymbolState};
+use super::symbols::{SYMBOL_MENU, SymbolMenuItem, SymbolState, support_source_label};
 use super::timescale::{MENU, MenuItem, TimescaleState};
 use super::units::{BarValues, UnitChoice, age_symbol, duration_symbol};
 
@@ -350,6 +350,8 @@ pub(super) struct App<'a> {
     /// Node support symbols and the legend, with names for the values in
     /// support labels.
     pub(super) symbols: SymbolState,
+    /// Where support is read from, kept for every tree opened.
+    pub(super) support_source: SupportSource,
     /// A second tree to compare with, if any.
     pub(super) compare: Option<CompareState<'a>>,
 }
@@ -427,6 +429,7 @@ impl<'a> App<'a> {
             areas: Areas::default(),
             timescale: TimescaleState::off(),
             symbols,
+            support_source: SupportSource::Auto,
             compare: None,
         };
         app.count_trees();
@@ -1053,6 +1056,10 @@ impl<'a> App<'a> {
     /// Changes a node symbol or legend setting; `forward` is false for ←
     /// in the menu, which steps back.
     pub(super) fn apply_symbol_item(&mut self, item: SymbolMenuItem, forward: bool) {
+        if item == SymbolMenuItem::Source {
+            self.cycle_support_source(forward);
+            return;
+        }
         // Support values are read before weak branches are collapsed.
         let tree = self.view.source_tree();
         let symbols = &mut self.symbols;
@@ -1084,6 +1091,8 @@ impl<'a> App<'a> {
                 let text = SupportScheme::Custom { weak, strong };
                 self.overlay = Overlay::CutoffText(text.to_string());
             }
+            // Handled above, before the tree is borrowed.
+            SymbolMenuItem::Source => {}
             SymbolMenuItem::Shape => symbols.cycle_shape(),
             SymbolMenuItem::Legend => {
                 symbols.show_legend = !symbols.show_legend;
@@ -1103,6 +1112,50 @@ impl<'a> App<'a> {
         if wants_support && !self.symbols.has_support() {
             self.message = Some(String::from("No support values in this tree"));
         }
+    }
+
+    /// Reads support from the next source the tree has: Auto, node labels,
+    /// then each annotation key with numbers, such as IQ-TREE `label`.
+    pub(super) fn cycle_support_source(&mut self, forward: bool) {
+        let mut sources = vec![SupportSource::Auto];
+        sources.extend(support_sources(self.view.source_tree()));
+        let count = sources.len();
+        let at = sources
+            .iter()
+            .position(|s| *s == self.support_source)
+            .unwrap_or(0);
+        let next = if forward {
+            (at + 1) % count
+        } else {
+            (at + count - 1) % count
+        };
+        self.set_support_source(sources.swap_remove(next));
+        if self.message.is_none() {
+            let label = support_source_label(&self.support_source);
+            self.message = Some(format!("Support from: {label}"));
+        }
+    }
+
+    /// Reads support from `source`, redrawing node symbols and values and
+    /// redoing a collapse by support.
+    pub(super) fn set_support_source(&mut self, source: SupportSource) {
+        let cursor = self.view.source_id(self.cursor);
+        self.support_source = source.clone();
+        self.message = None;
+        if let Err(e) = self.view.set_support_source(source) {
+            self.symbols.collapse = false;
+            self.message = Some(format!("{e:#}"));
+        }
+        self.symbols.refresh(self.view.source_tree());
+        self.layers = Layers::for_tree(
+            self.view.tree(),
+            Some(&self.layers),
+            self.symbols.support_names(),
+        );
+        self.clades = self.view.named_clades();
+        self.tree_generation += 1;
+        self.layout_version += 1;
+        self.go_to_node(self.view.collapsed_id(cursor));
     }
 
     /// Collapses or restores weak branches to match the collapse settings,
@@ -1810,7 +1863,7 @@ impl<'a> App<'a> {
 
     fn toggle_layer(&mut self, slot: usize) {
         if !self.layers.toggle(slot) {
-            self.message = Some(format!("No layer {}", slot + 1));
+            self.message = Some(format!("No value {}", slot + 1));
         }
     }
 
@@ -2269,6 +2322,8 @@ impl<'a> App<'a> {
 
     fn show(&mut self, mut view: TreeView) {
         self.is_rotated = false;
+        // Nothing is collapsed yet, so this cannot fail.
+        let _ = view.set_support_source(self.support_source.clone());
         self.symbols.refresh(view.tree());
         if let Some(rule) = self.symbols.collapse_rule()
             && let Err(e) = view.set_collapse(Some(rule))
@@ -2492,6 +2547,28 @@ mod test {
         app
     }
 
+    #[test]
+    fn test_cycle_support_source() {
+        let files = [PathBuf::from(
+            "tests/files/trees/iqtree_concord.cf.tree.nex",
+        )];
+        let mut app = app(&files);
+        assert!(app.symbols.has_support());
+        // IQ-TREE `label` is the support, so it is not listed as a value.
+        assert!(!app.layers.slots.iter().any(|s| s.layer.name() == "label"));
+        app.cycle_support_source(true);
+        assert_eq!(
+            app.support_source,
+            SupportSource::Annotation(String::from("gCF"))
+        );
+        assert_eq!(app.message.as_deref(), Some("Support from: gCF"));
+        assert!(app.layers.slots.iter().any(|s| s.layer.name() == "label"));
+        app.cycle_support_source(false);
+        assert_eq!(app.support_source, SupportSource::Auto);
+        // Each source has a row in the node symbol menu.
+        assert!(SYMBOL_MENU.contains(&SymbolMenuItem::Source));
+    }
+
     fn cursor_label(app: &App) -> String {
         app.view.label(app.cursor).unwrap_or("").to_string()
     }
@@ -2616,7 +2693,7 @@ mod test {
         let files = [PathBuf::from(SIMPLE)];
         let mut app = app(&files);
         app.handle_key(key(KeyCode::Char('9')));
-        assert_eq!(app.message.as_deref(), Some("No layer 9"));
+        assert_eq!(app.message.as_deref(), Some("No value 9"));
         app.handle_key(key(KeyCode::F(2)));
         assert_eq!(app.message.as_deref(), Some("Branches colored by Support"));
         app.handle_key(key(KeyCode::Left));
@@ -3077,7 +3154,8 @@ mod test {
         assert_eq!(app.overlay, Overlay::Symbols(0));
         app.handle_key(key(KeyCode::Enter));
         assert!(app.symbols.is_active());
-        // Scheme cycles through the presets.
+        // Scheme, below the support source, cycles through the presets.
+        app.handle_key(key(KeyCode::Down));
         app.handle_key(key(KeyCode::Down));
         app.handle_key(key(KeyCode::Right));
         assert_eq!(app.symbols.scheme(), SupportScheme::UfBoot);

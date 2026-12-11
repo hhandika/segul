@@ -17,7 +17,7 @@ use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, Key
 use crossterm::execute;
 use segul_core::color::Theme;
 use segul_core::core::tree::compare::TipAssociation;
-use segul_core::core::tree::support::SupportScheme;
+use segul_core::core::tree::support::{SupportScheme, SupportSource, support_sources};
 use segul_core::core::tree::view::{TreeView, read_tree_at};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
 
@@ -113,6 +113,7 @@ impl<'a> TreeViewParser<'a> {
 
     fn set_symbols(&self, app: &mut App) {
         let args = self.args;
+        self.set_support_source(app);
         if !args.support_labels.is_empty() {
             app.set_support_names(args.support_labels.clone());
         }
@@ -127,6 +128,31 @@ impl<'a> TreeViewParser<'a> {
             symbols.set_collapse_cutoff(cutoff);
             app.apply_collapse();
         }
+    }
+
+    // Reads support from the chosen source, or stops when the tree has none
+    // there.
+    fn set_support_source(&self, app: &mut App) {
+        let source = self
+            .args
+            .support_from
+            .parse::<SupportSource>()
+            .unwrap_or_default();
+        if source == SupportSource::Auto {
+            return;
+        }
+        let sources = support_sources(app.view.source_tree());
+        if !sources.contains(&source) {
+            let choices: Vec<String> = std::iter::once(String::from("auto"))
+                .chain(sources.iter().map(ToString::to_string))
+                .collect();
+            eprintln!(
+                "No support values in {source}. Choose one of: {}",
+                choices.join(", ")
+            );
+            std::process::exit(1);
+        }
+        app.set_support_source(source);
     }
 
     // The timescale is only loaded for dated trees. Auto mode also checks

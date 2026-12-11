@@ -29,8 +29,9 @@ use std::str::FromStr;
 
 use anyhow::{Result, anyhow, bail};
 
+pub use crate::parser::tree::SupportSource;
 use crate::parser::tree::model::parse_support_parts;
-use crate::parser::tree::{NodeId, Tree};
+use crate::parser::tree::{NodeId, Tree, annotation_number, split_entries};
 
 // SH-aLRT and UFboot cutoffs for reliable clades, from the IQ-TREE manual.
 const ALRT_CUTOFF: f64 = 80.0;
@@ -424,6 +425,49 @@ impl SupportClassifier {
         };
         (scale(weak), scale(strong))
     }
+}
+
+/// Where support can be read in `tree`: [`SupportSource::Label`] when
+/// internal labels hold numbers, then each annotation key with numbers on
+/// every internal node that has it, such as IQ-TREE `label`, `gCF`, or `sCF`,
+/// in the order first seen. [`SupportSource::Auto`] is always possible and
+/// not listed.
+pub fn support_sources(tree: &Tree) -> Vec<SupportSource> {
+    let internal: Vec<NodeId> = tree
+        .preorder()
+        .filter(|&id| !tree.is_leaf(id) && !tree.is_root(id))
+        .collect();
+    let mut sources = Vec::new();
+    if internal
+        .iter()
+        .any(|&id| tree.label(id).is_some_and(is_support_label))
+    {
+        sources.push(SupportSource::Label);
+    }
+    let mut keys: Vec<String> = Vec::new();
+    let mut numeric: Vec<bool> = Vec::new();
+    for &id in &internal {
+        let annotations = tree.node_annotations(id).iter();
+        for annotation in annotations.chain(tree.branch_annotations(id)) {
+            for (key, value) in split_entries(&annotation.entries) {
+                let is_number = annotation_number(&value).is_some();
+                match keys.iter().position(|k| *k == key) {
+                    Some(i) => numeric[i] &= is_number,
+                    None => {
+                        keys.push(key);
+                        numeric.push(is_number);
+                    }
+                }
+            }
+        }
+    }
+    sources.extend(
+        keys.into_iter()
+            .zip(numeric)
+            .filter(|(_, is_number)| *is_number)
+            .map(|(key, _)| SupportSource::Annotation(key)),
+    );
+    sources
 }
 
 /// Whether `label` holds only support values, such as `95`, IQ-TREE

@@ -141,6 +141,11 @@ serde_json.workspace = true
 zip.workspace = true
 tempfile.workspace = true
 
+# Line tables keep backtraces readable but cut debug info, so building the tests
+# in parallel needs much less memory. The test profile inherits this.
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 debug = false
 lto = "fat"

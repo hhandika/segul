@@ -254,6 +254,43 @@ pub struct TreeMetadata {
     pub comments: Vec<String>,
 }
 
+/// Where branch support is read from.
+///
+/// `Auto` reads numeric node labels and common annotation keys, such as
+/// BEAST `posterior` or IQ-TREE `label` and `BS`. `Label` reads only node
+/// labels, and `Annotation` reads one annotation key, such as `gCF`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
+pub enum SupportSource {
+    #[default]
+    Auto,
+    Label,
+    Annotation(String),
+}
+
+impl fmt::Display for SupportSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Auto => f.write_str("auto"),
+            Self::Label => f.write_str("node-label"),
+            Self::Annotation(key) => f.write_str(key),
+        }
+    }
+}
+
+impl std::str::FromStr for SupportSource {
+    type Err = std::convert::Infallible;
+
+    /// `auto`, `node-label`, or any other text as an annotation key.
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let s = s.trim();
+        Ok(match s.to_ascii_lowercase().as_str() {
+            "" | "auto" => Self::Auto,
+            "node-label" | "node label" => Self::Label,
+            _ => Self::Annotation(s.to_string()),
+        })
+    }
+}
+
 /// Arena-backed phylogenetic tree or Extended Newick network.
 #[derive(Debug, Clone)]
 pub struct Tree {
@@ -264,6 +301,7 @@ pub struct Tree {
     annotations: Option<Box<AnnotationStore>>,
     pub metadata: TreeMetadata,
     leaf_count: usize,
+    support_source: SupportSource,
 }
 
 impl Default for Tree {
@@ -283,6 +321,7 @@ impl Tree {
             annotations: None,
             metadata: TreeMetadata::default(),
             leaf_count: 0,
+            support_source: SupportSource::Auto,
         }
     }
 
@@ -296,6 +335,7 @@ impl Tree {
             annotations: None,
             metadata: TreeMetadata::default(),
             leaf_count: 0,
+            support_source: SupportSource::Auto,
         }
     }
 
@@ -708,6 +748,16 @@ impl Tree {
     /// 3. BEAST `posterior`/`prob` or NHX `B` annotation on branch or node
     /// 4. Numeric internal node label (e.g. `)95:0.05`)
     pub fn support_value(&self, id: NodeId) -> Option<f64> {
+        match &self.support_source {
+            SupportSource::Auto => {}
+            SupportSource::Label => return self.label_support(id),
+            SupportSource::Annotation(key) => {
+                if self.is_leaf(id) {
+                    return None;
+                }
+                return self.annotation_number(id, key);
+            }
+        }
         if let Some(sup) = self.hybrid_info(id).and_then(|h| h.edge_support) {
             return Some(sup);
         }
@@ -721,12 +771,42 @@ impl Tree {
                 return Some(val);
             }
         }
-        if !self.is_leaf(id)
-            && let Some(lbl) = self.label(id)
-        {
-            return lbl.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+        self.label_support(id)
+    }
+
+    /// Where [`Tree::support_value`] reads support from.
+    pub fn support_source(&self) -> &SupportSource {
+        &self.support_source
+    }
+
+    /// Reads support from `source`. Copies of the tree, such as rerooted or
+    /// collapsed ones, keep it.
+    pub fn set_support_source(&mut self, source: SupportSource) {
+        self.support_source = source;
+    }
+
+    /// Number in annotation `key` of node `id`, from the node or its branch.
+    /// Keys joined by `/`, such as IQ-TREE `BS/gSF="100/62.4"`, are read
+    /// part by part, so `BS` gives 100.
+    pub fn annotation_number(&self, id: NodeId, key: &str) -> Option<f64> {
+        self.node_annotations(id)
+            .iter()
+            .chain(self.branch_annotations(id))
+            .flat_map(|a| split_entries(&a.entries))
+            .find(|(k, _)| k == key)
+            .and_then(|(_, v)| annotation_number(&v))
+    }
+
+    // A number in the label of internal node `id`.
+    fn label_support(&self, id: NodeId) -> Option<f64> {
+        if self.is_leaf(id) {
+            return None;
         }
-        None
+        self.label(id)?
+            .trim()
+            .parse::<f64>()
+            .ok()
+            .filter(|v| v.is_finite())
     }
 
     /// Parse `/`-delimited multi-support strings on internal nodes (e.g. `95.4/99`).
@@ -749,7 +829,7 @@ impl Tree {
     /// values keep their position. Empty for tips and for labels that are
     /// not support values, such as clade names.
     pub fn support_parts(&self, id: NodeId) -> Vec<Option<f64>> {
-        if self.is_leaf(id) {
+        if self.is_leaf(id) || matches!(self.support_source, SupportSource::Annotation(_)) {
             return Vec::new();
         }
         self.label(id).map(parse_support_parts).unwrap_or_default()
@@ -816,29 +896,9 @@ fn annotation_support(annot: &Annotation) -> Option<f64> {
             .parse::<f64>()
             .ok()
             .filter(|v| v.is_finite()),
-        AnnotationFormat::Beast => {
-            for (k, v) in &annot.entries {
-                if k.eq_ignore_ascii_case("posterior")
-                    || k.eq_ignore_ascii_case("prob")
-                    || k.eq_ignore_ascii_case("confidence")
-                    || k.eq_ignore_ascii_case("bootstrap")
-                {
-                    match v {
-                        AnnotationValue::Float(x) if x.is_finite() => return Some(*x),
-                        AnnotationValue::Int(x) => return Some(*x as f64),
-                        AnnotationValue::Str(s) => {
-                            if let Ok(x) = s.trim().parse::<f64>()
-                                && x.is_finite()
-                            {
-                                return Some(x);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            None
-        }
+        AnnotationFormat::Beast => split_entries(&annot.entries)
+            .filter(|(k, _)| is_support_key(k))
+            .find_map(|(_, v)| annotation_number(&v)),
         AnnotationFormat::Nhx => {
             for (k, v) in &annot.entries {
                 if k == "B" {
@@ -859,6 +919,62 @@ fn annotation_support(annot: &Annotation) -> Option<f64> {
             None
         }
     }
+}
+
+/// Annotation keys read as support when none is chosen: BEAST and MrBayes
+/// `posterior` and `prob`, FigTree `confidence` and `bootstrap`, and IQ-TREE
+/// `label` (the node label in concordance trees), `BS`, and `UFboot`.
+pub fn is_support_key(key: &str) -> bool {
+    const KEYS: [&str; 8] = [
+        "posterior",
+        "prob",
+        "confidence",
+        "bootstrap",
+        "support",
+        "label",
+        "bs",
+        "ufboot",
+    ];
+    KEYS.iter().any(|k| key.eq_ignore_ascii_case(k))
+}
+
+/// Annotation entries with keys joined by `/` split into one entry per
+/// part, such as IQ-TREE `BS/gSF="100/62.4"` into `BS` and `gSF`, when the
+/// value has as many parts. Other entries are kept as they are.
+pub fn split_entries(
+    entries: &[(String, AnnotationValue)],
+) -> impl Iterator<Item = (String, AnnotationValue)> + '_ {
+    entries.iter().flat_map(|(key, value)| {
+        let keys: Vec<&str> = key.split('/').collect();
+        let values: Vec<&str> = match value {
+            AnnotationValue::Str(s) if keys.len() > 1 => s.split('/').collect(),
+            _ => Vec::new(),
+        };
+        if keys.len() > 1 && keys.len() == values.len() && keys.iter().all(|k| !k.is_empty()) {
+            keys.iter()
+                .zip(values)
+                .map(|(k, v)| {
+                    (
+                        k.trim().to_string(),
+                        AnnotationValue::Str(v.trim().to_string()),
+                    )
+                })
+                .collect::<Vec<_>>()
+        } else {
+            vec![(key.clone(), value.clone())]
+        }
+    })
+}
+
+/// A finite number in an annotation value, such as `0.95` or `"100"`.
+pub fn annotation_number(value: &AnnotationValue) -> Option<f64> {
+    match value {
+        AnnotationValue::Float(x) => Some(*x),
+        AnnotationValue::Int(x) => Some(*x as f64),
+        AnnotationValue::Str(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+    .filter(|x| x.is_finite())
 }
 
 /// Iterator over the direct children of a node.

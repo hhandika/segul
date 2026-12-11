@@ -34,7 +34,7 @@ use super::app::{
     length_decimals, nice_step,
 };
 use super::compare::CompareView;
-use super::symbols::{SYMBOL_MENU, SymbolMenuItem};
+use super::symbols::{SYMBOL_MENU, SymbolMenuItem, support_source_label};
 use super::timescale::{MENU, MenuItem};
 use super::units::BarValues;
 
@@ -859,7 +859,7 @@ fn render_layer_bar(buf: &mut Buffer, area: Rect, app: &mut App, palette: &TreeP
         let (end, _) = buf.set_stringn(*x, area.y, text, room, style);
         *x = end;
     };
-    put(buf, &mut x, "Layers ", Style::new().dim());
+    put(buf, &mut x, "Values ", Style::new().dim());
     for (i, slot) in app.layers.slots.iter().enumerate() {
         let start = x;
         let mark = if slot.visible { '■' } else { '□' };
@@ -1730,9 +1730,9 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "1 to 9, Ctrl+G",
         "1 to 9, Ctrl+G",
-        "Show or hide a layer, geologic timescale",
+        "Show or hide a value, geologic timescale",
     ),
-    ("F2 or Ctrl+K C", "Ctrl+K C", "Color branches by a layer"),
+    ("F2 or Ctrl+K C", "Ctrl+K C", "Color branches by a value"),
     (
         "F4 or Ctrl+K S",
         "Ctrl+K S",
@@ -2139,6 +2139,12 @@ fn render_symbols_menu(
     let entry = |item: &SymbolMenuItem| -> String {
         match item {
             SymbolMenuItem::Show => format!("{} Show symbols", check(symbols.show)),
+            SymbolMenuItem::Source => {
+                format!(
+                    "    Support from: {}",
+                    support_source_label(&app.support_source)
+                )
+            }
             SymbolMenuItem::Scheme => format!("    Scheme: {}", symbols.scheme().label()),
             SymbolMenuItem::Value => format!("    Value: {}", symbols.part_name()),
             SymbolMenuItem::ValueNames => {
@@ -2267,7 +2273,7 @@ mod test {
         let text = screen(&mut app, &palette);
         assert!(text.contains("simple.nwk"));
         assert!(text.contains("5 tips"));
-        assert!(text.contains("Layers  1■Support  2□Lengths"));
+        assert!(text.contains("Values  1■Support  2□Lengths"));
         assert!(text.contains(" Taxon_A"));
         assert!(text.contains(" Taxon_E"));
         // Support values sit on their branches, and every clade joins its

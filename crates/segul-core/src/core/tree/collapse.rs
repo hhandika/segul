@@ -179,6 +179,7 @@ fn collapse_nodes(tree: &Tree, weak: &[bool]) -> (Tree, CollapseMap) {
     let count = weak.iter().filter(|&&w| w).count();
     let mut out = Tree::with_capacity(tree.len() - count, 0);
     out.metadata = tree.metadata.clone();
+    out.set_support_source(tree.support_source().clone());
     if let Some(taxa) = tree.taxa() {
         out.set_taxa(taxa.clone());
     }

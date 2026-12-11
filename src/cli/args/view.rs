@@ -41,7 +41,10 @@ pub(crate) enum ViewSubcommand {
         Two trees:\n  \
         segul view tree -i host.nwk --compare parasite.nwk --associations links.csv\n\n\
         Tab moves between the trees, x switches side by side, conflicts, and one tree, \
-        u untangles, and w swaps sides."
+        u untangles, and w swaps sides.\n\n\
+        IQ-TREE concordance trees:\n  \
+        segul view tree -i concord.cf.tree.nex --support-from label\n\n\
+        Ctrl+K Y picks where support is read from: node labels or a value key."
     )]
     // Boxed: the tree options are much larger than the others.
     Tree(Box<ViewTreeArgs>),
@@ -196,6 +199,13 @@ pub(crate) struct ViewTreeArgs {
         value_parser = parse_node_symbols,
     )]
     pub(crate) node_symbols: String,
+    #[arg(
+        long = "support-from",
+        value_name = "SOURCE",
+        help = "Read node support from: auto, node-label, or a value key such as label or gCF",
+        default_value = "auto"
+    )]
+    pub(crate) support_from: String,
     #[arg(
         long = "node-shape",
         help = "Shape of node support symbols",

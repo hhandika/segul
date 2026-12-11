@@ -390,6 +390,7 @@ fn rebuild_rooted_tree(
     let label_cap: usize = graph.labels.iter().flatten().map(String::len).sum();
     let mut out = Tree::with_capacity(graph.adj.len() + 1, label_cap);
     out.metadata = orig.metadata.clone();
+    out.set_support_source(orig.support_source().clone());
     out.metadata.rootedness = Rootedness::Rooted;
 
     let root = out.add_node();

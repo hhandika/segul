@@ -95,3 +95,21 @@ fn test_view_tree_associations_need_compare() {
         .failure()
         .stderr(predicates::str::contains("--compare"));
 }
+
+#[test]
+fn test_view_tree_unknown_support_source() {
+    utils::segul(utils::create_tmp_dir().unwrap().path())
+        .arg("view")
+        .arg("tree")
+        .arg("-i")
+        .arg(
+            std::env::current_dir()
+                .unwrap()
+                .join("tests/files/trees/iqtree_concord.cf.tree.nex"),
+        )
+        .arg("--support-from")
+        .arg("sCF")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("label"));
+}

@@ -1,0 +1,5 @@
+#NEXUS
+[ IQ-TREE concordance tree: support in the label annotation ]
+begin trees;
+  tree tree_1 = (F:0.3,((A:0.1,B:0.1):0.2[&gCF="62.44",gCF/gDF1/gDF2/gDFP="62.44/0.45/0.64/36.47",gCF_N="974",gDF1="0.45",gDF2="0.64",gDFP="36.47",label="100"],(C:0.1,(D:0.1,E:0.1):0.1[&gCF="25.45",gCF/gDF1/gDF2/gDFP="25.45/4.45/7.41/62.69",gCF_N="395",gDF1="4.45",gDF2="7.41",gDFP="62.69",label="85"]):0.2[&gCF="16.76",gCF/gDF1/gDF2/gDFP="16.76/7.47/5.46/70.31",gCF_N="175",gDF1="7.47",gDF2="5.46",gDFP="70.31",label="40"]):0.1);
+end;

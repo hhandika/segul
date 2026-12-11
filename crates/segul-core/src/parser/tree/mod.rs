@@ -25,7 +25,8 @@ use crate::parser::IO_BUF_SIZE;
 
 pub use model::{
     Annotation, AnnotationFormat, AnnotationTarget, AnnotationValue, HybridInfo, Node, NodeId,
-    Rootedness, TaxonId, TaxonTable, Tree, TreeMetadata,
+    Rootedness, SupportSource, TaxonId, TaxonTable, Tree, TreeMetadata, annotation_number,
+    is_support_key, split_entries,
 };
 pub use newick::{NewickParser, NewickReader, ParseOptions, parse_newick_bytes_par};
 pub use nexml::NeXmlReader;
@@ -520,10 +521,12 @@ fn matches_tree_extension(path: &Path, fmt: &TreeFmt) -> bool {
         return false;
     };
     match fmt {
-        TreeFmt::Newick => matches!(
-            ext,
-            "nwk" | "newick" | "tre" | "tree" | "trees" | "treefile" | "nhx"
-        ),
+        TreeFmt::Newick => {
+            matches!(
+                ext,
+                "nwk" | "newick" | "tre" | "tree" | "trees" | "treefile" | "nhx"
+            ) || is_iqtree_extension(ext)
+        }
         TreeFmt::ExtendedNewick => matches!(
             ext,
             "enwk" | "enewick" | "nwk" | "newick" | "tre" | "tree" | "net"
@@ -531,28 +534,48 @@ fn matches_tree_extension(path: &Path, fmt: &TreeFmt) -> bool {
         TreeFmt::Nexus => matches!(ext, "nex" | "nxs" | "nexus" | "tre" | "trees" | "t"),
         TreeFmt::PhyloXml => matches!(ext, "phyloxml" | "pxml" | "xml"),
         TreeFmt::NeXml => matches!(ext, "nexml" | "xml"),
-        TreeFmt::Auto => matches!(
-            ext,
-            "nwk"
-                | "newick"
-                | "enwk"
-                | "enewick"
-                | "net"
-                | "tre"
-                | "tree"
-                | "trees"
-                | "treefile"
-                | "nhx"
-                | "nex"
-                | "nxs"
-                | "nexus"
-                | "t"
-                | "phyloxml"
-                | "pxml"
-                | "nexml"
-                | "xml"
-        ),
+        TreeFmt::Auto => {
+            matches!(
+                ext,
+                "nwk"
+                    | "newick"
+                    | "enwk"
+                    | "enewick"
+                    | "net"
+                    | "tre"
+                    | "tree"
+                    | "trees"
+                    | "treefile"
+                    | "nhx"
+                    | "nex"
+                    | "nxs"
+                    | "nexus"
+                    | "t"
+                    | "phyloxml"
+                    | "pxml"
+                    | "nexml"
+                    | "xml"
+            ) || is_iqtree_extension(ext)
+        }
     }
+}
+
+// Newick trees IQ-TREE writes under its own extensions: consensus, bootstrap,
+// parsimony, BIONJ, run, and gene trees.
+fn is_iqtree_extension(ext: &str) -> bool {
+    matches!(
+        ext,
+        "contree"
+            | "ufboot"
+            | "boottrees"
+            | "parstree"
+            | "bionj"
+            | "mltrees"
+            | "runtrees"
+            | "suptree"
+            | "treels"
+            | "treefiles"
+    )
 }
 
 #[cfg(test)]
@@ -663,5 +686,25 @@ mod tests {
         assert_eq!(finder.find(&TreeFmt::Newick).unwrap().len(), 2);
         // `.tre.gz` is shared by Newick and NEXUS tools, plus `c.nex`.
         assert_eq!(finder.find(&TreeFmt::Nexus).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn test_finder_iqtree_names() {
+        let dir = tempfile::TempDir::with_prefix("segul_tree_iqtree").unwrap();
+        let trees = [
+            "run.treefile",
+            "run.contree",
+            "run.ufboot",
+            "run.bionj",
+            "genes.treefiles",
+            "run.parstree",
+        ];
+        for name in trees.iter().chain(&["run.iqtree", "run.log", "run.mldist"]) {
+            std::fs::write(dir.path().join(name), "(A,B);\n").unwrap();
+        }
+        let finder = TreeFileFinder::new(dir.path());
+        assert_eq!(finder.find(&TreeFmt::Auto).unwrap().len(), trees.len());
+        assert_eq!(finder.find(&TreeFmt::Newick).unwrap().len(), trees.len());
+        assert!(finder.find(&TreeFmt::Nexus).is_err());
     }
 }
