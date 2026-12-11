@@ -19,6 +19,12 @@ use crate::core::tree::summary::{BurninSpec, TreeSubsample};
 use crate::core::tree::view::count_trees;
 use crate::parser::tree::{NodeId, ParseOptions, Tree, TreeFmt, TreeReader};
 
+/// Most trees scored when reducing crossings, spread over the kept trees.
+const CROSSING_TREES: usize = 200;
+
+/// Most greedy passes over the clades when reducing crossings.
+const CROSSING_PASSES: usize = 3;
+
 /// Parent index of a root in [`DensityTree::parents`].
 pub const DENSITY_ROOT: u32 = u32::MAX;
 
@@ -42,6 +48,9 @@ pub enum DensityOrder {
     TopTopology,
     /// The first kept tree.
     FirstTree,
+    /// The most common topology with clades flipped so lines across the
+    /// drawn trees travel less up and down, which crosses fewer of them.
+    FewerCrossings,
 }
 
 /// Which trees a density tree draws and how it places them.
@@ -210,11 +219,12 @@ impl<'a> DensityBuilder<'a> {
         skip: usize,
     ) -> Result<DensityLayout> {
         let (ranks, topologies) = self.rank_topologies();
-        let order_tree = match options.order {
-            DensityOrder::TopTopology => ranks.iter().position(|&r| r == 0).unwrap_or(0),
-            DensityOrder::FirstTree => 0,
+        let top = ranks.iter().position(|&r| r == 0).unwrap_or(0);
+        let rows = match options.order {
+            DensityOrder::TopTopology => self.tip_rows(top),
+            DensityOrder::FirstTree => self.tip_rows(0),
+            DensityOrder::FewerCrossings => self.uncrossed_rows(top),
         };
-        let rows = self.tip_rows(order_tree);
         let heights: Option<Vec<Vec<f64>>> = self
             .trees
             .par_iter()
@@ -330,6 +340,98 @@ impl<'a> DensityBuilder<'a> {
             stack.extend(children.into_iter().rev());
         }
         rows
+    }
+
+    // Rows from the tree at `tree`, with each clade flipped when that
+    // shortens the vertical travel of lines summed over up to
+    // `CROSSING_TREES` trees. Greedy passes stop once no flip helps.
+    fn uncrossed_rows(&self, tree: usize) -> Vec<usize> {
+        let tree_ref = &self.trees[tree].1;
+        let bits = &self.clades[tree].bits;
+        // Child order of each node, starting with smaller clades first.
+        let mut children: Vec<Vec<NodeId>> = vec![Vec::new(); tree_ref.len()];
+        for id in tree_ref.preorder() {
+            let mut c: Vec<NodeId> = tree_ref.children(id).collect();
+            c.sort_by_key(|c| popcount(&bits[c.index()]));
+            children[id.index()] = c;
+        }
+        let step = self.trees.len().div_ceil(CROSSING_TREES).max(1);
+        let scored: Vec<usize> = (0..self.trees.len()).step_by(step).collect();
+        let mut rows = self.rows_from(tree_ref, &children);
+        let mut best = self.travel(&rows, &scored);
+        let internal: Vec<NodeId> = tree_ref
+            .postorder()
+            .filter(|&id| children[id.index()].len() > 1)
+            .collect();
+        for _ in 0..CROSSING_PASSES {
+            let mut improved = false;
+            for &id in &internal {
+                children[id.index()].reverse();
+                let trial = self.rows_from(tree_ref, &children);
+                let score = self.travel(&trial, &scored);
+                if score + 1e-9 < best {
+                    best = score;
+                    rows = trial;
+                    improved = true;
+                } else {
+                    children[id.index()].reverse();
+                }
+            }
+            if !improved {
+                break;
+            }
+        }
+        rows
+    }
+
+    // Row of each taxon from a depth-first walk with `children` orders.
+    fn rows_from(&self, tree: &Tree, children: &[Vec<NodeId>]) -> Vec<usize> {
+        let mut rows = vec![0; self.names.len()];
+        let mut next = 0;
+        let mut stack = vec![tree.root()];
+        while let Some(id) = stack.pop() {
+            if tree.is_leaf(id) {
+                if let Some(&taxon) = tree.label(id).and_then(|l| self.taxa.get(l)) {
+                    rows[taxon] = next;
+                    next += 1;
+                }
+                continue;
+            }
+            stack.extend(children[id.index()].iter().rev());
+        }
+        rows
+    }
+
+    // Vertical distance lines travel from parents to children, summed over
+    // the trees at `scored` with tips on `rows`.
+    fn travel(&self, rows: &[usize], scored: &[usize]) -> f64 {
+        scored
+            .par_iter()
+            .map(|&i| {
+                let tree = &self.trees[i].1;
+                let mut ys = vec![0.0f64; tree.len()];
+                let mut total = 0.0;
+                for id in tree.postorder() {
+                    if tree.is_leaf(id) {
+                        ys[id.index()] = tree
+                            .label(id)
+                            .and_then(|l| self.taxa.get(l))
+                            .map_or(0.0, |&t| rows[t] as f64);
+                        continue;
+                    }
+                    let (sum, n) = tree
+                        .children(id)
+                        .fold((0.0, 0usize), |(s, n), c| (s + ys[c.index()], n + 1));
+                    let y = sum / n.max(1) as f64;
+                    total += tree
+                        .children(id)
+                        .map(|c| (ys[c.index()] - y).abs())
+                        .sum::<f64>();
+                    ys[id.index()] = y;
+                }
+                total
+            })
+            .sum()
     }
 
     fn tip_names(&self, rows: &[usize]) -> Vec<String> {
@@ -548,6 +650,28 @@ mod test {
         let layout = density_layout(&fixture("posterior_beast.trees"), TreeFmt::Auto, &options)
             .expect("Failed laying out trees");
         assert!(layout.trees.iter().all(|t| t.points[0].0 == 0.0));
+    }
+
+    #[test]
+    fn test_density_fewer_crossings() {
+        let travel = |order| {
+            let options = DensityOptions {
+                order,
+                ..DensityOptions::default()
+            };
+            let layout = density_layout(&fixture("posterior_beast.trees"), TreeFmt::Auto, &options)
+                .expect("Failed laying out trees");
+            layout
+                .trees
+                .iter()
+                .map(|t| {
+                    (1..t.points.len())
+                        .map(|i| (t.points[i].1 - t.points[t.parents[i] as usize].1).abs())
+                        .sum::<f32>()
+                })
+                .sum::<f32>()
+        };
+        assert!(travel(DensityOrder::FewerCrossings) <= travel(DensityOrder::TopTopology) + 1e-4);
     }
 
     #[test]
