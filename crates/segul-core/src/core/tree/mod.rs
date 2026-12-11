@@ -3,6 +3,7 @@
 pub mod collapse;
 pub mod compare;
 pub mod convert;
+pub mod density;
 pub mod distance;
 pub mod estimate;
 pub mod overview;

@@ -88,6 +88,7 @@ Performance:
 
 Library Changes:
 
+- Added `core::tree::density` (`density_layout`, `DensityOptions`, `DensityLayout`, `DensityTree`, `DensityAlign`, `DensityOrder`) to place the trees of one file on shared tip rows for density tree drawing, with burn-in, subsampling, topology ranks, and a summary tree of the most common topology.
 - `Tree::rename_tips` is now public, so programs can rename tips in a tree before writing it.
 - Added `SupportSource` and `support_sources` (`core::tree::support`), `Tree::set_support_source`, `Tree::support_source`, `Tree::annotation_number`, `TreeView::set_support_source`, and `split_entries`, `is_support_key`, and `annotation_number` in `parser::tree`. Support read from annotations also accepts `label`, `bs`, `support`, and `ufboot` keys. `annotation_keys` splits slash-joined keys and leaves out the key that gives support.
 - Extracted the generic color library and renderer-agnostic plotting engine (`color`, `spec`, and feature-gated `fonts`, `render`, `batch`, and `pdf`) into a new standalone `segul-plot` crate so external programs can reuse the plotting and color API without depending on `segul-core`. `segul-core` retains SEGUL-specific `color::residue` and summary plot presets and re-exports `segul-plot` modules for compatibility.
