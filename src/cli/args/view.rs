@@ -37,9 +37,14 @@ pub(crate) enum ViewSubcommand {
         segul view tree -i trees/*.nwk        View files matching a pattern\n\n\
         Files with several trees open on the first one. [ / ] moves to the previous \
         or next tree. Ctrl+PgUp / Ctrl+PgDn (Ctrl+fn+↑ / ↓ on macOS) moves to the \
-        previous or next file."
+        previous or next file.\n\n\
+        Two trees:\n  \
+        segul view tree -i host.nwk --compare parasite.nwk --associations links.csv\n\n\
+        Tab moves between the trees, x switches side by side, conflicts, and one tree, \
+        u untangles, and w swaps sides."
     )]
-    Tree(ViewTreeArgs),
+    // Boxed: the tree options are much larger than the others.
+    Tree(Box<ViewTreeArgs>),
 }
 
 #[derive(Args)]
@@ -215,6 +220,34 @@ pub(crate) struct ViewTreeArgs {
         value_parser = parse_collapse,
     )]
     pub(crate) collapse: Option<f64>,
+    #[arg(
+        long,
+        value_name = "TREE FILE",
+        help = "Second tree to compare with, shown side by side"
+    )]
+    pub(crate) compare: Option<PathBuf>,
+    #[arg(
+        long,
+        value_name = "CSV",
+        requires = "compare",
+        help = "Tip links between the trees: a .csv or .tsv with a header and two columns, \
+        a tip of each tree. Default: tips with the same name"
+    )]
+    pub(crate) associations: Option<PathBuf>,
+    #[arg(
+        long = "compare-view",
+        requires = "compare",
+        help = "Show two trees side by side, or one tree with conflicts marked",
+        default_value = "tangle",
+        value_parser = builder::PossibleValuesParser::new(["tangle", "conflict"]),
+    )]
+    pub(crate) compare_view: String,
+    #[arg(
+        long = "keep-order",
+        requires = "compare",
+        help = "Keep clades in file order instead of untangling lines between trees"
+    )]
+    pub(crate) keep_order: bool,
 }
 
 fn parse_collapse(text: &str) -> Result<f64, String> {

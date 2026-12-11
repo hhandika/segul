@@ -5,8 +5,9 @@ use anyhow::Result;
 use rayon::prelude::*;
 
 use crate::compute::ComputeBackend;
+use crate::core::tree::splits::extract_bipartitions;
 use crate::helper::types::{DataType, SeqMatrix};
-use crate::parser::tree::{NodeId, Tree};
+use crate::parser::tree::Tree;
 use crate::stats::distance;
 
 use super::distance::{estimate_bionj, estimate_nj, estimate_upgma};
@@ -120,69 +121,11 @@ pub(crate) fn run_bootstrap(
     Ok(annotated)
 }
 
-/// Extract canonical non-trivial bipartitions for every non-root internal node of `tree`.
-pub(crate) fn extract_bipartitions(
-    tree: &Tree,
-    taxon_index: &AHashMap<&str, usize>,
-) -> Vec<(NodeId, Vec<u64>)> {
-    let n_taxa = taxon_index.len();
-    let words = n_taxa.div_ceil(64);
-    let mut node_bits = vec![0u64; tree.len() * words];
-    let mut splits = Vec::new();
-
-    for id in tree.postorder() {
-        let base = id.index() * words;
-        if tree.is_leaf(id) {
-            if let Some(lbl) = tree.label(id)
-                && let Some(&tid) = taxon_index.get(lbl)
-            {
-                node_bits[base + (tid / 64)] |= 1u64 << (tid % 64);
-            }
-        } else {
-            for child in tree.children(id) {
-                let c_base = child.index() * words;
-                for w in 0..words {
-                    node_bits[base + w] |= node_bits[c_base + w];
-                }
-            }
-            if !tree.is_root(id) {
-                let mut split = node_bits[base..base + words].to_vec();
-                normalize_split(&mut split, n_taxa);
-                if is_nontrivial(&split, n_taxa) {
-                    splits.push((id, split));
-                }
-            }
-        }
-    }
-
-    splits
-}
-
 fn extract_split_set(tree: &Tree, taxon_index: &AHashMap<&str, usize>) -> AHashSet<Vec<u64>> {
     extract_bipartitions(tree, taxon_index)
         .into_iter()
         .map(|(_, s)| s)
         .collect()
-}
-
-fn normalize_split(bits: &mut [u64], n_taxa: usize) {
-    if (bits[0] & 1) != 0 {
-        for word in bits.iter_mut() {
-            *word = !*word;
-        }
-        let rem = n_taxa % 64;
-        if rem != 0 {
-            let last_mask = (1u64 << rem) - 1;
-            if let Some(last) = bits.last_mut() {
-                *last &= last_mask;
-            }
-        }
-    }
-}
-
-fn is_nontrivial(bits: &[u64], n_taxa: usize) -> bool {
-    let count: usize = bits.iter().map(|w| w.count_ones() as usize).sum();
-    count >= 2 && count <= n_taxa.saturating_sub(2)
 }
 
 #[cfg(test)]

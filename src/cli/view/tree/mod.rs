@@ -1,5 +1,6 @@
 //! Interactive tree viewer in the terminal.
 mod app;
+mod compare;
 mod layers;
 mod lines;
 mod symbols;
@@ -15,6 +16,7 @@ use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
 use segul_core::color::Theme;
+use segul_core::core::tree::compare::TipAssociation;
 use segul_core::core::tree::support::SupportScheme;
 use segul_core::core::tree::view::{TreeView, read_tree_at};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
@@ -26,6 +28,7 @@ use crate::cli::tree::timescale::timescale_cache_dir;
 use crate::cli::{InputCli, args::view::ViewTreeArgs, collect_paths};
 
 use self::app::App;
+use self::compare::{CompareState, CompareView, TreeSlot};
 use self::symbols::NodeShape;
 use self::timescale::TimescaleState;
 use self::ui::TreePalette;
@@ -70,13 +73,42 @@ impl<'a> TreeViewParser<'a> {
         };
         let theme = self.args.theme.parse::<Theme>().unwrap_or(Theme::Dark);
         let palette = TreePalette::new(theme, self.args.colormap);
+        let compare_files: Vec<PathBuf> = self.args.compare.iter().cloned().collect();
         let mut app = App::new(&files, input_fmt, view);
         app.timescale = self.load_timescale(app.view.has_heights());
         app.scale_bar_unit = UnitChoice::parse(&self.args.scale_bar_unit);
         app.axis_unit = UnitChoice::parse(&self.args.axis_unit);
         app.scale_bar_values = BarValues::parse(&self.args.scale_bar_values).unwrap_or_default();
         self.set_symbols(&mut app);
+        if !compare_files.is_empty() {
+            self.set_compare(&mut app, &compare_files);
+        }
         run(&mut app, &palette).expect("Failed running the tree viewer");
+    }
+
+    // Opens the tree to compare with, and the tip links when given.
+    fn set_compare<'b>(&self, app: &mut App<'b>, files: &'b [PathBuf]) {
+        let args = self.args;
+        let view = match read_tree_at(&files[0], args.input_fmt, 0) {
+            Ok(tree) if !tree.is_empty() => TreeView::new(tree),
+            Ok(_) => {
+                eprintln!("Failed finding a tree in {}", files[0].display());
+                std::process::exit(1);
+            }
+            Err(e) => {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            }
+        };
+        let assoc = args.associations.as_deref().map(|path| {
+            TipAssociation::from_file(path).unwrap_or_else(|e| {
+                eprintln!("{e:#}");
+                std::process::exit(1);
+            })
+        });
+        let slot = TreeSlot::new(files, args.input_fmt, view, &app.tip_format, app.row_lines);
+        let view = CompareView::parse(&args.compare_view);
+        app.set_compare(CompareState::new(slot, assoc, view, !args.keep_order));
     }
 
     fn set_symbols(&self, app: &mut App) {

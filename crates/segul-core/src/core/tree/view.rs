@@ -276,6 +276,34 @@ impl TreeView {
         true
     }
 
+    /// Sets the order of the clades below each listed node, such as to line
+    /// up two trees, laying out rows once. Orders that are not the node's
+    /// own children are skipped. Ladderizing again goes back to sorted or
+    /// file order. Returns whether anything changed.
+    pub fn reorder_children(&mut self, orders: &[(NodeId, Vec<NodeId>)]) -> bool {
+        let mut changed = false;
+        for (id, order) in orders {
+            if id.index() >= self.tree.len() {
+                continue;
+            }
+            let current: Vec<NodeId> = self.tree.children(*id).collect();
+            if current == *order || !is_same_set(&current, order) {
+                continue;
+            }
+            if !changed {
+                self.keep_file_order();
+            }
+            self.tree.set_children(*id, order);
+            changed = true;
+        }
+        if changed {
+            self.is_rotated = true;
+            self.search_names = OnceLock::new();
+            self.layout_rows();
+        }
+        changed
+    }
+
     // Keeps the children of each internal node as in the file, before the
     // first reorder.
     fn keep_file_order(&mut self) {
@@ -843,6 +871,18 @@ fn node_heights(tree: &Tree) -> Option<Vec<f64>> {
         }
     }
     (!tree.is_empty()).then_some(heights)
+}
+
+// Whether `a` and `b` hold the same nodes in any order.
+fn is_same_set(a: &[NodeId], b: &[NodeId]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    let mut a = a.to_vec();
+    let mut b = b.to_vec();
+    a.sort_unstable_by_key(|id| id.index());
+    b.sort_unstable_by_key(|id| id.index());
+    a == b
 }
 
 // Newick needs quotes around labels with spaces or punctuation.

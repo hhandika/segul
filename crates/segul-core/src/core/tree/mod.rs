@@ -1,12 +1,14 @@
 //! Phylogenetic tree core operations.
 
 pub mod collapse;
+pub mod compare;
 pub mod convert;
 pub mod distance;
 pub mod estimate;
 pub mod overview;
 pub mod rename;
 pub mod shape;
+pub(crate) mod splits;
 pub mod summary;
 pub mod support;
 pub mod tip_label;

@@ -8,10 +8,13 @@ use ratatui::Frame;
 use ratatui::buffer::Buffer;
 use ratatui::layout::{Constraint, Layout, Rect};
 use ratatui::style::{Color, Style, Stylize};
+use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
+use ratatui::widgets::canvas::{Canvas as Plot, Line as PlotLine};
+use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::color::{Colormap, Rgb, Theme, blend};
+use segul_core::core::tree::compare::CladeStatus;
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
 use segul_core::core::tree::support::{SupportClass, is_support_label};
 use segul_core::core::tree::tip_label::TipSpan;
@@ -30,6 +33,7 @@ use super::app::{
     App, Overlay, SCALE_MENU, ScaleBarAlign, ScaleBarLabel, ScaleMenuItem, SidebarTab,
     length_decimals, nice_step,
 };
+use super::compare::CompareView;
 use super::symbols::{SYMBOL_MENU, SymbolMenuItem};
 use super::timescale::{MENU, MenuItem};
 use super::units::BarValues;
@@ -43,6 +47,8 @@ const RULER_GAP: usize = 10;
 const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 // Cells in the branch color swatch on the layer bar.
 const SWATCH: usize = 5;
+// Columns between two trees side by side, at least.
+const MIN_GUTTER: u16 = 8;
 
 // Line directions in a canvas cell.
 const UP: u8 = 1;
@@ -56,6 +62,13 @@ pub(super) struct TreePalette {
     tertiary: Color,
     // Background of node bars, such as 95% HPD intervals.
     bar: Color,
+    // Clades the other tree groups differently, and lines to where it
+    // puts them.
+    conflict: Color,
+    // Clades the other tree leaves unresolved.
+    unresolved: Color,
+    // Lines between linked tips.
+    link: Color,
     colormap: Colormap,
     is_truecolor: bool,
     // Assumed terminal background, for timescale shading.
@@ -80,6 +93,19 @@ impl TreePalette {
             accent,
             tertiary: to_color(source.tertiary, is_truecolor),
             bar: to_color(source.gap, is_truecolor),
+            conflict: match is_truecolor {
+                true => Color::Rgb(0xE6, 0x61, 0x00),
+                false => Color::LightRed,
+            },
+            unresolved: match is_truecolor {
+                true => Color::Rgb(0x8C, 0x8C, 0x8C),
+                false => Color::DarkGray,
+            },
+            link: match (theme, is_truecolor) {
+                (_, false) => Color::Gray,
+                (Theme::Dark, true) => Color::Rgb(0x6E, 0x76, 0x81),
+                (Theme::Light, true) => Color::Rgb(0xA0, 0xA6, 0xAE),
+            },
             colormap,
             is_truecolor,
             background,
@@ -126,10 +152,15 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         Constraint::Min(1),
     ])
     .areas(main);
+    // Side by side, the axis parts follow one tree only, so they are hidden.
+    let is_tangle = app.is_tangle();
+    let top_ruler = app.top_ruler && !is_tangle;
+    let bottom_ruler = app.bottom_ruler && !is_tangle;
+    let show_scale_bar = app.show_scale_bar && !is_tangle;
     // Rulers above and below the tree, and the scale bar above or below
     // them: one line with its length on the right, two with the length
     // above or below.
-    let bar_height = match (app.show_scale_bar, app.scale_bar_label) {
+    let bar_height = match (show_scale_bar, app.scale_bar_label) {
         (false, _) => 0,
         (true, ScaleBarLabel::Right) => 1,
         (true, _) => 2,
@@ -141,13 +172,17 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     };
     // Timescale rows depend only on the width, so find them before the layout.
     app.canvas_cols = tree_area.width as usize;
-    let band_ranks = app.timescale_ranks();
+    let band_ranks = if is_tangle {
+        Vec::new()
+    } else {
+        app.timescale_ranks()
+    };
     let band_height = (band_ranks.len() as u16).min(tree_area.height.saturating_sub(3) / 2);
     let [bar_top, ruler_top, canvas, ruler_bottom, bands, bar_bottom] = Layout::vertical([
         Constraint::Length(bar_above),
-        Constraint::Length(u16::from(app.top_ruler)),
+        Constraint::Length(u16::from(top_ruler)),
         Constraint::Min(1),
-        Constraint::Length(u16::from(app.bottom_ruler)),
+        Constraint::Length(u16::from(bottom_ruler)),
         Constraint::Length(band_height),
         Constraint::Length(bar_below),
     ])
@@ -158,17 +193,13 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     } else {
         bar_bottom
     };
+    let split = split_compare(app, canvas);
+    let canvas = split.focus;
 
-    app.refresh_bar_extent();
-    app.refresh_lines();
-    app.canvas_lines = canvas.height as usize;
-    app.canvas_cols = canvas.width as usize;
-    app.clamp_scroll();
-    app.canvas_rows = app
-        .lines()
-        .rows_in(app.top_row, canvas.height as usize)
-        .max(1);
+    prepare_canvas(app, canvas);
     app.areas.canvas = canvas;
+    app.areas.mirrored = app.is_mirrored();
+    app.areas.other = split.other.unwrap_or_default();
     app.areas.overview = overview;
     app.areas.sidebar = if app.show_sidebar {
         sidebar_block().inner(sidebar)
@@ -181,16 +212,19 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         render_overview(frame.buffer_mut(), overview, app, palette);
     }
     render_layer_bar(frame.buffer_mut(), layer_bar, app, palette);
+    if let Some(summary) = app.compare_summary() {
+        render_compare_summary(frame.buffer_mut(), layer_bar, &summary, palette);
+    }
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
-    if app.top_ruler {
+    if top_ruler {
         render_ruler(frame.buffer_mut(), ruler_top, app, Edge::Top);
     }
-    if app.bottom_ruler {
+    if bottom_ruler {
         render_ruler(frame.buffer_mut(), ruler_bottom, app, Edge::Bottom);
     }
-    if app.show_scale_bar {
+    if show_scale_bar {
         render_scale_bar(frame.buffer_mut(), scale_bar, app);
     }
     let shading = if app.timescale.shading {
@@ -198,8 +232,14 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
     } else {
         None
     };
-    render_canvas(frame.buffer_mut(), canvas, app, palette, shading);
-    if app.symbols.show_legend {
+    let mirrored = app.areas.mirrored;
+    render_side(frame.buffer_mut(), canvas, app, palette, shading, mirrored);
+    if let (Some(other), Some(gutter)) = (split.other, split.gutter) {
+        render_tangle(frame.buffer_mut(), canvas, other, gutter, app, palette);
+    } else if let Some(gutter) = split.gutter {
+        render_conflict_links(frame.buffer_mut(), gutter, app, palette);
+    }
+    if app.symbols.show_legend && !is_tangle {
         render_legend(frame, canvas, app, palette);
     }
     render_bands(frame.buffer_mut(), bands, app, palette, band_ranks);
@@ -212,6 +252,332 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &TreePalette) {
         Overlay::ScaleBar(index) => render_scale_bar_menu(frame, area, app, *index, palette),
         Overlay::Symbols(index) => render_symbols_menu(frame, area, app, *index, palette),
         _ => (),
+    }
+}
+// How the two trees compare, at the right end of the layer bar.
+fn render_compare_summary(buf: &mut Buffer, area: Rect, summary: &str, palette: &TreePalette) {
+    let text = format!(" {summary} ");
+    let len = text.chars().count().min(area.width as usize);
+    let x = area.x + area.width - len as u16;
+    buf.set_stringn(x, area.y, &text, len, Style::new().fg(palette.accent));
+}
+
+// Areas for two trees: the focused one, the other one when side by side,
+// and the strip between them, or beside one tree for conflict links.
+struct CompareSplit {
+    focus: Rect,
+    other: Option<Rect>,
+    gutter: Option<Rect>,
+}
+
+fn split_compare(app: &App, canvas: Rect) -> CompareSplit {
+    match app.compare_view() {
+        Some(CompareView::Tangle) => {
+            let gutter = (canvas.width / 5).max(MIN_GUTTER);
+            let [left, gutter, right] = Layout::horizontal([
+                Constraint::Fill(1),
+                Constraint::Length(gutter),
+                Constraint::Fill(1),
+            ])
+            .areas(canvas);
+            let (focus, other) = if app.is_mirrored() {
+                (right, left)
+            } else {
+                (left, right)
+            };
+            CompareSplit {
+                focus,
+                other: Some(other),
+                gutter: Some(gutter),
+            }
+        }
+        Some(CompareView::Conflict) if !app.conflict_links().is_empty() => {
+            let lanes = app.conflict_links().len() as u16;
+            let gutter = (lanes * 2 + 2).min(canvas.width / 4).max(MIN_GUTTER / 2);
+            let [focus, gutter] =
+                Layout::horizontal([Constraint::Fill(1), Constraint::Length(gutter)]).areas(canvas);
+            CompareSplit {
+                focus,
+                other: None,
+                gutter: Some(gutter),
+            }
+        }
+        _ => CompareSplit {
+            focus: canvas,
+            other: None,
+            gutter: None,
+        },
+    }
+}
+
+// Sizes the view to `canvas` and keeps the scroll inside it.
+fn prepare_canvas(app: &mut App, canvas: Rect) {
+    app.refresh_bar_extent();
+    app.refresh_lines();
+    app.canvas_lines = canvas.height as usize;
+    app.canvas_cols = canvas.width as usize;
+    app.clamp_scroll();
+    app.canvas_rows = app
+        .lines()
+        .rows_in(app.top_row, canvas.height as usize)
+        .max(1);
+}
+
+// Draws the focused tree, mirrored with the root on the right when asked.
+// A mirrored tree is drawn unmirrored off screen and flipped, then its
+// names are written facing the tips.
+fn render_side(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &App,
+    palette: &TreePalette,
+    shading: Option<Rank>,
+    mirrored: bool,
+) {
+    if !mirrored {
+        render_canvas(buf, area, app, palette, shading, false);
+        return;
+    }
+    let mut scratch = Buffer::empty(Rect::new(0, 0, area.width, area.height));
+    let scratch_area = scratch.area;
+    render_canvas(&mut scratch, scratch_area, app, palette, None, true);
+    for y in 0..area.height {
+        for x in 0..area.width {
+            let cell = &scratch[(x, y)];
+            let target = &mut buf[(area.x + area.width - 1 - x, area.y + y)];
+            *target = cell.clone();
+            if let Some(c) = cell.symbol().chars().next() {
+                target.set_char(mirror_char(c));
+            }
+        }
+    }
+    render_mirrored_names(buf, area, app, palette);
+}
+
+// Tip names right-aligned before the tips of a mirrored tree.
+fn render_mirrored_names(buf: &mut Buffer, area: Rect, app: &App, palette: &TreePalette) {
+    let view = &app.view;
+    let tree = view.tree();
+    let layout = app.lines();
+    let first = app.top_row;
+    let top = layout.row(first);
+    let rows = layout.rows_in(first, area.height as usize);
+    let width = area.width as isize;
+    for row in first..(first + rows).min(view.row_count()) {
+        let node = view.row_node(row);
+        let y = layout.row(row) - top;
+        if y >= area.height as usize {
+            break;
+        }
+        let tip_col = width - 1 - app.column(view.x(node, app.scale));
+        let mut style = Style::new();
+        if app.bold_names {
+            style = style.bold();
+        }
+        if app.is_selected && node == app.cursor {
+            style = style.fg(palette.accent).bold();
+        }
+        let is_tip = tree.is_leaf(node);
+        let mut text = String::new();
+        if is_tip && app.show_tip_names {
+            text = app
+                .tip_format
+                .display(view.label(node).unwrap_or(""))
+                .into_owned();
+        } else if !is_tip {
+            let label = view.label(node).unwrap_or("").trim();
+            if !label.is_empty() {
+                text.push_str(label);
+            }
+        }
+        if view.is_folded(node) {
+            style = style.fg(palette.accent);
+            let tips = format!("[+{} tips] ◂", count(view.tips_below(node)));
+            text = if text.is_empty() {
+                tips
+            } else {
+                format!("{text} {tips}")
+            };
+        }
+        if text.is_empty() {
+            continue;
+        }
+        let start = tip_col - 1 - text.chars().count() as isize;
+        put_text(buf, area, start, y, &text, style);
+    }
+}
+
+// Box lines with left and right swapped, for mirrored trees.
+fn mirror_char(c: char) -> char {
+    match c {
+        '├' => '┤',
+        '┤' => '├',
+        '┌' => '┐',
+        '┐' => '┌',
+        '└' => '┘',
+        '┘' => '└',
+        '┣' => '┫',
+        '┫' => '┣',
+        '┏' => '┓',
+        '┓' => '┏',
+        '┗' => '┛',
+        '┛' => '┗',
+        '▸' => '◂',
+        '◂' => '▸',
+        other => other,
+    }
+}
+
+// Line of `node` on the canvas, or of the folded clade hiding it, from the
+// top of the view.
+fn node_line(app: &App, node: NodeId) -> Option<f64> {
+    let layout = app.lines();
+    let top = layout.row(app.top_row) as f64;
+    let tree = app.view.tree();
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if let Some(line) = layout.node(id) {
+            return Some(line as f64 - top);
+        }
+        current = tree.parent(id);
+    }
+    None
+}
+
+// Whether `node` is `ancestor` or inside its clade.
+fn is_within(app: &App, node: NodeId, ancestor: NodeId) -> bool {
+    let tree = app.view.tree();
+    let mut current = Some(node);
+    while let Some(id) = current {
+        if id == ancestor {
+            return true;
+        }
+        current = tree.parent(id);
+    }
+    false
+}
+
+// The other tree beside the focused one, and lines between linked tips.
+// Links from the selected clade are drawn last, in the accent color.
+fn render_tangle(
+    buf: &mut Buffer,
+    focus: Rect,
+    other: Rect,
+    gutter: Rect,
+    app: &mut App,
+    palette: &TreePalette,
+) {
+    let focus_mirrored = app.areas.mirrored;
+    let focused: Vec<(Option<f64>, bool)> = app
+        .tip_links()
+        .iter()
+        .map(|&(tip, _)| {
+            let selected = app.is_selected && is_within(app, tip, app.cursor);
+            (node_line(app, tip), selected)
+        })
+        .collect();
+    let others = app
+        .with_other(|app| {
+            prepare_canvas(app, other);
+            render_side(buf, other, app, palette, None, !focus_mirrored);
+            app.tip_links()
+                .iter()
+                .map(|&(tip, _)| node_line(app, tip))
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    // Sizes go back to the focused tree, for keys and clicks.
+    prepare_canvas(app, focus);
+
+    let height = gutter.height as f64;
+    let mut lines: Vec<(f64, f64, bool)> = focused
+        .iter()
+        .zip(&others)
+        .filter_map(|(&(a, selected), &b)| Some((a?, b?, selected)))
+        .filter(|&(a, b, _)| !(a < 0.0 && b < 0.0 || a >= height && b >= height))
+        .map(|(a, b, selected)| {
+            // The left tree's tip is always at x = 0.
+            if focus_mirrored {
+                (b, a, selected)
+            } else {
+                (a, b, selected)
+            }
+        })
+        .collect();
+    lines.sort_by_key(|&(_, _, selected)| selected);
+    let (link, accent) = (palette.link, palette.accent);
+    Plot::default()
+        .marker(Marker::Braille)
+        .x_bounds([0.0, 1.0])
+        .y_bounds([0.0, height])
+        .paint(|ctx| {
+            for &(a, b, selected) in &lines {
+                ctx.draw(&PlotLine {
+                    x1: 0.0,
+                    y1: height - a - 0.5,
+                    x2: 1.0,
+                    y2: height - b - 0.5,
+                    color: if selected { accent } else { link },
+                });
+            }
+        })
+        .render(gutter, buf);
+}
+
+// Lines from each moved clade to where the other tree puts it, in lanes
+// beside the tree so they do not overlap.
+fn render_conflict_links(buf: &mut Buffer, gutter: Rect, app: &App, palette: &TreePalette) {
+    let height = gutter.height as isize;
+    let mut spans: Vec<(isize, isize)> = app
+        .conflict_links()
+        .iter()
+        .filter_map(|link| {
+            let from = node_line(app, link.from)?.round() as isize;
+            let to = node_line(app, link.to)?.round() as isize;
+            (from != to).then_some((from, to))
+        })
+        .collect();
+    // Short lines take the inner lanes.
+    spans.sort_by_key(|&(a, b)| (a - b).abs());
+    let mut lanes: Vec<Vec<(isize, isize)>> = Vec::new();
+    let style = Style::new().fg(palette.conflict);
+    for (from, to) in spans {
+        let (lo, hi) = (from.min(to), from.max(to));
+        if hi < 0 || lo >= height {
+            continue;
+        }
+        let lane = match lanes
+            .iter()
+            .position(|used| used.iter().all(|&(a, b)| hi < a || lo > b))
+        {
+            Some(lane) => lane,
+            None => {
+                lanes.push(Vec::new());
+                lanes.len() - 1
+            }
+        };
+        lanes[lane].push((lo, hi));
+        let col = 1 + 2 * lane as isize;
+        if col >= gutter.width as isize {
+            continue;
+        }
+        let mut put = |x: isize, y: isize, c: char| {
+            if (0..height).contains(&y) && (0..gutter.width as isize).contains(&x) {
+                buf[(gutter.x + x as u16, gutter.y + y as u16)]
+                    .set_char(c)
+                    .set_style(style);
+            }
+        };
+        for y in lo + 1..hi {
+            put(col, y, '│');
+        }
+        for x in 0..col {
+            put(x, from, '─');
+            put(x, to, '─');
+        }
+        put(0, to, '◂');
+        put(col, lo, '╮');
+        put(col, hi, '╯');
     }
 }
 
@@ -907,6 +1273,7 @@ fn render_canvas(
     app: &App,
     palette: &TreePalette,
     shading: Option<Rank>,
+    mirrored: bool,
 ) {
     let view = &app.view;
     let tree = view.tree();
@@ -926,6 +1293,11 @@ fn render_canvas(
             Some(t) => Style::new().fg(palette.colormap_at(t)),
             None => Style::new(),
         };
+        match app.compare_status(node) {
+            Some(CladeStatus::Conflict) => style = style.fg(palette.conflict),
+            Some(CladeStatus::Unresolved) => style = style.fg(palette.unresolved),
+            _ => (),
+        }
         if app.is_selected && node == app.cursor {
             style = style.fg(palette.accent).bold();
         }
@@ -1050,6 +1422,10 @@ fn render_canvas(
     // Layer values on internal branches, right before the node, when they
     // fit on the branch.
     let label_style = Style::new().fg(palette.tertiary);
+    // Mirrored trees get their names and values written afterwards.
+    if mirrored {
+        return;
+    }
     let branch_nodes: &[NodeId] = if app.show_branch_labels { &nodes } else { &[] };
     for &node in branch_nodes {
         let Some(parent) = tree.parent(node) else {
@@ -1341,7 +1717,11 @@ const HELP: &[(&str, &str, &str)] = &[
         "r R Ctrl+R, ^K R M O, t",
         "Root on branch, midpoint, original; rotate",
     ),
-    ("[ / ]", "[ / ]", "Previous / next tree in file"),
+    (
+        "[ / ], Tab x u w",
+        "[ / ], Tab x u w",
+        "Next tree; 2 trees: switch, view, untangle, swap",
+    ),
     (
         "Ctrl+F, F3",
         "Ctrl+F, fn+F3",
@@ -1920,6 +2300,46 @@ mod test {
         let text = screen(&mut app, &palette);
         assert!(text.contains("Keyboard shortcuts"));
         assert!(text.contains("Quit"));
+    }
+
+    #[test]
+    fn test_render_two_trees() {
+        use super::super::compare::{CompareState, CompareView, TreeSlot};
+
+        let files = [PathBuf::from("tests/files/trees/compare_left.nwk")];
+        let other = [PathBuf::from("tests/files/trees/compare_right.nwk")];
+        let mut app = app(&files);
+        let tree = read_tree_at(&other[0], TreeFmt::Auto, 0).expect("Failed reading fixture");
+        let slot = TreeSlot::new(
+            &other,
+            TreeFmt::Auto,
+            TreeView::new(tree),
+            &app.tip_format,
+            app.row_lines,
+        );
+        app.set_compare(CompareState::new(slot, None, CompareView::Tangle, true));
+        let palette = palette();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Side by side"), "{text}");
+        assert!(text.contains("RF 4/6"), "{text}");
+        // The right tree is mirrored: names come before the tips, and its
+        // clades open to the left.
+        let half = |needle: &str| {
+            let row = text
+                .lines()
+                .find(|l| l.contains(needle))
+                .expect("Failed finding F");
+            let at = row.find(needle).expect("Failed finding F");
+            row[..at].chars().count() * 2 < row.chars().count()
+        };
+        assert!(half("─ F"), "{text}");
+        assert!(!half("F ─"), "{text}");
+        assert!(text.contains('├') && text.contains('┤'), "{text}");
+
+        app.cycle_compare_view();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Conflicts"), "{text}");
+        assert!(text.contains('◂'), "{text}");
     }
 
     #[test]

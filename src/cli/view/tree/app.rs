@@ -18,6 +18,7 @@ use segul_core::core::tree::view::{
 use segul_core::parser::tree::{NodeId, TreeFmt};
 use segul_core::timescale::Rank;
 
+use super::compare::CompareState;
 use super::layers::Layers;
 use super::lines::LineLayout;
 use super::symbols::{SYMBOL_MENU, SymbolMenuItem, SymbolState};
@@ -238,6 +239,10 @@ pub(super) struct Areas {
     pub(super) sidebar: Rect,
     /// Layer bar entries and the slot each toggles.
     pub(super) layers: Vec<(Rect, usize)>,
+    /// The canvas is drawn mirrored, with the root on the right.
+    pub(super) mirrored: bool,
+    /// Canvas of the other tree when two are side by side.
+    pub(super) other: Rect,
 }
 
 pub(super) struct App<'a> {
@@ -250,7 +255,7 @@ pub(super) struct App<'a> {
     pub(super) tree_index: usize,
     /// Trees in the file, once counted.
     pub(super) tree_count: Option<usize>,
-    counter: Option<Receiver<usize>>,
+    pub(super) counter: Option<Receiver<usize>>,
     /// Named clades, for the sidebar.
     pub(super) clades: Vec<NodeId>,
     pub(super) cursor: NodeId,
@@ -304,7 +309,7 @@ pub(super) struct App<'a> {
     /// Columns for tip names: the longest name, until resized.
     pub(super) name_width: u16,
     // Whether the names were resized, so new trees keep that width.
-    is_name_width_set: bool,
+    pub(super) is_name_width_set: bool,
     pub(super) overlay: Overlay,
     /// Last search, kept for F3 after the prompt closes.
     pub(super) find_query: String,
@@ -322,11 +327,14 @@ pub(super) struct App<'a> {
     /// Changes whenever rows change, so cached drawings can be refreshed.
     pub(super) layout_version: u64,
     // Whether a clade was rotated since the tree was last ladderized.
-    is_rotated: bool,
+    pub(super) is_rotated: bool,
+    /// Changes whenever the tree itself changes: rerooted, collapsed, or
+    /// another tree opened.
+    pub(super) tree_generation: u64,
     // Canvas lines of rows and nodes, with the layout version and spacing
     // they were made for.
-    line_layout: LineLayout,
-    line_key: (u64, usize),
+    pub(super) line_layout: LineLayout,
+    pub(super) line_key: (u64, usize),
     /// Overview strip with the width, layout version, and mode it was made
     /// for.
     pub(super) overview: Option<(usize, u64, OverviewKind, OverviewPlot)>,
@@ -334,14 +342,16 @@ pub(super) struct App<'a> {
     /// Tree width as a share of the fitted width, times the zoom.
     pub(super) width_factor: f64,
     // Positions node bars reach, with what they were found for.
-    bar_extent: Option<(f64, f64)>,
-    bar_extent_key: Option<(Option<String>, TreeScale, u64)>,
+    pub(super) bar_extent: Option<(f64, f64)>,
+    pub(super) bar_extent_key: Option<(Option<String>, TreeScale, u64)>,
     pub(super) areas: Areas,
     /// Geologic timescale bands for dated trees.
     pub(super) timescale: TimescaleState,
     /// Node support symbols and the legend, with names for the values in
     /// support labels.
     pub(super) symbols: SymbolState,
+    /// A second tree to compare with, if any.
+    pub(super) compare: Option<CompareState<'a>>,
 }
 
 impl<'a> App<'a> {
@@ -406,6 +416,7 @@ impl<'a> App<'a> {
             canvas_cols: 1,
             layout_version: 0,
             is_rotated: false,
+            tree_generation: 0,
             line_layout,
             line_key: (0, 1),
             overview: None,
@@ -416,6 +427,7 @@ impl<'a> App<'a> {
             areas: Areas::default(),
             timescale: TimescaleState::off(),
             symbols,
+            compare: None,
         };
         app.count_trees();
         app
@@ -427,7 +439,12 @@ impl<'a> App<'a> {
 
     /// Whether trees are still being counted or the timescale checked.
     pub(super) fn is_busy(&self) -> bool {
-        self.is_counting() || self.timescale.is_updating()
+        self.is_counting()
+            || self.timescale.is_updating()
+            || self
+                .compare
+                .as_ref()
+                .is_some_and(|c| c.other.counter.is_some())
     }
 
     /// Whether trees in the file are still being counted.
@@ -440,30 +457,17 @@ impl<'a> App<'a> {
         if let Some(note) = self.timescale.poll_update() {
             self.message = Some(note);
         }
-        if let Some(rx) = &self.counter {
-            match rx.try_recv() {
-                Ok(count) => {
-                    self.tree_count = Some(count);
-                    self.counter = None;
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.counter = None,
-                Err(mpsc::TryRecvError::Empty) => (),
-            }
+        poll_counter(&mut self.counter, &mut self.tree_count);
+        if let Some(compare) = &mut self.compare {
+            let other = &mut compare.other;
+            poll_counter(&mut other.counter, &mut other.tree_count);
         }
     }
 
     // Counts trees on another thread, so large files open at once.
     fn count_trees(&mut self) {
-        let (tx, rx) = mpsc::channel();
-        let path = self.path().to_path_buf();
-        let fmt = self.input_fmt;
-        thread::spawn(move || {
-            if let Ok(count) = count_trees(&path, fmt) {
-                let _ = tx.send(count);
-            }
-        });
         self.tree_count = None;
-        self.counter = Some(rx);
+        self.counter = Some(spawn_count(self.path(), self.input_fmt));
     }
 
     /// Canvas columns for branches; tip names use the rest, up to half the
@@ -576,6 +580,11 @@ impl<'a> App<'a> {
 
     pub(super) fn handle_key(&mut self, key: KeyEvent) {
         self.message = None;
+        self.handle_key_inner(key);
+        self.sync_compare();
+    }
+
+    fn handle_key_inner(&mut self, key: KeyEvent) {
         match self.overlay {
             Overlay::None => self.handle_view_key(key),
             Overlay::Help => {
@@ -767,6 +776,10 @@ impl<'a> App<'a> {
             KeyCode::Char('r') => self.root_on_cursor(),
             KeyCode::Char('R') => self.root_at_midpoint(),
             KeyCode::Char('t') => self.rotate_cursor(),
+            KeyCode::Tab => self.switch_side(),
+            KeyCode::Char('x') if !ctrl => self.cycle_compare_view(),
+            KeyCode::Char('u') if !ctrl => self.toggle_untangle(),
+            KeyCode::Char('w') if !ctrl => self.swap_trees(),
             KeyCode::Char(' ') | KeyCode::Enter => self.toggle_fold(),
             KeyCode::Char('*') => self.unfold_all(),
             KeyCode::Char('[') => self.step_tree(-1),
@@ -1108,6 +1121,7 @@ impl<'a> App<'a> {
             Ok(count) => {
                 self.clades = self.view.named_clades();
                 // Collapsing rebuilds the tree, which drops rotations.
+                self.tree_generation += 1;
                 self.is_rotated = false;
                 self.layout_version += 1;
                 self.go_to_node(self.view.collapsed_id(source));
@@ -1463,6 +1477,11 @@ impl<'a> App<'a> {
     }
 
     pub(super) fn handle_mouse(&mut self, mouse: MouseEvent) {
+        self.handle_mouse_inner(mouse);
+        self.sync_compare();
+    }
+
+    fn handle_mouse_inner(&mut self, mouse: MouseEvent) {
         if self.overlay != Overlay::None {
             return;
         }
@@ -1481,7 +1500,9 @@ impl<'a> App<'a> {
             MouseEventKind::ScrollUp => self.scroll_rows(-3),
             MouseEventKind::ScrollDown => self.scroll_rows(3),
             MouseEventKind::Down(MouseButton::Left) => {
-                if self.areas.overview.contains(at) {
+                if self.areas.other.contains(at) {
+                    self.switch_side();
+                } else if self.areas.overview.contains(at) {
                     self.jump_overview(mouse.column);
                 } else if self.areas.sidebar.contains(at) {
                     self.click_sidebar(at);
@@ -1695,7 +1716,22 @@ impl<'a> App<'a> {
     // Canvas column of a mouse position on the canvas.
     fn canvas_col(&self, at: Position) -> Option<usize> {
         let canvas = self.areas.canvas;
-        canvas.contains(at).then(|| (at.x - canvas.x) as usize)
+        canvas
+            .contains(at)
+            .then(|| self.unmirror(at.x - canvas.x) as usize)
+    }
+
+    // Column from the left of the canvas as drawn unmirrored.
+    pub(super) fn unmirror(&self, col: u16) -> u16 {
+        if self.areas.mirrored {
+            self.areas
+                .canvas
+                .width
+                .saturating_sub(1)
+                .saturating_sub(col)
+        } else {
+            col
+        }
     }
 
     fn root_on_cursor(&mut self) {
@@ -1745,6 +1781,7 @@ impl<'a> App<'a> {
                 }
                 self.clades = self.view.named_clades();
                 // Rooting lays the tree out again in its new file order.
+                self.tree_generation += 1;
                 self.is_rotated = false;
                 self.layout_version += 1;
                 self.go_to_node(node);
@@ -2075,7 +2112,7 @@ impl<'a> App<'a> {
             self.clear_selection();
             return;
         }
-        let col = (at.x - canvas.x) as isize;
+        let col = self.unmirror(at.x - canvas.x) as isize;
         let tree = self.view.tree();
         // Nodes on the clicked line, and lines joining clades across it.
         let nearest = lines
@@ -2254,15 +2291,42 @@ impl<'a> App<'a> {
             self.name_width = fit_name_width(&view, &self.tip_format);
         }
         self.view = view;
+        self.tree_generation += 1;
         self.top_row = 0;
         self.left_col = 0;
         self.layout_version += 1;
     }
 }
 
+// Counts trees in `path` on another thread, so large files open at once.
+pub(super) fn spawn_count(path: &Path, fmt: TreeFmt) -> Receiver<usize> {
+    let (tx, rx) = mpsc::channel();
+    let path = path.to_path_buf();
+    thread::spawn(move || {
+        if let Ok(count) = count_trees(&path, fmt) {
+            let _ = tx.send(count);
+        }
+    });
+    rx
+}
+
+// Picks up a tree count once it is in.
+fn poll_counter(counter: &mut Option<Receiver<usize>>, tree_count: &mut Option<usize>) {
+    if let Some(rx) = counter {
+        match rx.try_recv() {
+            Ok(count) => {
+                *tree_count = Some(count);
+                *counter = None;
+            }
+            Err(mpsc::TryRecvError::Disconnected) => *counter = None,
+            Err(mpsc::TryRecvError::Empty) => (),
+        }
+    }
+}
+
 // Room for the longest tip name as shown, with a space before it and one
 // after.
-fn fit_name_width(view: &TreeView, format: &TipFormat) -> u16 {
+pub(super) fn fit_name_width(view: &TreeView, format: &TipFormat) -> u16 {
     let tree = view.tree();
     let longest = tree
         .leaves()
