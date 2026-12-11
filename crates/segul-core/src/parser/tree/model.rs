@@ -446,7 +446,17 @@ impl Tree {
     /// Rename leaf labels. `rename` returns the new name, or `None` to keep
     /// the old one. Renamed leaves store inline labels, so names from a
     /// NEXUS TRANSLATE table no longer point to the shared taxon table.
-    pub(crate) fn rename_tips(&mut self, mut rename: impl FnMut(&str) -> Option<String>) {
+    /// Internal labels, such as support values, are never passed.
+    ///
+    /// ```
+    /// use segul_core::parser::tree::parse_tree_str;
+    ///
+    /// let mut tree = parse_tree_str("((A,B)95,C);").unwrap();
+    /// tree.rename_tips(|label| (label == "A").then(|| String::from("Alpha")));
+    /// let tips: Vec<_> = tree.leaves().filter_map(|id| tree.label(id)).collect();
+    /// assert_eq!(tips, ["Alpha", "B", "C"]);
+    /// ```
+    pub fn rename_tips(&mut self, mut rename: impl FnMut(&str) -> Option<String>) {
         let leaves: Vec<NodeId> = self.leaves().collect();
         for id in leaves {
             let Some(name) = self.label(id).and_then(&mut rename) else {

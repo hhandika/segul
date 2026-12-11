@@ -88,6 +88,7 @@ Performance:
 
 Library Changes:
 
+- `Tree::rename_tips` is now public, so programs can rename tips in a tree before writing it.
 - Added `SupportSource` and `support_sources` (`core::tree::support`), `Tree::set_support_source`, `Tree::support_source`, `Tree::annotation_number`, `TreeView::set_support_source`, and `split_entries`, `is_support_key`, and `annotation_number` in `parser::tree`. Support read from annotations also accepts `label`, `bs`, `support`, and `ufboot` keys. `annotation_keys` splits slash-joined keys and leaves out the key that gives support.
 - Extracted the generic color library and renderer-agnostic plotting engine (`color`, `spec`, and feature-gated `fonts`, `render`, `batch`, and `pdf`) into a new standalone `segul-plot` crate so external programs can reuse the plotting and color API without depending on `segul-core`. `segul-core` retains SEGUL-specific `color::residue` and summary plot presets and re-exports `segul-plot` modules for compatibility.
 - `TreeSummaryStats` adds `support_histogram` and `top_topologies`, and `TreeDistanceMetricSummary` adds a per-metric `histogram`, using the new `ValueHistogram` type. The fields are optional in `report.json`, so older reports still load.
