@@ -14,9 +14,10 @@ use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::color::{Colormap, Rgb, Theme, blend};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
 use segul_core::core::tree::support::{SupportClass, is_support_label};
+use segul_core::core::tree::tip_label::TipSpan;
 use segul_core::core::tree::view::{LayerValue, TreeScale};
 use segul_core::helper::types::DataType;
-use segul_core::parser::tree::Rootedness;
+use segul_core::parser::tree::{NodeId, Rootedness};
 use segul_core::timescale::Rank;
 use segul_core::timescale::band::fit_label;
 
@@ -1049,7 +1050,8 @@ fn render_canvas(
     // Layer values on internal branches, right before the node, when they
     // fit on the branch.
     let label_style = Style::new().fg(palette.tertiary);
-    for &node in &nodes {
+    let branch_nodes: &[NodeId] = if app.show_branch_labels { &nodes } else { &[] };
+    for &node in branch_nodes {
         let Some(parent) = tree.parent(node) else {
             continue;
         };
@@ -1106,7 +1108,26 @@ fn render_canvas(
             let tips = format!("▸ [+{} tips]", count(view.tips_below(node)));
             col = put_text(buf, area, col, y, &tips, name_style);
         }
-        let spans = app.tip_format.spans(label);
+        let is_tip = tree.is_leaf(node);
+        if is_tip && !app.show_tip_names {
+            // A dot still marks tips that match a search.
+            if matches.contains(&node) {
+                put_text(buf, area, col, y, "●", Style::new().fg(palette.accent));
+            }
+            continue;
+        }
+        // Tip formatting is for tip names; a folded clade shows its label,
+        // a name or support value, as written.
+        let spans = if is_tip {
+            app.tip_format.spans(label)
+        } else if label.trim().is_empty() {
+            Vec::new()
+        } else {
+            vec![TipSpan {
+                text: label.to_string(),
+                is_italic: false,
+            }]
+        };
         if !spans.is_empty() {
             col = put_text(buf, area, col, y, " ", name_style);
         }
@@ -1118,7 +1139,8 @@ fn render_canvas(
             };
             col = put_text(buf, area, col, y, &span.text, style);
         }
-        if tree.is_leaf(node)
+        if is_tip
+            && app.show_branch_labels
             && let Some(values) = app.layers.labels(tree, node, app.label_decimals)
         {
             col = put_text(buf, area, col, y, "  ", Style::new());
@@ -1205,6 +1227,23 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &TreePalette
                 Span::from(format!("{input}▏")),
                 Span::from("  Enter apply · empty for auto · Esc cancel").dim(),
             ])
+        }
+        Overlay::Text { field, input } => {
+            let mut spans = vec![
+                Span::from(field.prompt()).fg(palette.accent),
+                Span::from(format!("{input}▏")),
+            ];
+            match &app.message {
+                Some(message) => spans.push(Span::from(format!("  {message}")).fg(palette.accent)),
+                None => spans.push(
+                    Span::from(format!(
+                        "  Enter apply · {} · Esc cancel",
+                        field.empty_note()
+                    ))
+                    .dim(),
+                ),
+            }
+            Line::from(spans)
         }
         Overlay::CutoffText(input) | Overlay::CollapseText(input) => {
             let prompt = if matches!(app.overlay, Overlay::CollapseText(_)) {
@@ -1298,8 +1337,8 @@ const HELP: &[(&str, &str, &str)] = &[
         "Zoom in / out / fit",
     ),
     (
-        "r, R, Ctrl+R, t",
-        "r, R, Ctrl+R, t",
+        "r R Ctrl+R, ^K R M O, t",
+        "r R Ctrl+R, ^K R M O, t",
         "Root on branch, midpoint, original; rotate",
     ),
     ("[ / ]", "[ / ]", "Previous / next tree in file"),
@@ -1322,7 +1361,7 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "F5 / F6, Ctrl+K B / Y",
         "Ctrl+K B / Y",
-        "Node bars, such as 95% HPD; support symbols",
+        "Node bars; symbols, collapse, value names",
     ),
     (
         "Ctrl+B, Ctrl+K T",
@@ -1340,9 +1379,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Row spacing, heavy lines, grid lines, legend",
     ),
     (
-        "Ctrl+K A / L, + - 0",
-        "Ctrl+K A / L, + - 0",
-        "Rulers, scale bar and unit settings; length",
+        "Ctrl+K A L E P V J + - 0",
+        "Ctrl+K A L E P V J + - 0",
+        "Rulers; scale bar menu, ends, label, place, length",
     ),
     (
         "Ctrl+K [ ] / Z / D / . ,",
@@ -1350,9 +1389,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Tree width, ladderize, overview, decimals",
     ),
     (
-        "Ctrl+K F / U / I / N / X",
-        "Ctrl+K F / U / I / N / X",
-        "Names: replace, spaces, italic, bold, align",
+        "Ctrl+K F U I N X, Q",
+        "Ctrl+K F U I N X, Q",
+        "Name replace, spaces, italic, bold, align; labels",
     ),
     (
         "Ctrl+PgUp / PgDn, Ctrl+P",
@@ -1468,6 +1507,10 @@ fn render_timescale_menu(
             MenuItem::Shading => format!("{} Shade behind the tree", check(timescale.shading)),
             MenuItem::Theme => format!("    Colors: {}", timescale.theme.label()),
             MenuItem::Unit => format!("    Node ages in: {}", timescale.age.unit.label()),
+            MenuItem::TipAge => format!(
+                "    Youngest tip age: {} Ma…",
+                LayerValue::Number(timescale.age.tip_age_ma).format(None)
+            ),
             MenuItem::Auto => format!(
                 "{} Divisions: auto",
                 check(timescale.ranks == RankSelection::Auto)
@@ -1718,6 +1761,9 @@ fn render_symbols_menu(
             SymbolMenuItem::Show => format!("{} Show symbols", check(symbols.show)),
             SymbolMenuItem::Scheme => format!("    Scheme: {}", symbols.scheme().label()),
             SymbolMenuItem::Value => format!("    Value: {}", symbols.part_name()),
+            SymbolMenuItem::ValueNames => {
+                format!("    Value names: {}…", symbols.part_names().join("/"))
+            }
             SymbolMenuItem::Weak => format!("    Weak from: {}", number(weak)),
             SymbolMenuItem::Strong => format!("    Strong from: {}", number(strong)),
             SymbolMenuItem::Custom => String::from("    Custom cutoffs…"),
@@ -1905,6 +1951,30 @@ mod test {
             .collect();
         assert!(columns.windows(2).all(|w| w[0] == w[1]));
         assert!(text.contains("┄ Rattus"));
+
+        // A folded clade shows its label as written, not renamed.
+        app.align_tips = false;
+        app.tip_format = TipFormat::new(
+            TipRename::Replace(String::from("98"), String::from("zz")),
+            false,
+            ItalicRule::Off,
+        )
+        .expect("Failed making tip format");
+        let clade = app
+            .view
+            .tree()
+            .parent(app.cursor)
+            .expect("Tip has a parent");
+        app.view.toggle_fold(clade);
+        app.layout_version += 1;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("▸ [+2 tips] 98"), "{text}");
+        assert!(!text.contains("zz"));
+
+        // Hidden names leave the tips unlabeled.
+        app.show_tip_names = false;
+        let text = screen(&mut app, &palette);
+        assert!(!text.contains("Taxon_C"), "{text}");
     }
 
     #[test]

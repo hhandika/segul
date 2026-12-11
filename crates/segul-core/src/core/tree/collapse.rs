@@ -33,7 +33,7 @@ use colored::Colorize;
 use rayon::prelude::*;
 
 use crate::core::tree::convert::output_tree_path;
-use crate::core::tree::support::{SupportParts, node_support};
+use crate::core::tree::support::{SupportParts, node_support_parts};
 use crate::helper::progress::{self, ProgressReporter};
 use crate::helper::utils;
 use crate::parser::tree::{
@@ -131,7 +131,7 @@ impl CollapseRule {
             if tree.hybrid_info(id).is_some() {
                 continue;
             }
-            if let Some(&value) = node_support(tree, id).get(index) {
+            if let Some(value) = node_support_parts(tree, id).get(index).copied().flatten() {
                 weak[id.index()] = value < cutoff;
             }
         }

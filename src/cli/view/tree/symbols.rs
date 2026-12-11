@@ -19,6 +19,7 @@ pub(super) enum SymbolMenuItem {
     Show,
     Scheme,
     Value,
+    ValueNames,
     Weak,
     Strong,
     Custom,
@@ -29,10 +30,11 @@ pub(super) enum SymbolMenuItem {
     CollapseBelow,
 }
 
-pub(super) const SYMBOL_MENU: [SymbolMenuItem; 11] = [
+pub(super) const SYMBOL_MENU: [SymbolMenuItem; 12] = [
     SymbolMenuItem::Show,
     SymbolMenuItem::Scheme,
     SymbolMenuItem::Value,
+    SymbolMenuItem::ValueNames,
     SymbolMenuItem::Weak,
     SymbolMenuItem::Strong,
     SymbolMenuItem::Custom,

@@ -29,6 +29,7 @@ use std::str::FromStr;
 
 use anyhow::{Result, anyhow, bail};
 
+use crate::parser::tree::model::parse_support_parts;
 use crate::parser::tree::{NodeId, Tree};
 
 // SH-aLRT and UFboot cutoffs for reliable clades, from the IQ-TREE manual.
@@ -211,18 +212,22 @@ pub struct SupportParts {
 
 impl SupportParts {
     /// Reads the values of every internal node. Nodes with fewer values
-    /// line up from the left.
+    /// line up from the left, and missing values such as `NA` keep their
+    /// place.
     pub fn detect(tree: &Tree) -> Self {
-        let nodes: Vec<Vec<f64>> = tree
+        let nodes: Vec<Vec<Option<f64>>> = tree
             .preorder()
-            .map(|id| node_support(tree, id))
+            .map(|id| node_support_parts(tree, id))
             .filter(|v| !v.is_empty())
             .collect();
         let count = nodes.iter().map(Vec::len).max().unwrap_or(0);
         let fractions: Vec<bool> = (0..count)
             .map(|i| {
-                let mut values = nodes.iter().filter_map(|v| v.get(i)).peekable();
-                values.peek().is_some() && values.all(|v| (0.0..=1.0).contains(v))
+                let mut values = nodes
+                    .iter()
+                    .filter_map(|v| v.get(i).copied().flatten())
+                    .peekable();
+                values.peek().is_some() && values.all(|v| (0.0..=1.0).contains(&v))
             })
             .collect();
         let names = guess_names(&fractions);
@@ -366,9 +371,10 @@ impl SupportClassifier {
     /// Class of internal node `id`. Tips, the root, nodes without support,
     /// and values below the weak cutoff have none.
     pub fn classify(&self, tree: &Tree, id: NodeId) -> Option<SupportClass> {
-        let values = node_support(tree, id);
+        let values = node_support_parts(tree, id);
+        let value_at = |i: usize| values.get(i).copied().flatten();
         if let Some((alrt, ufboot)) = self.alrt_ufboot()
-            && let (Some(&a), Some(&u)) = (values.get(alrt), values.get(ufboot))
+            && let (Some(a), Some(u)) = (value_at(alrt), value_at(ufboot))
         {
             let scale = |v: f64, i: usize| {
                 if self.parts.is_fraction(i) {
@@ -387,7 +393,7 @@ impl SupportClassifier {
             };
         }
         let part = self.part();
-        let value = *values.get(part)?;
+        let value = value_at(part)?;
         let scheme = match self.scheme {
             SupportScheme::AlrtUfBoot => SupportScheme::UfBoot,
             scheme => scheme,
@@ -420,28 +426,33 @@ impl SupportClassifier {
     }
 }
 
-/// Whether `label` holds only support values, such as `95` or IQ-TREE
-/// `82.1/0.97/99`, rather than a clade name.
+/// Whether `label` holds only support values, such as `95`, IQ-TREE
+/// `82.1/0.97/99`, or `82/NA/99` with a missing value, rather than a clade
+/// name.
 pub fn is_support_label(label: &str) -> bool {
-    let label = label.trim();
-    !label.is_empty()
-        && label
-            .split('/')
-            .all(|p| p.trim().parse::<f64>().is_ok_and(f64::is_finite))
+    !parse_support_parts(label).is_empty()
 }
 
 /// Support values of internal node `id`: every part of labels such as
 /// `82.1/99`, or one value from the label or annotations. Empty for tips
-/// and the root.
+/// and the root. Missing parts such as `NA` are skipped, so use
+/// [`node_support_parts`] to read a value by its position.
 pub fn node_support(tree: &Tree, id: NodeId) -> Vec<f64> {
+    node_support_parts(tree, id).into_iter().flatten().collect()
+}
+
+/// Support values of internal node `id` by position, as
+/// [`node_support`], with missing parts such as `NA` in `82/NA/99` as
+/// `None`.
+pub fn node_support_parts(tree: &Tree, id: NodeId) -> Vec<Option<f64>> {
     if tree.is_leaf(id) || tree.is_root(id) {
         return Vec::new();
     }
-    let parts = tree.support_values(id);
+    let parts = tree.support_parts(id);
     if parts.len() > 1 {
         return parts;
     }
-    tree.support_value(id).into_iter().collect()
+    tree.support_value(id).map(Some).into_iter().collect()
 }
 
 /// Whether every support value in `tree` is between 0 and 1, as in
@@ -690,5 +701,38 @@ mod test {
         assert!(!is_support_label("Primates/82/99"));
         assert!(!is_support_label("82/"));
         assert!(!is_support_label(""));
+        assert!(is_support_label("82/NA/99"));
+        assert!(!is_support_label("NA"));
+    }
+
+    #[test]
+    fn test_missing_part_keeps_position() {
+        let tree = parse_tree_str("((A,B)82/NA/99,(C,D)70/0.4/96,E);").unwrap();
+        let parts = SupportParts::detect(&tree);
+        assert_eq!(parts.names(), ["SH-aLRT", "aBayes", "UFboot"]);
+        let nodes: Vec<_> = tree
+            .preorder()
+            .map(|id| node_support_parts(&tree, id))
+            .filter(|v| !v.is_empty())
+            .collect();
+        assert_eq!(nodes[0], [Some(82.0), None, Some(99.0)]);
+        assert_eq!(
+            node_support(&tree, tree.preorder().nth(1).unwrap()),
+            [82.0, 99.0]
+        );
+        // UFboot is still read as the third value.
+        let classifier = SupportClassifier::new(SupportScheme::UfBoot, &tree);
+        let classes: Vec<_> = tree
+            .preorder()
+            .filter(|&id| !tree.is_leaf(id) && !tree.is_root(id))
+            .map(|id| classifier.classify(&tree, id))
+            .collect();
+        assert_eq!(
+            classes,
+            [Some(SupportClass::Strong), Some(SupportClass::Strong)]
+        );
+        let classifier = SupportClassifier::new(SupportScheme::Posterior, &tree);
+        let first = tree.preorder().nth(1).unwrap();
+        assert_eq!(classifier.classify(&tree, first), None);
     }
 }

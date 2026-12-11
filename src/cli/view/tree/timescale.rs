@@ -15,15 +15,17 @@ pub(super) enum MenuItem {
     Shading,
     Theme,
     Unit,
+    TipAge,
     Auto,
     Rank(Rank),
 }
 
-pub(super) const MENU: [MenuItem; 12] = [
+pub(super) const MENU: [MenuItem; 13] = [
     MenuItem::Show,
     MenuItem::Shading,
     MenuItem::Theme,
     MenuItem::Unit,
+    MenuItem::TipAge,
     MenuItem::Auto,
     MenuItem::Rank(Rank::SuperEon),
     MenuItem::Rank(Rank::Eon),

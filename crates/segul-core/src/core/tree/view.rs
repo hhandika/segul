@@ -41,7 +41,7 @@ use anyhow::{Context, Result};
 
 use crate::core::tree::collapse::{CollapseMap, CollapseRule, collapse_mapped};
 use crate::core::tree::estimate::rooting::{reroot_midpoint_mapped, reroot_on_branch_mapped};
-use crate::core::tree::support::{SupportParts, is_support_label, node_support};
+use crate::core::tree::support::{SupportParts, is_support_label, node_support_parts};
 use crate::parser::tree::{
     AnnotationValue, NodeId, ParseOptions, Rootedness, Tree, TreeFmt, TreeReader,
 };
@@ -967,9 +967,10 @@ impl TreeLayer for SupportPartLayer {
     }
 
     fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
-        node_support(tree, id)
+        node_support_parts(tree, id)
             .get(self.index)
             .copied()
+            .flatten()
             .map(LayerValue::Number)
     }
 }

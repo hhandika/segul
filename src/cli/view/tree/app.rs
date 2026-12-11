@@ -25,7 +25,7 @@ use super::timescale::{MENU, MenuItem, TimescaleState};
 use super::units::{BarValues, UnitChoice, age_symbol, duration_symbol};
 
 /// Columns per unit of tree width, as multiples of the screen width.
-pub(super) const ZOOM_LEVELS: [usize; 6] = [1, 2, 4, 8, 16, 32];
+pub(super) const ZOOM_LEVELS: [usize; 7] = [1, 2, 4, 8, 16, 32, 64];
 const JUMP_COLUMNS: usize = 10;
 /// Columns a click may land from a node and still pick it.
 const CLICK_COLUMNS: isize = 2;
@@ -63,6 +63,58 @@ pub(super) enum Overlay {
     CutoffText(String),
     /// Cutoff to collapse weak branches below.
     CollapseText(String),
+    /// A value typed for a menu entry.
+    Text {
+        field: TextField,
+        input: String,
+    },
+}
+
+/// Menu entries set by typing a value.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum TextField {
+    /// Age of the youngest tip in Ma.
+    TipAge,
+    /// Names of the values in support labels, comma separated.
+    ValueNames,
+    /// Scale bar length in tree units.
+    BarLength,
+}
+
+impl TextField {
+    /// Prompt shown before the typed text.
+    pub(super) fn prompt(&self) -> &'static str {
+        match self {
+            Self::TipAge => " Youngest tip age (Ma): ",
+            Self::ValueNames => " Value names (comma separated): ",
+            Self::BarLength => " Scale bar length: ",
+        }
+    }
+
+    /// What an empty entry does.
+    pub(super) fn empty_note(&self) -> &'static str {
+        match self {
+            Self::TipAge => "empty for 0",
+            Self::ValueNames => "empty for guessed names",
+            Self::BarLength => "empty for auto",
+        }
+    }
+
+    // The menu the prompt was opened from, at its entry.
+    fn menu(&self) -> Overlay {
+        let at = |found: Option<usize>| found.unwrap_or(0);
+        match self {
+            Self::TipAge => {
+                Overlay::Timescale(at(MENU.iter().position(|i| *i == MenuItem::TipAge)))
+            }
+            Self::ValueNames => Overlay::Symbols(at(SYMBOL_MENU
+                .iter()
+                .position(|i| *i == SymbolMenuItem::ValueNames))),
+            Self::BarLength => Overlay::ScaleBar(at(SCALE_MENU
+                .iter()
+                .position(|i| *i == ScaleMenuItem::Length))),
+        }
+    }
 }
 
 /// Find and replace prompt for tip names, applied as it is typed.
@@ -241,6 +293,10 @@ pub(super) struct App<'a> {
     pub(super) bold_names: bool,
     /// Tip names line up after the farthest tip, with leaders.
     pub(super) align_tips: bool,
+    /// Tip names are drawn; off leaves the tree the whole canvas.
+    pub(super) show_tip_names: bool,
+    /// Layer values are drawn on branches and after tips.
+    pub(super) show_branch_labels: bool,
     // Last italic pattern, to edit again.
     italic_pattern: String,
     pub(super) show_sidebar: bool,
@@ -265,6 +321,8 @@ pub(super) struct App<'a> {
     pub(super) canvas_cols: usize,
     /// Changes whenever rows change, so cached drawings can be refreshed.
     pub(super) layout_version: u64,
+    // Whether a clade was rotated since the tree was last ladderized.
+    is_rotated: bool,
     // Canvas lines of rows and nodes, with the layout version and spacing
     // they were made for.
     line_layout: LineLayout,
@@ -330,6 +388,8 @@ impl<'a> App<'a> {
             tip_format,
             bold_names: false,
             align_tips: false,
+            show_tip_names: true,
+            show_branch_labels: true,
             italic_pattern: String::new(),
             show_sidebar: false,
             sidebar_tab: SidebarTab::Trees,
@@ -345,6 +405,7 @@ impl<'a> App<'a> {
             canvas_lines: 1,
             canvas_cols: 1,
             layout_version: 0,
+            is_rotated: false,
             line_layout,
             line_key: (0, 1),
             overview: None,
@@ -365,8 +426,13 @@ impl<'a> App<'a> {
     }
 
     /// Whether trees are still being counted or the timescale checked.
+    pub(super) fn is_busy(&self) -> bool {
+        self.is_counting() || self.timescale.is_updating()
+    }
+
+    /// Whether trees in the file are still being counted.
     pub(super) fn is_counting(&self) -> bool {
-        self.counter.is_some() || self.timescale.is_updating()
+        self.counter.is_some()
     }
 
     /// Picks up the tree count and timescale update when they finish.
@@ -403,7 +469,13 @@ impl<'a> App<'a> {
     /// Canvas columns for branches; tip names use the rest, up to half the
     /// canvas.
     pub(super) fn tree_cols(&self) -> usize {
-        let names = (self.name_width as usize).min(self.canvas_cols / 2);
+        // Hidden names keep a little room for find markers.
+        let width = if self.show_tip_names {
+            self.name_width
+        } else {
+            2
+        };
+        let names = (width as usize).min(self.canvas_cols / 2);
         self.canvas_cols.saturating_sub(names).max(4)
     }
 
@@ -523,6 +595,76 @@ impl<'a> App<'a> {
             Overlay::Symbols(_) => self.handle_symbols_key(key),
             Overlay::CutoffText(_) => self.handle_cutoff_text_key(key),
             Overlay::CollapseText(_) => self.handle_collapse_text_key(key),
+            Overlay::Text { .. } => self.handle_text_key(key),
+        }
+    }
+
+    // Typing a value for a menu entry; Enter applies it, and Esc returns
+    // to the menu unchanged.
+    fn handle_text_key(&mut self, key: KeyEvent) {
+        let Overlay::Text { field, input } = &mut self.overlay else {
+            return;
+        };
+        let field = *field;
+        match key.code {
+            KeyCode::Esc => self.overlay = field.menu(),
+            KeyCode::Enter => {
+                let text = input.trim().to_string();
+                match self.apply_text(field, &text) {
+                    Ok(note) => {
+                        self.overlay = field.menu();
+                        self.message = Some(note);
+                    }
+                    Err(e) => self.message = Some(e),
+                }
+            }
+            KeyCode::Backspace => {
+                input.pop();
+            }
+            KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => input.push(c),
+            _ => (),
+        }
+    }
+
+    // Applies a typed value, returning a note, or why it was refused.
+    fn apply_text(&mut self, field: TextField, text: &str) -> Result<String, String> {
+        match field {
+            TextField::TipAge => {
+                let age = if text.is_empty() {
+                    0.0
+                } else {
+                    parse_number(text)
+                        .filter(|v| *v >= 0.0)
+                        .ok_or_else(|| format!("Enter an age of 0 or more, not \"{text}\""))?
+                };
+                self.timescale.age.tip_age_ma = age;
+                self.layout_version += 1;
+                Ok(format!("Youngest tip age: {} Ma", number_text(age)))
+            }
+            TextField::ValueNames => {
+                if self.symbols.part_names().len() < 2 {
+                    return Err(String::from("Support labels hold one value"));
+                }
+                let names: Vec<String> = if text.is_empty() {
+                    Vec::new()
+                } else {
+                    text.split(',').map(|n| n.trim().to_string()).collect()
+                };
+                self.set_support_names(names);
+                Ok(format!("Values: {}", self.symbols.part_names().join(", ")))
+            }
+            TextField::BarLength => {
+                if text.is_empty() {
+                    self.reset_scale_bar_length();
+                    return Ok(String::from("Scale bar length: auto"));
+                }
+                let length = parse_number(text)
+                    .filter(|v| *v > 0.0)
+                    .ok_or_else(|| format!("Enter a length above 0, not \"{text}\""))?;
+                self.scale_bar_length = Some(length);
+                self.show_scale_bar = true;
+                Ok(format!("Scale bar length: {}", number_text(length)))
+            }
         }
     }
 
@@ -569,6 +711,7 @@ impl<'a> App<'a> {
                 KeyCode::Char('r' | 'R') => self.root_on_cursor(),
                 KeyCode::Char('s' | 'S') => self.toggle_scale(),
                 KeyCode::Char('t' | 'T') => self.toggle_sidebar_tab(),
+                KeyCode::Char('q' | 'Q') => self.cycle_labels(),
                 KeyCode::Char('x' | 'X') => {
                     self.align_tips = !self.align_tips;
                     self.message = Some(on_off("Aligned names", self.align_tips));
@@ -604,7 +747,7 @@ impl<'a> App<'a> {
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
                 self.message = Some(String::from(
-                    "Ctrl+K: C color · B bars · Y symbols · K legend · S scale · H rows · W lines · A G L E P V J + - 0 axis · . , decimals · F I U N X names · T list · R M O root · Ctrl+G timescale",
+                    "Ctrl+K: C color · B bars · Y symbols · K legend · S scale · H rows · W lines · Q labels · Z ladder · D overview · [ ] width · A G L E P V J + - 0 axis · . , decimals · F I U N X names · T list · R M O root · Ctrl+G timescale",
                 ));
             }
             KeyCode::Char('f') if ctrl => self.overlay = Overlay::Find(String::new()),
@@ -651,7 +794,9 @@ impl<'a> App<'a> {
             KeyCode::Up => self.move_row(-1),
             KeyCode::Down => self.move_row(1),
             KeyCode::Home => self.set_cursor(self.view.row_node(0)),
-            KeyCode::End => self.set_cursor(self.view.row_node(self.view.row_count() - 1)),
+            KeyCode::End => {
+                self.set_cursor(self.view.row_node(self.view.row_count().saturating_sub(1)))
+            }
             KeyCode::PageUp if ctrl => self.step_file(-1),
             KeyCode::PageDown if ctrl => self.step_file(1),
             KeyCode::PageUp => self.move_row(-page),
@@ -689,7 +834,7 @@ impl<'a> App<'a> {
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Left | KeyCode::Right => {
                 self.apply_timescale_item(MENU[index])
             }
-            KeyCode::Char('y' | 'c') => self.copy_citation(),
+            KeyCode::Char('y' | 'Y' | 'c' | 'C') => self.copy_citation(),
             _ => (),
         }
     }
@@ -697,6 +842,12 @@ impl<'a> App<'a> {
     fn apply_timescale_item(&mut self, item: MenuItem) {
         let timescale = &mut self.timescale;
         match item {
+            MenuItem::TipAge => {
+                self.overlay = Overlay::Text {
+                    field: TextField::TipAge,
+                    input: number_text(timescale.age.tip_age_ma),
+                }
+            }
             MenuItem::Show => timescale.show = !timescale.show,
             MenuItem::Shading => timescale.shading = !timescale.shading,
             MenuItem::Theme => timescale.set_theme(timescale.theme.next()),
@@ -716,6 +867,17 @@ impl<'a> App<'a> {
             KeyCode::Up => self.overlay = Overlay::ScaleBar(index.saturating_sub(1)),
             KeyCode::Down => {
                 self.overlay = Overlay::ScaleBar((index + 1).min(SCALE_MENU.len() - 1))
+            }
+            // ← and → step the length; Enter types one.
+            KeyCode::Enter if item == ScaleMenuItem::Length => {
+                let input = match self.scale_bar_length {
+                    Some(length) => number_text(length),
+                    None => String::new(),
+                };
+                self.overlay = Overlay::Text {
+                    field: TextField::BarLength,
+                    input,
+                };
             }
             KeyCode::Char(' ') | KeyCode::Enter | KeyCode::Right => {
                 self.apply_scale_item(item, true)
@@ -737,7 +899,9 @@ impl<'a> App<'a> {
                 self.message = Some(on_off("Scale bar", self.show_scale_bar));
             }
             ScaleMenuItem::Values => {
-                self.scale_bar_values = self.scale_bar_values.next(&self.view);
+                let view = &self.view;
+                self.scale_bar_values =
+                    step_cycle(self.scale_bar_values, forward, |v| v.next(view));
                 // A length set in the old values means something else now.
                 self.scale_bar_length = None;
                 self.message = Some(format!(
@@ -746,14 +910,16 @@ impl<'a> App<'a> {
                 ));
             }
             ScaleMenuItem::Unit => {
-                self.scale_bar_unit = self.scale_bar_unit.next();
+                let unit = std::mem::take(&mut self.scale_bar_unit);
+                self.scale_bar_unit = step_cycle(unit, forward, UnitChoice::next);
                 self.message = Some(format!(
                     "Scale bar unit: {}",
                     self.scale_bar_unit.label(self.scale_bar_auto_unit())
                 ));
             }
             ScaleMenuItem::AxisUnit => {
-                self.axis_unit = self.axis_unit.next();
+                let unit = std::mem::take(&mut self.axis_unit);
+                self.axis_unit = step_cycle(unit, forward, UnitChoice::next);
                 self.message = Some(format!(
                     "Axis unit: {}",
                     self.axis_unit.label(self.axis_auto_unit())
@@ -773,10 +939,11 @@ impl<'a> App<'a> {
             }
             ScaleMenuItem::Length => self.step_scale_bar(forward),
             ScaleMenuItem::Decimals => {
-                self.scale_bar_decimals = next_decimals(self.scale_bar_decimals);
+                self.scale_bar_decimals =
+                    step_cycle(self.scale_bar_decimals, forward, |d| next_decimals(*d));
                 self.message = Some(decimals_note("Scale bar", self.scale_bar_decimals));
             }
-            ScaleMenuItem::Label => self.cycle_scale_bar_label(),
+            ScaleMenuItem::Label => self.cycle_scale_bar_label(forward),
             ScaleMenuItem::Place => {
                 self.scale_bar_top = !self.scale_bar_top;
                 self.message = Some(String::from(if self.scale_bar_top {
@@ -786,11 +953,11 @@ impl<'a> App<'a> {
                 }));
             }
             ScaleMenuItem::Align => {
-                self.scale_bar_align = match self.scale_bar_align {
+                self.scale_bar_align = step_cycle(self.scale_bar_align, forward, |a| match a {
                     ScaleBarAlign::Left => ScaleBarAlign::Center,
                     ScaleBarAlign::Center => ScaleBarAlign::Right,
                     ScaleBarAlign::Right => ScaleBarAlign::Left,
-                };
+                });
                 self.message = Some(format!(
                     "Scale bar on the {}",
                     match self.scale_bar_align {
@@ -889,6 +1056,12 @@ impl<'a> App<'a> {
                 symbols.cycle_part(forward, tree);
                 self.message = Some(format!("Node symbols on {}", symbols.part_name()));
             }
+            SymbolMenuItem::ValueNames => {
+                self.overlay = Overlay::Text {
+                    field: TextField::ValueNames,
+                    input: symbols.part_names().join(", "),
+                }
+            }
             SymbolMenuItem::Weak | SymbolMenuItem::Strong => {
                 symbols.step_cutoff(item == SymbolMenuItem::Strong, forward, tree);
                 self.message = Some(format!("Node symbols: {}", symbols.scheme()));
@@ -923,6 +1096,10 @@ impl<'a> App<'a> {
     /// keeping the selection.
     pub(super) fn apply_collapse(&mut self) {
         let rule = self.symbols.collapse_rule();
+        if self.symbols.collapse && !self.symbols.has_support() {
+            self.message = Some(String::from("No support values to collapse"));
+            return;
+        }
         if rule.as_ref() == self.view.collapse_rule() {
             return;
         }
@@ -930,6 +1107,8 @@ impl<'a> App<'a> {
         match self.view.set_collapse(rule.clone()) {
             Ok(count) => {
                 self.clades = self.view.named_clades();
+                // Collapsing rebuilds the tree, which drops rotations.
+                self.is_rotated = false;
                 self.layout_version += 1;
                 self.go_to_node(self.view.collapsed_id(source));
                 self.message = Some(match rule {
@@ -1536,6 +1715,7 @@ impl<'a> App<'a> {
             self.message = Some(String::from("Tips have no clades to rotate"));
             return;
         }
+        self.is_rotated = true;
         self.layout_version += 1;
         self.go_to_node(self.cursor);
         self.message = Some(String::from("Rotated the selected branch"));
@@ -1564,6 +1744,8 @@ impl<'a> App<'a> {
                     self.scale = default_scale(&self.view);
                 }
                 self.clades = self.view.named_clades();
+                // Rooting lays the tree out again in its new file order.
+                self.is_rotated = false;
                 self.layout_version += 1;
                 self.go_to_node(node);
                 self.message = Some(done.to_string());
@@ -1605,20 +1787,52 @@ impl<'a> App<'a> {
         self.message = Some(format!("Tree width {:.0}%", factor * 100.0));
     }
 
-    // File order, then larger clades first, then smaller first.
+    // File order, then larger clades first, then smaller first. After a
+    // rotation, the first press puts the current order back.
     fn cycle_ladder(&mut self) {
-        let next = match self.view.ladder() {
-            Ladder::None => Ladder::Decreasing,
-            Ladder::Decreasing => Ladder::Increasing,
-            Ladder::Increasing => Ladder::None,
+        let current = self.view.ladder();
+        let next = if self.is_rotated {
+            current
+        } else {
+            match current {
+                Ladder::None => Ladder::Decreasing,
+                Ladder::Decreasing => Ladder::Increasing,
+                Ladder::Increasing => Ladder::None,
+            }
         };
         self.view.ladderize(next);
         self.layout_version += 1;
         self.go_to_node(self.cursor);
-        self.message = Some(String::from(match next {
+        let order = match next {
             Ladder::None => "Clades in file order",
             Ladder::Decreasing => "Larger clades first",
             Ladder::Increasing => "Smaller clades first",
+        };
+        self.message = Some(if self.is_rotated {
+            format!("Rotations cleared; {}", order.to_lowercase())
+        } else {
+            order.to_string()
+        });
+        self.is_rotated = false;
+    }
+
+    // Tip names and branch values, then names only, values only, and none.
+    fn cycle_labels(&mut self) {
+        let (names, values) = match (self.show_tip_names, self.show_branch_labels) {
+            (true, true) => (true, false),
+            (true, false) => (false, true),
+            (false, true) => (false, false),
+            (false, false) => (true, true),
+        };
+        self.show_tip_names = names;
+        self.show_branch_labels = values;
+        self.layout_version += 1;
+        self.scroll_to_cursor();
+        self.message = Some(String::from(match (names, values) {
+            (true, true) => "Tip names and branch values",
+            (true, false) => "Tip names only",
+            (false, true) => "Branch values only",
+            (false, false) => "No labels",
         }));
     }
 
@@ -1712,12 +1926,12 @@ impl<'a> App<'a> {
         }));
     }
 
-    fn cycle_scale_bar_label(&mut self) {
-        self.scale_bar_label = match self.scale_bar_label {
+    fn cycle_scale_bar_label(&mut self, forward: bool) {
+        self.scale_bar_label = step_cycle(self.scale_bar_label, forward, |l| match l {
             ScaleBarLabel::Right => ScaleBarLabel::Above,
             ScaleBarLabel::Above => ScaleBarLabel::Below,
             ScaleBarLabel::Below => ScaleBarLabel::Right,
-        };
+        });
         self.message = Some(String::from(match self.scale_bar_label {
             ScaleBarLabel::Right => "Scale bar length on the right",
             ScaleBarLabel::Above => "Scale bar length above",
@@ -1955,16 +2169,22 @@ impl<'a> App<'a> {
             return;
         }
         match read_tree_at(self.path(), self.input_fmt, index) {
+            Ok(tree) if tree.is_empty() => {
+                self.message = Some(format!("Tree {} has no tips", index + 1));
+            }
             Ok(tree) => {
                 self.tree_index = index;
                 self.show(TreeView::new(tree));
             }
-            Err(_) => {
+            // Before the count is in, reading past the end is the only way
+            // to find the last tree.
+            Err(e) if is_past_last_tree(&e) => {
                 self.message = Some(String::from("At the last tree"));
                 if self.tree_count.is_none() {
                     self.tree_count = Some(self.tree_index + 1);
                 }
             }
+            Err(e) => self.message = Some(format!("{e:#}")),
         }
     }
 
@@ -1984,6 +2204,10 @@ impl<'a> App<'a> {
             return;
         }
         match read_tree_at(&self.files[index], self.input_fmt, 0) {
+            Ok(tree) if tree.is_empty() => {
+                let name = self.files[index].display();
+                self.message = Some(format!("Failed finding a tree in {name}"));
+            }
             Ok(tree) => {
                 self.file_index = index;
                 self.tree_index = 0;
@@ -2007,6 +2231,7 @@ impl<'a> App<'a> {
     }
 
     fn show(&mut self, mut view: TreeView) {
+        self.is_rotated = false;
         self.symbols.refresh(view.tree());
         if let Some(rule) = self.symbols.collapse_rule()
             && let Err(e) = view.set_collapse(Some(rule))
@@ -2048,6 +2273,45 @@ fn fit_name_width(view: &TreeView, format: &TipFormat) -> u16 {
     u16::try_from(longest + 2)
         .unwrap_or(MAX_NAME_WIDTH)
         .clamp(MIN_NAME_WIDTH, MAX_NAME_WIDTH)
+}
+
+// A finite number typed by the user, allowing thousands separators.
+fn parse_number(text: &str) -> Option<f64> {
+    text.replace(',', "")
+        .trim()
+        .parse::<f64>()
+        .ok()
+        .filter(|v| v.is_finite())
+}
+
+// A number without trailing zeros, such as `66.5` or `0`.
+fn number_text(value: f64) -> String {
+    LayerValue::Number(value).format(None)
+}
+
+// The value after `value` in the cycle `next` walks, or the one before it
+// when `forward` is false.
+fn step_cycle<T: Clone + PartialEq>(value: T, forward: bool, next: impl Fn(&T) -> T) -> T {
+    if forward {
+        return next(&value);
+    }
+    // Cycles here are short. A value the cycle never comes back to, such
+    // as a custom unit, steps forward instead.
+    let mut current = value.clone();
+    for _ in 0..64 {
+        let following = next(&current);
+        if following == value {
+            return current;
+        }
+        current = following;
+    }
+    next(&value)
+}
+
+// Whether a failed read only ran past the last tree, rather than hitting
+// a malformed one. `read_tree_at` reports that as "Failed finding tree".
+fn is_past_last_tree(error: &anyhow::Error) -> bool {
+    error.chain().count() == 1 && error.to_string().starts_with("Failed finding tree")
 }
 
 // Node ages for time trees, else branch lengths, else a cladogram.
@@ -2241,7 +2505,7 @@ mod test {
     fn test_count_trees() {
         let files = [PathBuf::from(MULTI)];
         let mut app = app(&files);
-        while app.is_counting() {
+        while app.is_busy() {
             app.poll_count();
             thread::yield_now();
         }
@@ -2753,9 +3017,11 @@ mod test {
         app.handle_key(key(KeyCode::Down));
         app.handle_key(key(KeyCode::Right));
         assert_eq!(app.symbols.scheme(), SupportScheme::UfBoot);
-        // Stepping a cutoff makes custom cutoffs, past the value choice.
-        app.handle_key(key(KeyCode::Down));
-        app.handle_key(key(KeyCode::Down));
+        // Stepping a cutoff makes custom cutoffs, past the value choice and
+        // its names.
+        for _ in 0..3 {
+            app.handle_key(key(KeyCode::Down));
+        }
         app.handle_key(key(KeyCode::Left));
         assert_eq!(
             app.symbols.scheme(),
@@ -2836,6 +3102,183 @@ mod test {
         // Off restores every branch.
         app.overlay = Overlay::Symbols(collapse);
         app.handle_key(key(KeyCode::Enter));
+        assert!(!app.view.is_collapsed());
+    }
+
+    #[test]
+    fn test_malformed_tree_is_not_the_end() {
+        // Kept out of tests/files, where batch tests read every tree.
+        let dir = tempfile::tempdir().expect("Failed making a temp dir");
+        let path = dir.path().join("malformed_second.nwk");
+        std::fs::write(
+            &path,
+            "((A:0.1,B:0.2):0.3,C:0.4);\n((A:0.1,B:0.2:0.3,C:0.4;\n",
+        )
+        .expect("Failed writing tree");
+        let files = [path];
+        let mut app = app(&files);
+        app.open_tree(1);
+        assert_eq!(app.tree_index, 0);
+        let message = app.message.clone().unwrap_or_default();
+        assert_ne!(message, "At the last tree");
+        assert!(!message.is_empty());
+
+        // Past the last tree of a good file is still the end.
+        let files = [PathBuf::from(SIMPLE)];
+        let mut simple = self::app(&files);
+        simple.open_tree(1);
+        assert_eq!(simple.message.as_deref(), Some("At the last tree"));
+        assert_eq!(simple.tree_count, Some(1));
+    }
+
+    #[test]
+    fn test_scale_menu_steps_back() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let at = |item| SCALE_MENU.iter().position(|i| *i == item).unwrap();
+        app.overlay = Overlay::ScaleBar(at(ScaleMenuItem::Align));
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Left);
+        app.handle_key(key(KeyCode::Right));
+        assert_eq!(app.scale_bar_align, ScaleBarAlign::Center);
+        app.overlay = Overlay::ScaleBar(at(ScaleMenuItem::Label));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.scale_bar_label, ScaleBarLabel::Above);
+        app.overlay = Overlay::ScaleBar(at(ScaleMenuItem::Decimals));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.scale_bar_decimals, Some(MAX_DECIMALS));
+        app.overlay = Overlay::ScaleBar(at(ScaleMenuItem::Unit));
+        app.handle_key(key(KeyCode::Left));
+        assert_eq!(app.scale_bar_unit, UnitChoice::Preset("ka"));
+    }
+
+    #[test]
+    fn test_label_toggles() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char('q')));
+        };
+        let with_names = app.tree_cols();
+        chord(&mut app);
+        assert!(app.show_tip_names && !app.show_branch_labels);
+        chord(&mut app);
+        assert!(!app.show_tip_names && app.show_branch_labels);
+        // Hidden names give the tree more room.
+        assert!(app.tree_cols() > with_names);
+        chord(&mut app);
+        assert_eq!(app.message.as_deref(), Some("No labels"));
+        chord(&mut app);
+        assert!(app.show_tip_names && app.show_branch_labels);
+    }
+
+    #[test]
+    fn test_ladder_clears_rotations() {
+        // Simple: ((A,B)98,(C,D,E)85).
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        let chord = |app: &mut App, c: char| {
+            app.handle_key(with(KeyCode::Char('k'), KeyModifiers::CONTROL));
+            app.handle_key(key(KeyCode::Char(c)));
+        };
+        let first = |app: &App| app.view.label(app.view.row_node(0)).map(str::to_string);
+        app.go_to_node(app.view.tree().root());
+        app.handle_key(key(KeyCode::Char('t')));
+        assert_eq!(first(&app).as_deref(), Some("Taxon_C"));
+        // The first press puts file order back, dropping the rotation.
+        chord(&mut app, 'z');
+        assert_eq!(app.view.ladder(), Ladder::None);
+        assert_eq!(first(&app).as_deref(), Some("Taxon_A"));
+        assert!(
+            app.message
+                .as_deref()
+                .is_some_and(|m| m.starts_with("Rotations cleared"))
+        );
+        chord(&mut app, 'z');
+        assert_eq!(app.view.ladder(), Ladder::Decreasing);
+    }
+
+    #[test]
+    fn test_zoom_to_64() {
+        let files = [PathBuf::from(SIMPLE)];
+        let mut app = app(&files);
+        for _ in 0..ZOOM_LEVELS.len() {
+            app.handle_key(key(KeyCode::Char('+')));
+        }
+        assert_eq!(app.zoom, 64);
+    }
+
+    #[test]
+    fn test_typed_values() {
+        let files = [PathBuf::from("tests/files/trees/support.nwk")];
+        let mut app = app(&files);
+        let type_text = |app: &mut App, text: &str| {
+            while matches!(&app.overlay, Overlay::Text { input, .. } if !input.is_empty()) {
+                app.handle_key(key(KeyCode::Backspace));
+            }
+            for c in text.chars() {
+                app.handle_key(key(KeyCode::Char(c)));
+            }
+            app.handle_key(key(KeyCode::Enter));
+        };
+
+        // Scale bar length: Enter types one, an empty one is auto.
+        let length = SCALE_MENU
+            .iter()
+            .position(|i| *i == ScaleMenuItem::Length)
+            .unwrap();
+        app.overlay = Overlay::ScaleBar(length);
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(
+            app.overlay,
+            Overlay::Text {
+                field: TextField::BarLength,
+                ..
+            }
+        ));
+        type_text(&mut app, "-1");
+        assert!(matches!(app.overlay, Overlay::Text { .. }));
+        type_text(&mut app, "0.05");
+        assert_eq!(app.scale_bar_length, Some(0.05));
+        assert_eq!(app.overlay, Overlay::ScaleBar(length));
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "");
+        assert_eq!(app.scale_bar_length, None);
+
+        // Value names rename the support layers.
+        let names = SYMBOL_MENU
+            .iter()
+            .position(|i| *i == SymbolMenuItem::ValueNames)
+            .unwrap();
+        app.overlay = Overlay::Symbols(names);
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "alrt, boot");
+        assert_eq!(app.symbols.part_names(), ["alrt", "boot"]);
+        app.overlay = Overlay::Symbols(names);
+        app.handle_key(key(KeyCode::Enter));
+        type_text(&mut app, "");
+        assert_eq!(app.symbols.part_names(), ["SH-aLRT", "UFboot"]);
+
+        // Youngest tip age.
+        app.overlay = Overlay::Timescale(0);
+        app.apply_timescale_item(MenuItem::TipAge);
+        type_text(&mut app, "66.5");
+        assert_eq!(app.timescale.age.tip_age_ma, 66.5);
+        assert!(matches!(app.overlay, Overlay::Timescale(_)));
+    }
+
+    #[test]
+    fn test_collapse_without_support() {
+        let files = [PathBuf::from("tests/files/trees/caterpillar.nwk")];
+        let mut app = app(&files);
+        app.symbols.set_collapse_cutoff(50.0);
+        app.apply_collapse();
+        assert_eq!(
+            app.message.as_deref(),
+            Some("No support values to collapse")
+        );
         assert!(!app.view.is_collapsed());
     }
 }

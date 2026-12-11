@@ -316,9 +316,9 @@ pub fn support_values(tree: &Tree) -> Vec<f64> {
     tree.preorder()
         .filter(|&id| !tree.is_leaf(id))
         .filter_map(|id| {
-            let parts = tree.support_values(id);
+            let parts = tree.support_parts(id);
             if parts.len() > 1 {
-                parts.get(part).copied()
+                parts.get(part).copied().flatten()
             } else {
                 tree.support_value(id)
             }

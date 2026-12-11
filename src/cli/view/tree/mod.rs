@@ -154,7 +154,7 @@ fn run(app: &mut App, palette: &TreePalette) -> io::Result<()> {
             app.poll_count();
             terminal.draw(|frame| ui::render(frame, app, palette))?;
             // Wake up now and then while trees are counted, to show the count.
-            if app.is_counting() && !event::poll(COUNT_POLL)? {
+            if app.is_busy() && !event::poll(COUNT_POLL)? {
                 continue;
             }
             match event::read()? {

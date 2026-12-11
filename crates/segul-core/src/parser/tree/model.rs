@@ -744,6 +744,17 @@ impl Tree {
         if parts.is_empty() { Vec::new() } else { parts }
     }
 
+    /// Like [`Tree::support_values`], but keeps each value in its place:
+    /// a missing part such as `NA` in `82/NA/99` is `None`, so later
+    /// values keep their position. Empty for tips and for labels that are
+    /// not support values, such as clade names.
+    pub fn support_parts(&self, id: NodeId) -> Vec<Option<f64>> {
+        if self.is_leaf(id) {
+            return Vec::new();
+        }
+        self.label(id).map(parse_support_parts).unwrap_or_default()
+    }
+
     /// Stack-safe iterative preorder traversal (root before children, left-to-right).
     pub fn preorder(&self) -> PreorderIter<'_> {
         let mut stack = Vec::new();
@@ -766,6 +777,35 @@ impl Tree {
     pub fn leaves(&self) -> impl Iterator<Item = NodeId> + '_ {
         self.preorder().filter(|&id| self.is_leaf(id))
     }
+}
+
+/// Values of a `/`-delimited support label, with missing parts (`NA`, `-`,
+/// `?`, `NaN`) as `None`. Empty unless every part is a number or missing
+/// and at least one is a number.
+pub(crate) fn parse_support_parts(label: &str) -> Vec<Option<f64>> {
+    let label = label.trim();
+    if label.is_empty() {
+        return Vec::new();
+    }
+    let mut parts = Vec::new();
+    for part in label.split('/') {
+        let part = part.trim();
+        match part.parse::<f64>() {
+            Ok(v) if v.is_finite() => parts.push(Some(v)),
+            Ok(_) => parts.push(None),
+            Err(_) if is_missing_support(part) => parts.push(None),
+            Err(_) => return Vec::new(),
+        }
+    }
+    if parts.iter().all(Option::is_none) {
+        return Vec::new();
+    }
+    parts
+}
+
+// Placeholders programs such as IQ-TREE write for a value they lack.
+fn is_missing_support(part: &str) -> bool {
+    matches!(part, "-" | "?") || part.eq_ignore_ascii_case("na")
 }
 
 fn annotation_support(annot: &Annotation) -> Option<f64> {
@@ -931,7 +971,22 @@ mod tests {
             vec!["A", "B", "C"]
         );
         assert_eq!(tree.support_values(internal), vec![95.0, 99.0]);
+        assert_eq!(tree.support_parts(internal), vec![Some(95.0), Some(99.0)]);
+        assert!(tree.support_parts(a).is_empty());
         assert_eq!(tree.node_id(internal.index()), Some(internal));
         assert_eq!(tree.node_id(5), None);
+    }
+
+    #[test]
+    fn test_parse_support_parts() {
+        assert_eq!(
+            parse_support_parts("82/NA/99"),
+            [Some(82.0), None, Some(99.0)]
+        );
+        assert_eq!(parse_support_parts(" 95 "), [Some(95.0)]);
+        assert_eq!(parse_support_parts("-/0.97/?"), [None, Some(0.97), None]);
+        assert!(parse_support_parts("NA/NA").is_empty());
+        assert!(parse_support_parts("Primates/82").is_empty());
+        assert!(parse_support_parts("").is_empty());
     }
 }

@@ -34,7 +34,7 @@ pub(crate) enum ViewSubcommand {
         name = "tree",
         after_help = "Multiple files:\n  \
         segul view tree -d trees/             View every tree file in a folder\n  \
-        segul view tree -i a.nwk b.tre        View several files\n\n\
+        segul view tree -i trees/*.nwk        View files matching a pattern\n\n\
         Files with several trees open on the first one. [ / ] moves to the previous \
         or next tree. Ctrl+PgUp / Ctrl+PgDn (Ctrl+fn+↑ / ↓ on macOS) moves to the \
         previous or next file."
