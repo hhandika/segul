@@ -414,11 +414,11 @@ impl<'a> TreeEstimation<'a> {
             prefix: prefix.map(str::to_string),
         };
 
+        self.compute.reset_gpu_dispatches();
         let report_builder = if write_report {
             Some(
                 RunReportBuilder::new(TaskKind::TreeInfer, &self.report_context)
                     .primary_inputs(&sorted)
-                    .compute_device(&self.compute.device_info())
                     .parameters(&params)?,
             )
         } else {
@@ -525,6 +525,7 @@ impl<'a> TreeEstimation<'a> {
             };
             let rpath = report_path(output, clean_prefix);
             let report = builder
+                .compute_device(&self.compute.used_device_info())
                 .outputs(
                     output,
                     written.into_iter().map(|p| {
@@ -601,7 +602,7 @@ impl<'a> TreeEstimation<'a> {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output dir", output.display());
         log::info!("{:18}: {}", "Method", self.options.method);
-        let device_info = self.compute.device_info();
+        let device_info = self.compute.used_device_info();
         if device_info.is_gpu {
             log::info!("{:18}: {}", "Compute device", device_info);
         }
@@ -814,5 +815,68 @@ mod tests {
             .unwrap_err();
         assert!(error.downcast_ref::<progress::Cancelled>().is_some());
         assert_eq!(reporter.finished.load(Ordering::Relaxed), 1);
+    }
+    /// GPU backend that tracks dispatches and optionally declines every kernel.
+    struct TrackingGpuBackend {
+        inner: MockGpuBackend,
+        handle: bool,
+        dispatches: std::sync::atomic::AtomicU64,
+    }
+
+    impl ComputeBackend for TrackingGpuBackend {
+        fn device_info(&self) -> ComputeDeviceInfo {
+            self.inner.device_info()
+        }
+
+        fn gpu_dispatches(&self) -> Option<u64> {
+            Some(self.dispatches.load(Ordering::Relaxed))
+        }
+
+        fn reset_gpu_dispatches(&self) {
+            self.dispatches.store(0, Ordering::Relaxed);
+        }
+
+        fn pairwise_counts(
+            &self,
+            encoded_flat: &[u8],
+            ntax: usize,
+            nchar: usize,
+            is_dna: bool,
+            weights: Option<&[u32]>,
+        ) -> Result<Option<Vec<PairSiteCounts>>> {
+            if !self.handle {
+                return Ok(None);
+            }
+            self.dispatches.fetch_add(1, Ordering::Relaxed);
+            self.inner
+                .pairwise_counts(encoded_flat, ntax, nchar, is_dna, weights)
+        }
+    }
+
+    #[test]
+    fn test_report_records_gpu_only_when_dispatched() {
+        for handle in [false, true] {
+            let backend = Arc::new(TrackingGpuBackend {
+                inner: MockGpuBackend::new(),
+                handle,
+                // A stale count from an earlier task must not leak into this one.
+                dispatches: std::sync::atomic::AtomicU64::new(5),
+            });
+            let output = tempfile::tempdir().unwrap();
+            let options = TreeEstimateOptions::default();
+            let (_, report) = TreeEstimation::new(&InputFmt::Fasta, &DataType::Dna, options)
+                .with_compute(backend.clone())
+                .estimate_with_report(&fixtures()[..1], output.path(), None)
+                .unwrap();
+            let platform = &report.run.platform;
+            assert_eq!(platform.gpu_accelerated, handle);
+            assert_eq!(backend.gpu_dispatches().unwrap() > 0, handle);
+            if handle {
+                assert_eq!(platform.gpu_model.as_deref(), Some("Mock GPU"));
+            } else {
+                assert_eq!(platform.gpu_model, None);
+                assert_eq!(platform.gpu_backend, None);
+            }
+        }
     }
 }

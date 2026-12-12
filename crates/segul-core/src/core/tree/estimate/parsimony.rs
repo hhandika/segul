@@ -1061,7 +1061,7 @@ fn stepwise_addition(
     let mut cache = FitchCache::new(aln.ntax, aln.n_inf);
     let mut edges = Vec::with_capacity(2 * aln.ntax);
     let mut score = cache.compute(&tree, &aln.inf_states, &aln.inf_weights);
-    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
+    let use_gpu = aln.n_inf > 0 && compute.offloads_parsimony();
 
     for &taxon in &order[3..] {
         let leaf_states = &aln.inf_states[taxon * aln.n_inf..(taxon + 1) * aln.n_inf];
@@ -1221,7 +1221,7 @@ fn spr_search(
     let mut cache = FitchCache::new(aln.ntax, aln.n_inf);
     let mut current_score = cache.compute(tree, &aln.inf_states, &aln.inf_weights);
     let mut edges = Vec::with_capacity(2 * aln.ntax);
-    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
+    let use_gpu = aln.n_inf > 0 && compute.offloads_parsimony();
 
     loop {
         let mut best_move: Option<(usize, usize, usize, usize)> = None;
@@ -1345,7 +1345,7 @@ fn tbr_search(
     let mut edges = Vec::with_capacity(2 * aln.ntax);
     let mut comp1_edges = Vec::with_capacity(2 * aln.ntax);
     let mut comp2_edges = Vec::with_capacity(2 * aln.ntax);
-    let use_gpu = compute.device_info().is_gpu && aln.n_inf > 0;
+    let use_gpu = aln.n_inf > 0 && compute.offloads_parsimony();
 
     loop {
         tree.collect_edges(&mut edges);

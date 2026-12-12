@@ -486,10 +486,10 @@ impl<'a> TreeDistance<'a> {
             prefix: clean_prefix.map(str::to_string),
         };
 
+        self.compute.reset_gpu_dispatches();
         let report_builder = if write_report {
             let mut b = RunReportBuilder::new(TaskKind::TreeDistance, &self.report_context)
-                .primary_inputs(&sorted)
-                .compute_device(&self.compute.device_info());
+                .primary_inputs(&sorted);
             if let Some(ref target_path) = self.options.target_tree {
                 b = b.auxiliary_inputs([("target", target_path.clone())]);
             } else if !sorted_against.is_empty() {
@@ -595,6 +595,7 @@ impl<'a> TreeDistance<'a> {
             let written = snapshot.written_files(output);
             let rpath = report_path(output, clean_prefix);
             let report = builder
+                .compute_device(&self.compute.used_device_info())
                 .outputs(
                     output,
                     written.into_iter().map(|p| {
@@ -633,7 +634,7 @@ impl<'a> TreeDistance<'a> {
         log::info!("{:18}: {}", "Comparison mode", stats.mode);
         let metric_list: Vec<&str> = self.options.metrics.iter().map(|m| m.label()).collect();
         log::info!("{:18}: {}", "Metrics", metric_list.join(", "));
-        let device_info = self.compute.device_info();
+        let device_info = self.compute.used_device_info();
         if device_info.is_gpu {
             log::info!("{:18}: {}", "Compute device", device_info);
         }

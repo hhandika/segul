@@ -151,7 +151,7 @@ impl DistanceMatrix {
         };
 
         let nchar = encoded.first().map(Vec::len).unwrap_or(0);
-        let gpu_counts = if compute.device_info().is_gpu && nchar > 0 {
+        let gpu_counts = if nchar > 0 && compute.offloads_pairwise_counts(n, nchar) {
             let mut flat = Vec::with_capacity(n * nchar);
             for seq in encoded {
                 flat.extend_from_slice(seq);

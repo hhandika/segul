@@ -260,10 +260,10 @@ impl<'a> AlignmentDistance<'a> {
         if let Some(map_path) = &self.group_map_path {
             aux.push(("group_map", map_path.clone()));
         }
+        self.compute.reset_gpu_dispatches();
         let report_builder = RunReportBuilder::new(TaskKind::AlignDistance, &self.report_context)
             .primary_inputs(files)
             .auxiliary_inputs(aux)
-            .compute_device(&self.compute.device_info())
             .parameters(&params)
             .expect("Failed serializing distance parameters");
         let report_path = report_path(self.output_dir, prefix);
@@ -345,6 +345,7 @@ impl<'a> AlignmentDistance<'a> {
             self.grouping.as_ref().zip(pooled.as_ref()),
         );
         report_builder
+            .compute_device(&self.compute.used_device_info())
             .outputs(self.output_dir, report_outputs)
             .statistics(&dist_report)
             .expect("Failed serializing distance report")
@@ -465,7 +466,7 @@ impl<'a> AlignmentDistance<'a> {
         };
         let ntax = seqs.len();
         let nchar = seqs.first().map(Vec::len).unwrap_or(0);
-        if ntax >= 2 && nchar > 0 && self.compute.device_info().is_gpu {
+        if ntax >= 2 && nchar > 0 && self.compute.offloads_pairwise_counts(ntax, nchar) {
             let mut flat = Vec::with_capacity(ntax * nchar);
             for seq in &seqs {
                 flat.extend_from_slice(seq);
@@ -780,7 +781,7 @@ impl<'a> AlignmentDistance<'a> {
     fn print_output_info(&self, locus_counts: usize, outputs: &[(&str, PathBuf)]) {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Distance model", self.model);
-        let device_info = self.compute.device_info();
+        let device_info = self.compute.used_device_info();
         if device_info.is_gpu {
             log::info!("{:18}: {}", "Compute device", device_info);
         }

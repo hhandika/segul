@@ -67,6 +67,7 @@ New Features:
 
 Bug Fixes:
 
+- `report.json` and the "Compute device" log line say GPU only when at least one kernel ran on the GPU. Runs where every kernel fell back to the CPU, such as small alignments in auto mode, record the CPU.
 - `segul view tree` joins every clade to the exact middle of the line linking its children, including clades of two tips, instead of on its last child's line. A blank line goes between children only where a clade needs one to be centered. Clicks and scrolling follow the new layout.
 - `segul view tree` and the SEGUI tree viewer read support labels with a missing value, such as `82/NA/99`, keeping each value under its own name instead of shifting later values into the wrong one.
 - `segul view tree` reports a malformed tree in a file with several trees instead of treating it as the last tree, and refuses trees with no tips instead of crashing.
@@ -85,6 +86,9 @@ Performance:
 
 - Sequence parsing, writing, concatenation, splitting, trimming, translation, and alignment/contig summaries now operate on contiguous raw bytes instead of per-sequence `String`s, reducing memory usage and speeding up large and multi-locus runs.
 - `segul sequence id --map` reads only taxon IDs instead of loading full sequence data.
+- With `--device auto`, parsimony tree search stays on the CPU on integrated GPUs, such as Apple silicon, where the GPU made it up to twice as slow. `--device gpu` still runs it on the GPU.
+- With `--device auto`, pairwise distances for alignments larger than 128 MiB (taxa × sites) stay on the CPU on integrated GPUs, where the first GPU launch made them slower than the CPU.
+- With `--device auto`, the GPU opens only when a task sends work to it. An open GPU slowed CPU work beside it by about 3%.
 
 Library Changes:
 
@@ -114,6 +118,10 @@ Library Changes:
 - Added `segul_core::core::tree::summary` (`TreeSummarization`, `summarize_trees`, `TreeSummaryOptions`, `TreeSummaryResult`, `SummaryMethod`, `BranchLengthStrategy`, `BurninSpec`, `ProgressReporter` support), chunked parallel tree readers (`count_trees_file`, `read_trees_chunked_par`), `Tree::taxon_id`, annotation-preserving tree rooting, and `TaskKind::TreeSummary` / `TreeSummaryParams` / `TreeSummaryStats` under the `tree` feature.
 - Added `segul_core::core::tree::estimate` (`TreeEstimation`, `estimate_matrix`, `DistanceMatrix`, `TreeMethod`, `estimate_nj`, `estimate_bionj`, `estimate_upgma`, `estimate_parsimony`, `reroot_outgroup`, `reroot_midpoint`) and `TaskKind::TreeInfer` / `TreeInferParams` / `TreeInferStats` under the `tree` feature, widening `stats::distance` to `#[cfg(any(feature = "align", feature = "tree"))]`.
 - Added `segul_core::report` (`RunReport`, `RunReportBuilder`, `ReportContext`, `ChecksumMode`, `verify_report`, `rerun_report`, `rerun_workflow`, `WorkflowRecipe`, `render_methods`, and `compat::parse_report_payload` for reading unified `report.json` (Schema v2 or later) and legacy flat `*-report.json`).
+- `ComputeBackend` has new defaulted methods `gpu_dispatches`, `reset_gpu_dispatches`, and `used_device_info`. Tasks reset the count when they start and record `used_device_info` in the report. `segul_gpu::GpuContext` counts its GPU kernel calls and adds `is_integrated`.
+- `ComputeBackend` has new defaulted methods `offloads_pairwise_counts` and `offloads_parsimony`. Distance and parsimony tasks check them before building GPU inputs.
+- `segul_gpu::GpuContext::try_new` opens the GPU client on the first offloaded kernel unless `force_gpu` is set. If it then fails to open, kernels fall back to the CPU and `device_info` reports the CPU.
+- `segul_gpu::GpuConfig` adds `integrated_pairwise_max_bytes` (default `DEFAULT_INTEGRATED_PAIRWISE_MAX_BYTES`, 128 MiB).
 - `PlatformInfo` gains `os_version`, `kernel_version`, `target`, `cpu_model`, `cpu_cores`, `memory_bytes`, `gpu_accelerated`, `gpu_backend`, and `gpu_model`, and `RunReportBuilder::compute_device` records the compute device a task used. `SCHEMA_VERSION` is now 3.
 - Updated `AlignReport::from_json`, `ContigReport::from_json`, `DistanceReport::from_json`, and `ReadReport::from_json` to deserialize both unified (Schema v2 or later) and legacy flat JSON reports, and sorted input file discovery in `helper::finder`.
 - Added byte-slice helpers for alphabet validation, distance encoding, translation (`codon_table`, `translate_bytes`), and streaming FASTA reading (`for_each_record`).
@@ -142,6 +150,7 @@ Breaking Changes:
 - `ContigSummaryHandler::summarize` and `try_summarize` return `ContigSummaryFiles` instead of the summary path.
 - `RerunOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
 - `WindowStat` has a new `informative_fraction` field, so code that builds it as a struct literal must set it.
+- `segul_gpu::GpuConfig` has a new `integrated_pairwise_max_bytes` field, so struct literals must set it or end with `..GpuConfig::default()`.
 - `PlotSpec` has new `y_min`, `y_max`, and `zones` fields and `Series` has new `color` and `dashed` fields, so struct literals must set them. `PlotSpec::new` and the `Series` constructors set them already.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 

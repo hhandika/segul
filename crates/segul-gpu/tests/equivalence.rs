@@ -688,3 +688,108 @@ fn test_gpu_tree_split_distances_rejects_mismatched_buffers() {
             .is_err()
     );
 }
+
+#[test]
+fn test_gpu_dispatch_counter_tracks_kernels_that_ran() {
+    let Ok(auto_ctx) = GpuContext::try_new(GpuConfig::default()) else {
+        return;
+    };
+    let encoded = vec![0u8; 4 * 20];
+    assert_eq!(auto_ctx.gpu_dispatches(), Some(0));
+    assert!(
+        auto_ctx
+            .pairwise_counts(&encoded, 4, 20, true, None)
+            .unwrap()
+            .is_none()
+    );
+    assert!(!auto_ctx.offloads_pairwise_counts(4, 20));
+    assert_eq!(auto_ctx.gpu_dispatches(), Some(0));
+    let used = auto_ctx.used_device_info();
+    assert!(!used.is_gpu);
+    assert_eq!(used.backend, "cpu");
+
+    let Some(gpu) = try_gpu_for_tests(GpuConfig::default()) else {
+        return;
+    };
+    let shared = gpu.clone();
+    assert!(
+        gpu.pairwise_counts(&encoded, 4, 20, true, None)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        gpu.fitch_batch_insert_extra(&[1, 2, 1, 2], 2, &[(0, 1)], &[1, 2], &[1, 1])
+            .unwrap()
+            .is_some()
+    );
+    // An empty pair list launches nothing.
+    assert!(
+        gpu.tree_split_distances(&[0, 0], &[], &[], &[], 3, &[], &[], false)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(gpu.gpu_dispatches(), Some(2));
+    assert_eq!(shared.gpu_dispatches(), Some(2));
+    assert_eq!(gpu.used_device_info(), gpu.device_info());
+
+    shared.reset_gpu_dispatches();
+    assert_eq!(gpu.gpu_dispatches(), Some(0));
+    assert!(!gpu.used_device_info().is_gpu);
+}
+
+#[test]
+fn test_auto_mode_integrated_gpu_offload_policy() {
+    let config = GpuConfig {
+        pairwise_work_threshold: 0,
+        parsimony_work_threshold: 0,
+        integrated_pairwise_max_bytes: 40,
+        ..GpuConfig::default()
+    };
+    let Ok(auto_ctx) = GpuContext::try_new(config.clone()) else {
+        return;
+    };
+    let integrated = auto_ctx.is_integrated();
+    assert_eq!(auto_ctx.offloads_parsimony(), !integrated);
+    assert!(auto_ctx.offloads_pairwise_counts(4, 10));
+    assert_eq!(auto_ctx.offloads_pairwise_counts(4, 20), !integrated);
+    assert!(!auto_ctx.offloads_pairwise_counts(1, 20));
+
+    let small = vec![0u8; 4 * 10];
+    let large = vec![0u8; 4 * 20];
+    let small_counts = auto_ctx.pairwise_counts(&small, 4, 10, true, None).unwrap();
+    assert!(small_counts.is_some());
+    let large_counts = auto_ctx.pairwise_counts(&large, 4, 20, true, None).unwrap();
+    assert_eq!(large_counts.is_none(), integrated);
+
+    let insert = auto_ctx
+        .fitch_batch_insert_extra(&[1, 2, 1, 2], 2, &[(0, 1)], &[1, 2], &[1, 1])
+        .unwrap();
+    assert_eq!(insert.is_none(), integrated);
+    let bridge = auto_ctx
+        .fitch_tbr_best_bridge(&[1, 2], 1, &[1, 2], 1, &[1, 1], None)
+        .unwrap();
+    assert_eq!(bridge.is_none(), integrated);
+
+    let expected = if integrated { 1 } else { 4 };
+    assert_eq!(auto_ctx.gpu_dispatches(), Some(expected));
+
+    // Forcing the GPU bypasses the integrated GPU policy.
+    let Some(forced) = try_gpu_for_tests(config) else {
+        return;
+    };
+    assert!(forced.offloads_parsimony());
+    assert!(forced.offloads_pairwise_counts(4, 20));
+    assert!(
+        forced
+            .pairwise_counts(&large, 4, 20, true, None)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        forced
+            .fitch_tbr_best_bridge(&[1, 2], 1, &[1, 2], 1, &[1, 1], None)
+            .unwrap()
+            .is_some()
+    );
+    assert_eq!(forced.gpu_dispatches(), Some(2));
+}

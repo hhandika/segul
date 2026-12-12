@@ -117,10 +117,18 @@ pub fn probe_devices() -> Vec<GpuAdapterInfo> {
     out
 }
 
+/// Device picked by [`select_device`].
+pub(crate) struct SelectedDevice {
+    pub backend: GpuBackendKind,
+    pub device: Device,
+    pub is_hardware_gpu: bool,
+    pub is_integrated: bool,
+}
+
 pub(crate) fn select_device(
     preferred_backend: Option<GpuBackendKind>,
     device_index: usize,
-) -> Result<(GpuBackendKind, Device, bool)> {
+) -> Result<SelectedDevice> {
     let devices = std::panic::catch_unwind(Device::enumerate_all)
         .map_err(|_| anyhow::anyhow!("GPU device enumeration panicked"))?;
 
@@ -161,7 +169,21 @@ pub(crate) fn select_device(
         .or_else(|| backend_matches.first())
         .expect("At least one matching candidate exists");
 
-    Ok((picked.2, picked.3.clone(), picked.4))
+    Ok(SelectedDevice {
+        backend: picked.2,
+        device: picked.3.clone(),
+        is_hardware_gpu: picked.4,
+        is_integrated: is_integrated_gpu(&picked.3),
+    })
+}
+
+/// Whether the device shares memory with the CPU, such as Apple silicon GPUs.
+fn is_integrated_gpu(device: &Device) -> bool {
+    match device {
+        Device::Wgpu(w) => matches!(w.kind, WgpuDeviceKind::IntegratedGpu(_)),
+        Device::Metal(_) => cfg!(all(target_os = "macos", target_arch = "aarch64")),
+        _ => false,
+    }
 }
 
 fn classify_device(device: &Device) -> (&'static str, bool) {

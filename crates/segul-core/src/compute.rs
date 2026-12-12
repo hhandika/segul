@@ -118,6 +118,48 @@ pub trait ComputeBackend: Send + Sync {
     /// Return metadata describing the active device.
     fn device_info(&self) -> ComputeDeviceInfo;
 
+    /// Number of kernel calls the backend ran on the GPU since the last
+    /// [`reset_gpu_dispatches`](Self::reset_gpu_dispatches).
+    ///
+    /// `None` means the backend does not track dispatches; callers then treat
+    /// [`device_info`](Self::device_info) as the device that ran the work.
+    fn gpu_dispatches(&self) -> Option<u64> {
+        None
+    }
+
+    /// Reset the counter returned by [`gpu_dispatches`](Self::gpu_dispatches).
+    ///
+    /// Tasks call this when they start. A backend shared by tasks running at
+    /// the same time counts the dispatches of all of them.
+    fn reset_gpu_dispatches(&self) {}
+
+    /// Whether [`pairwise_counts`](Self::pairwise_counts) may run on this
+    /// backend for an alignment of `ntax` taxa and `nchar` sites.
+    ///
+    /// Callers skip building the backend's inputs when this is `false`.
+    fn offloads_pairwise_counts(&self, _ntax: usize, _nchar: usize) -> bool {
+        self.device_info().is_gpu
+    }
+
+    /// Whether the Fitch parsimony methods may run on this backend.
+    ///
+    /// Callers skip building the backend's inputs when this is `false`.
+    fn offloads_parsimony(&self) -> bool {
+        self.device_info().is_gpu
+    }
+
+    /// Device that ran the work since the last reset.
+    ///
+    /// Returns the CPU backend's info when a GPU backend fell back to the CPU
+    /// for every kernel call.
+    fn used_device_info(&self) -> ComputeDeviceInfo {
+        let info = self.device_info();
+        match self.gpu_dispatches() {
+            Some(0) if info.is_gpu => CpuBackend.device_info(),
+            _ => info,
+        }
+    }
+
     /// Compute upper-triangular pairwise site counts for `ntax` encoded sequences
     /// of length `nchar`.
     ///
@@ -245,5 +287,42 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+        assert_eq!(cpu.gpu_dispatches(), None);
+        assert!(!cpu.offloads_pairwise_counts(10, 10));
+        assert!(!cpu.offloads_parsimony());
+        assert_eq!(cpu.used_device_info(), info);
+    }
+
+    struct CountingBackend(std::sync::atomic::AtomicU64);
+
+    impl ComputeBackend for CountingBackend {
+        fn device_info(&self) -> ComputeDeviceInfo {
+            ComputeDeviceInfo {
+                backend: String::from("wgpu"),
+                name: String::from("Test GPU"),
+                is_gpu: true,
+            }
+        }
+
+        fn gpu_dispatches(&self) -> Option<u64> {
+            Some(self.0.load(std::sync::atomic::Ordering::Relaxed))
+        }
+
+        fn reset_gpu_dispatches(&self) {
+            self.0.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+
+    #[test]
+    fn test_used_device_info_follows_dispatches() {
+        let gpu = CountingBackend(std::sync::atomic::AtomicU64::new(0));
+        assert!(!gpu.used_device_info().is_gpu);
+        assert_eq!(gpu.used_device_info().backend, "cpu");
+
+        gpu.0.store(3, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(gpu.used_device_info(), gpu.device_info());
+
+        gpu.reset_gpu_dispatches();
+        assert!(!gpu.used_device_info().is_gpu);
     }
 }
