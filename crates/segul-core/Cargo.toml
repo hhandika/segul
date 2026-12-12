@@ -21,6 +21,7 @@ maf = []
 tree = []
 plot = ["segul-plot/render"]
 pdf = ["plot", "segul-plot/pdf"]
+typst = ["segul-plot/typst"]
 download = ["dep:reqwest", "dep:rustls", "dep:tokio", "dep:md-5"]
 timescale-update = ["tree", "download", "dep:oxttl", "dep:oxrdf"]
 

@@ -35,7 +35,7 @@
 //! assert!(!svg.is_empty());
 //! assert!(AlignPlot::all().contains(&"completeness".parse().unwrap()));
 //! ```
-pub use segul_plot::{batch, fonts, render, spec};
+pub use segul_plot::{batch, fonts, render, spec, typst};
 
 /// Moved to [`crate::color`]. Kept so `plot::color` paths keep working.
 pub use crate::color;

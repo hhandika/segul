@@ -5,6 +5,7 @@
 //! rendered to SVG, PNG, or PDF by `PlotRenderer` (when the `render` feature
 //! is enabled) and can be passed as-is to other front ends (for example,
 //! Flutter through flutter_rust_bridge) so they draw exactly the same values.
+use std::ops::Range;
 use std::path::Path;
 
 use anyhow::{Result, bail};
@@ -170,6 +171,12 @@ pub struct Series {
     /// Upper band bound for line charts.
     #[serde(with = "optional_nan_as_null")]
     pub upper: Option<Vec<f64>>,
+    /// Fill color in place of the palette's.
+    #[serde(default)]
+    pub color: Option<Rgb>,
+    /// Draw a line chart series as a dashed line.
+    #[serde(default)]
+    pub dashed: bool,
 }
 
 impl Series {
@@ -221,6 +228,27 @@ impl Series {
             counts[idx] += 1.0;
         });
         Self::xy(name, edges, counts)
+    }
+}
+
+/// Band behind a chart between two y values, such as a quality range.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct YZone {
+    pub from: f64,
+    pub to: f64,
+    pub color: Rgb,
+    /// Fill opacity, from 0 to 1.
+    pub opacity: f64,
+}
+
+impl YZone {
+    pub fn new(from: f64, to: f64, color: Rgb, opacity: f64) -> Self {
+        Self {
+            from,
+            to,
+            color,
+            opacity,
+        }
     }
 }
 
@@ -394,6 +422,15 @@ pub struct PlotSpec {
     pub heatmap: Option<HeatmapData>,
     pub boxes: Vec<BoxStats>,
     pub style: PlotStyle,
+    /// Lower end of the y axis in place of the data's.
+    #[serde(default)]
+    pub y_min: Option<f64>,
+    /// Upper end of the y axis in place of the data's.
+    #[serde(default)]
+    pub y_max: Option<f64>,
+    /// Bands behind scatter, line, and bar charts.
+    #[serde(default)]
+    pub zones: Vec<YZone>,
 }
 
 impl PlotSpec {
@@ -409,7 +446,41 @@ impl PlotSpec {
             heatmap: None,
             boxes: Vec::new(),
             style: PlotStyle::default(),
+            y_min: None,
+            y_max: None,
+            zones: Vec::new(),
         }
+    }
+
+    /// Fill colors of the series: each series' own color, or else the
+    /// palette's, after the color vision deficiency simulation.
+    pub fn series_colors(&self) -> Vec<Rgb> {
+        let palette = self.style.series_colors(self.series.len());
+        self.series
+            .iter()
+            .zip(palette)
+            .map(|(s, p)| s.color.map_or(p, |c| self.style.apply_cvd(c)))
+            .collect()
+    }
+
+    /// Line colors of the series: [`series_colors`] adjusted to reach the
+    /// WCAG 3:1 non-text contrast on the chart background.
+    ///
+    /// [`series_colors`]: Self::series_colors
+    pub fn line_colors(&self) -> Vec<Rgb> {
+        let tokens = ChartTokens::default();
+        self.series_colors()
+            .into_iter()
+            .map(|c| tokens.line(c))
+            .collect()
+    }
+
+    /// The y axis range: `range` with `y_min` and `y_max` in place of its
+    /// ends. A fixed range that is empty or reversed is ignored.
+    pub fn y_bounds(&self, range: Range<f64>) -> Range<f64> {
+        let start = self.y_min.filter(|v| v.is_finite()).unwrap_or(range.start);
+        let end = self.y_max.filter(|v| v.is_finite()).unwrap_or(range.end);
+        if end > start { start..end } else { range }
     }
 
     /// Serialize the spec to JSON, for front ends that do not link the crate.
@@ -529,6 +600,43 @@ fn quantile(sorted: &[f64], q: f64) -> f64 {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_series_colors_and_y_bounds() {
+        let mut spec = PlotSpec::new("Bars", ChartKind::Bar, "x", "y");
+        let red = Rgb::new(200, 0, 0);
+        spec.series = vec![
+            Series::categorical("a", vec![1.0]),
+            Series {
+                color: Some(red),
+                ..Series::categorical("b", vec![2.0])
+            },
+        ];
+        let colors = spec.series_colors();
+        assert_eq!(colors[0], spec.style.series_colors(2)[0]);
+        assert_eq!(colors[1], red);
+        assert_eq!(spec.y_bounds(0.0..10.0), 0.0..10.0);
+        spec.y_min = Some(2.0);
+        spec.y_max = Some(5.0);
+        assert_eq!(spec.y_bounds(0.0..10.0), 2.0..5.0);
+        spec.y_max = Some(1.0);
+        assert_eq!(spec.y_bounds(0.0..10.0), 0.0..10.0);
+    }
+
+    #[test]
+    fn test_json_without_new_fields() {
+        let mut spec = PlotSpec::new("Line", ChartKind::Line, "x", "y");
+        spec.series = vec![Series::xy("a", vec![0.0, 1.0], vec![1.0, 2.0])];
+        let mut json: serde_json::Value = serde_json::from_str(&spec.to_json().unwrap()).unwrap();
+        let object = json.as_object_mut().unwrap();
+        ["y_min", "y_max", "zones"].iter().for_each(|k| {
+            object.remove(*k);
+        });
+        let series = object["series"][0].as_object_mut().unwrap();
+        series.remove("color");
+        series.remove("dashed");
+        assert_eq!(PlotSpec::from_json(&json.to_string()).unwrap(), spec);
+    }
 
     #[test]
     fn test_histogram_bins() {

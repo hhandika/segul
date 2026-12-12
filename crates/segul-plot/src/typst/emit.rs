@@ -7,21 +7,15 @@ use crate::color::{Rgb, best_text_on};
 use crate::layout::{
     AXIS_TITLE_SIZE, BAR_RADIUS, CHAR_WIDTH, COLORBAR_SPACE, COLORBAR_WIDTH, LABEL_SIZE,
     MAX_ANNOTATED_CELLS, MAX_LABEL_CHARS, PX_TO_PT, TITLE_AREA, TITLE_SIZE, X_LABEL_AREA,
-    Y_LABEL_AREA, format_tick, legend_headroom, nice_ticks, padded_range, rotate_labels,
-    truncate_label, x_label_area,
+    Y_LABEL_AREA, format_tick, nice_ticks, padded_range, rotate_labels, truncate_label,
+    x_label_area, y_axis_range,
 };
 use crate::spec::{ChartKind, PlotSpec};
+use crate::typst::markup::{
+    SYSTEM_FONTS as SYSTEM_FONT_LIST, hline as emit_hline, num as fmt, rgb as typst_rgb,
+    rgba as typst_rgba, string as typst_str, vline as emit_vline,
+};
 use crate::typst::{TypstDocumentMode, TypstFigure, TypstOptions, TypstPageLayout, TypstPageSize};
-
-const SYSTEM_FONT_LIST: [&str; 7] = [
-    "DejaVu Sans",
-    "Noto Sans",
-    "Liberation Sans",
-    "Helvetica",
-    "Arial",
-    "Segoe UI",
-    "Roboto",
-];
 
 /// Emit Typst source for a single chart.
 pub(crate) fn emit_chart(spec: &PlotSpec, options: &TypstOptions) -> String {
@@ -388,11 +382,7 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
         })
         .collect();
     let x_range = padded_range(&xs, false);
-    let y_range = legend_headroom(
-        padded_range(&ys, false),
-        spec.series.len(),
-        spec.style.height,
-    );
+    let y_range = y_axis_range(spec, padded_range(&ys, false));
 
     let scale = (width_pt / (f64::from(spec.style.width.max(1)) * PX_TO_PT)).clamp(0.55, 1.25);
     let layout = LayoutBox::new(
@@ -405,9 +395,10 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
     );
 
     emit_title_and_axes_titles(out, spec, &layout, tokens);
+    emit_zones(out, spec, &layout, &y_range);
     emit_numeric_grid_and_ticks(out, &layout, Some(&x_range), &y_range, tokens);
 
-    let colors = spec.style.series_colors(spec.series.len());
+    let colors = spec.series_colors();
     let lines: Vec<Rgb> = colors.iter().map(|&c| tokens.line(c)).collect();
     let radius_pt = 3.0 * layout.scale;
     let stroke_pt = 0.75 * layout.scale;
@@ -420,8 +411,13 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
                     out, &layout, &x_range, &y_range, &series.x, lower, upper, *color,
                 );
             }
+            let stroke = LineStroke {
+                color: *line,
+                width_pt: line_pt,
+                dashed: series.dashed,
+            };
             emit_line_segments(
-                out, &layout, &x_range, &y_range, &series.x, &series.y, *line, line_pt,
+                out, &layout, &x_range, &y_range, &series.x, &series.y, &stroke,
             );
         } else {
             let points: Vec<(f64, f64)> = series
@@ -460,6 +456,35 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
             .map(|((s, fill), line)| (s.name.clone(), fill, line))
             .collect();
         emit_legend(out, &layout, &entries, tokens);
+    }
+}
+
+/// Color, width, and dash of a line series.
+struct LineStroke {
+    color: Rgb,
+    width_pt: f64,
+    dashed: bool,
+}
+
+/// Bands behind the plot area, clipped to the y range.
+fn emit_zones(out: &mut String, spec: &PlotSpec, layout: &LayoutBox, y_range: &Range<f64>) {
+    for zone in &spec.zones {
+        let low = zone.from.min(zone.to).max(y_range.start);
+        let high = zone.from.max(zone.to).min(y_range.end);
+        if !(low.is_finite() && high.is_finite()) || high <= low {
+            continue;
+        }
+        let top = layout.map_y(high, y_range);
+        let bottom = layout.map_y(low, y_range);
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+            fmt(layout.plot_left),
+            fmt(top),
+            fmt(layout.plot_w()),
+            fmt(bottom - top),
+            typst_rgba(zone.color, zone.opacity.clamp(0.0, 1.0))
+        );
     }
 }
 
@@ -513,7 +538,6 @@ fn emit_line_band(
     flush(out, &mut segment);
 }
 
-#[allow(clippy::too_many_arguments)]
 fn emit_line_segments(
     out: &mut String,
     layout: &LayoutBox,
@@ -521,9 +545,18 @@ fn emit_line_segments(
     y_range: &Range<f64>,
     xs: &[f64],
     ys: &[f64],
-    line: Rgb,
-    stroke_pt: f64,
+    stroke: &LineStroke,
 ) {
+    let (line, stroke_pt) = (stroke.color, stroke.width_pt);
+    let paint = if stroke.dashed {
+        format!(
+            "(paint: {}, thickness: {}pt, dash: \"dashed\")",
+            typst_rgb(line),
+            fmt(stroke_pt)
+        )
+    } else {
+        format!("{}pt + {}", fmt(stroke_pt), typst_rgb(line))
+    };
     let mut segment: Vec<(f64, f64)> = Vec::new();
     let flush = |out: &mut String, seg: &mut Vec<(f64, f64)>| {
         if seg.len() >= 2 {
@@ -540,9 +573,8 @@ fn emit_line_segments(
                 .collect();
             let _ = writeln!(
                 out,
-                "#place(top + left, dx: 0pt, dy: 0pt, curve(stroke: {}pt + {}, {}))",
-                fmt(stroke_pt),
-                typst_rgb(line),
+                "#place(top + left, dx: 0pt, dy: 0pt, curve(stroke: {}, {}))",
+                paint,
                 parts.join(", ")
             );
         } else if seg.len() == 1 {
@@ -596,12 +628,13 @@ fn emit_bars(
             .flat_map(|s| s.y.iter().copied())
             .collect()
     };
-    let y_range = legend_headroom(padded_range(&ys, true), n_series, spec.style.height);
+    let y_range = y_axis_range(spec, padded_range(&ys, true));
     let x_range = -0.5..(n_cats as f64 - 0.5);
 
     let scale = (width_pt / (f64::from(spec.style.width.max(1)) * PX_TO_PT)).clamp(0.55, 1.25);
-    let px_w = (width_pt / PX_TO_PT).round() as u32;
-    let px_h = (height_pt / PX_TO_PT).round() as u32;
+    // Labels are drawn at `scale`, so they are measured in unscaled pixels.
+    let px_w = (width_pt / (PX_TO_PT * scale)).round() as u32;
+    let px_h = (height_pt / (PX_TO_PT * scale)).round() as u32;
     let x_area_pt = f64::from(x_label_area(&spec.categories, px_w, px_h)) * PX_TO_PT * scale;
     let layout = LayoutBox::new(
         spec,
@@ -613,10 +646,11 @@ fn emit_bars(
     );
 
     emit_title_and_axes_titles(out, spec, &layout, tokens);
+    emit_zones(out, spec, &layout, &y_range);
     emit_numeric_grid_and_ticks(out, &layout, None, &y_range, tokens);
     emit_x_categories(out, &layout, &spec.categories, px_w, tokens);
 
-    let colors = spec.style.series_colors(n_series);
+    let colors = spec.series_colors();
     let lines: Vec<Rgb> = colors.iter().map(|&c| tokens.line(c)).collect();
     let group_width = 0.8;
     let bar_width = if stacked {
@@ -708,7 +742,7 @@ fn emit_histogram(
     emit_title_and_axes_titles(out, spec, &layout, tokens);
     emit_numeric_grid_and_ticks(out, &layout, Some(&x_range), &y_range, tokens);
 
-    let color = spec.style.series_colors(1)[0];
+    let color = spec.series_colors()[0];
     let line = tokens.line(color);
     let radius_pt = BAR_RADIUS * PX_TO_PT * layout.scale;
     let stroke_pt = 0.75 * layout.scale;
@@ -744,8 +778,9 @@ fn emit_boxes(
     let x_range = -0.5..(categories.len() as f64 - 0.5);
 
     let scale = (width_pt / (f64::from(spec.style.width.max(1)) * PX_TO_PT)).clamp(0.55, 1.25);
-    let px_w = (width_pt / PX_TO_PT).round() as u32;
-    let px_h = (height_pt / PX_TO_PT).round() as u32;
+    // Labels are drawn at `scale`, so they are measured in unscaled pixels.
+    let px_w = (width_pt / (PX_TO_PT * scale)).round() as u32;
+    let px_h = (height_pt / (PX_TO_PT * scale)).round() as u32;
     let x_area_pt = f64::from(x_label_area(&categories, px_w, px_h)) * PX_TO_PT * scale;
     let layout = LayoutBox::new(
         spec,
@@ -1315,40 +1350,6 @@ fn emit_legend(
     }
 }
 
-fn emit_hline(out: &mut String, x0: f64, x1: f64, y: f64, stroke_pt: f64, color: Rgb) {
-    let left = x0.min(x1);
-    let len = (x1 - x0).abs();
-    if len < 0.1 {
-        return;
-    }
-    let _ = writeln!(
-        out,
-        "#place(top + left, dx: {}pt, dy: {}pt, line(length: {}pt, stroke: {}pt + {}))",
-        fmt(left),
-        fmt(y),
-        fmt(len),
-        fmt(stroke_pt),
-        typst_rgb(color)
-    );
-}
-
-fn emit_vline(out: &mut String, x: f64, y0: f64, y1: f64, stroke_pt: f64, color: Rgb) {
-    let top = y0.min(y1);
-    let len = (y1 - y0).abs();
-    if len < 0.1 {
-        return;
-    }
-    let _ = writeln!(
-        out,
-        "#place(top + left, dx: {}pt, dy: {}pt, line(angle: 90deg, length: {}pt, stroke: {}pt + {}))",
-        fmt(x),
-        fmt(top),
-        fmt(len),
-        fmt(stroke_pt),
-        typst_rgb(color)
-    );
-}
-
 #[allow(clippy::too_many_arguments)]
 fn emit_centered_text(
     out: &mut String,
@@ -1424,32 +1425,6 @@ fn emit_left_text(
     );
 }
 
-fn typst_rgb(color: Rgb) -> String {
-    format!("rgb(\"{}\")", color.to_hex())
-}
-
-fn typst_rgba(color: Rgb, alpha: f64) -> String {
-    let a = (alpha.clamp(0.0, 1.0) * 255.0).round() as u8;
-    format!("rgb(\"{}{:02X}\")", color.to_hex(), a)
-}
-
-fn typst_str(raw: &str) -> String {
-    let mut out = String::with_capacity(raw.len() + 2);
-    out.push('"');
-    for ch in raw.chars() {
-        match ch {
-            '\\' => out.push_str("\\\\"),
-            '"' => out.push_str("\\\""),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            _ => out.push(ch),
-        }
-    }
-    out.push('"');
-    out
-}
-
 fn typst_text_content(raw: &str) -> String {
     format!("#text({})", typst_str(raw))
 }
@@ -1482,11 +1457,6 @@ fn indent_after_first(text: &str, prefix: &str) -> String {
         out.push_str(line);
     }
     out
-}
-
-fn fmt(v: f64) -> String {
-    let clean = if v.abs() < 0.005 { 0.0 } else { v };
-    format!("{:.2}", clean)
 }
 
 #[cfg(test)]
@@ -1607,6 +1577,32 @@ mod test {
                 .unwrap()
                 .contains("circle(")
         );
+    }
+
+    #[test]
+    fn test_emit_series_colors_dashes_and_zones() {
+        use crate::spec::{Series, YZone};
+        let mut spec = PlotSpec::new("Quality", ChartKind::Line, "Position", "Q");
+        let red = Rgb::new(200, 0, 0);
+        spec.series = vec![
+            Series {
+                color: Some(red),
+                dashed: true,
+                ..Series::xy("Mean", vec![1.0, 2.0], vec![30.0, 32.0])
+            },
+            Series::xy("Median", vec![1.0, 2.0], vec![31.0, 33.0]),
+        ];
+        spec.y_min = Some(0.0);
+        spec.y_max = Some(42.0);
+        spec.zones = vec![
+            YZone::new(0.0, 20.0, red, 0.1),
+            YZone::new(50.0, 60.0, red, 0.1),
+        ];
+        let source = emit_chart(&spec, &TypstOptions::default());
+        assert!(source.contains("dash: \"dashed\""));
+        assert!(source.contains(&typst_rgba(red, 0.1)));
+        // The zone above the y range is left out.
+        assert_eq!(source.matches(&typst_rgba(red, 0.1)).count(), 1);
     }
 
     #[test]

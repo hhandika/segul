@@ -34,7 +34,7 @@ use crate::fonts::PlotFonts;
 use crate::layout::{
     AXIS_TITLE_SIZE, BAR_RADIUS, COLORBAR_SPACE, COLORBAR_WIDTH, LABEL_SIZE, MARGIN,
     MAX_ANNOTATED_CELLS, TITLE_SIZE, X_LABEL_AREA, Y_LABEL_AREA, format_tick, label_width,
-    legend_headroom, padded_range, rotate_labels, truncate_label, x_label_area,
+    padded_range, rotate_labels, truncate_label, x_label_area, y_axis_range,
 };
 #[cfg(feature = "render")]
 use crate::spec::ChartKind;
@@ -268,18 +268,15 @@ impl<'a> PlotRenderer<'a> {
             })
             .collect();
         let x_range = padded_range(&xs, false);
-        let y_range = legend_headroom(
-            padded_range(&ys, false),
-            spec.series.len(),
-            spec.style.height,
-        );
+        let y_range = y_axis_range(spec, padded_range(&ys, false));
         let mut chart = ChartBuilder::on(root)
             .caption(&spec.title, (FONT, TITLE_SIZE))
             .margin(MARGIN)
             .x_label_area_size(X_LABEL_AREA)
             .y_label_area_size(Y_LABEL_AREA)
-            .build_cartesian_2d(x_range, y_range)
+            .build_cartesian_2d(x_range.clone(), y_range.clone())
             .map_err(draw_error)?;
+        draw_zones(&mut chart, spec, x_range, &y_range)?;
         chart
             .configure_mesh()
             .x_desc(&spec.x_axis.label)
@@ -294,8 +291,8 @@ impl<'a> PlotRenderer<'a> {
             .draw()
             .map_err(draw_error)?;
 
-        let colors = spec.style.series_colors(spec.series.len());
-        let lines = spec.style.line_colors(spec.series.len());
+        let colors = spec.series_colors();
+        let lines = spec.line_colors();
         for ((series, color), line) in spec.series.iter().zip(colors).zip(lines) {
             let (color, line) = (to_rgb(color), to_rgb(line));
             let points: Vec<(f64, f64)> = series
@@ -323,9 +320,15 @@ impl<'a> PlotRenderer<'a> {
                             )))
                             .map_err(draw_error)?;
                     }
-                    chart
-                        .draw_series(LineSeries::new(points, line.stroke_width(2)))
-                        .map_err(draw_error)?
+                    if series.dashed {
+                        chart
+                            .draw_series(DashedLineSeries::new(points, 8, 5, line.stroke_width(2)))
+                            .map_err(draw_error)?
+                    } else {
+                        chart
+                            .draw_series(LineSeries::new(points, line.stroke_width(2)))
+                            .map_err(draw_error)?
+                    }
                 }
                 _ => {
                     // Outlined in the line color so pale fills reach 3:1.
@@ -383,12 +386,14 @@ impl<'a> PlotRenderer<'a> {
         } else {
             spec.series.iter().flat_map(|s| s.y.clone()).collect()
         };
-        let y_range = legend_headroom(padded_range(&ys, true), n_series, spec.style.height);
+        let y_range = y_axis_range(spec, padded_range(&ys, true));
         let y_start = y_range.start;
-        let mut chart = self.categorical_chart(root, &spec.categories, y_range)?;
+        let mut chart = self.categorical_chart(root, &spec.categories, y_range.clone())?;
+        let n_cats = spec.categories.len() as f64;
+        draw_zones(&mut chart, spec, -0.5..n_cats - 0.5, &y_range)?;
 
-        let colors = spec.style.series_colors(n_series);
-        let lines = spec.style.line_colors(n_series);
+        let colors = spec.series_colors();
+        let lines = spec.line_colors();
         let group_width = 0.8;
         let bar_width = if stacked {
             group_width
@@ -483,8 +488,8 @@ impl<'a> PlotRenderer<'a> {
             .light_line_style(TRANSPARENT)
             .draw()
             .map_err(draw_error)?;
-        let color = to_rgb(spec.style.series_colors(1)[0]);
-        let line = to_rgb(spec.style.line_colors(1)[0]);
+        let color = to_rgb(spec.series_colors()[0]);
+        let line = to_rgb(spec.line_colors()[0]);
         let bins: Vec<[(f64, f64); 2]> = series
             .x
             .windows(2)
@@ -858,6 +863,37 @@ impl Chrome {
             legend: to_rgb(tokens.legend_background),
         }
     }
+}
+
+/// Bands behind the plot area, clipped to the y range.
+#[cfg(feature = "render")]
+fn draw_zones<DB, X>(
+    chart: &mut ChartContext<'_, DB, Cartesian2d<X, RangedCoordf64>>,
+    spec: &PlotSpec,
+    x_range: Range<f64>,
+    y_range: &Range<f64>,
+) -> Result<()>
+where
+    DB: DrawingBackend,
+    X: Ranged<ValueType = f64>,
+{
+    for zone in &spec.zones {
+        let low = zone.from.min(zone.to).max(y_range.start);
+        let high = zone.from.max(zone.to).min(y_range.end);
+        if !(low.is_finite() && high.is_finite()) || high <= low {
+            continue;
+        }
+        let fill = to_rgb(zone.color)
+            .mix(zone.opacity.clamp(0.0, 1.0))
+            .filled();
+        chart
+            .draw_series(std::iter::once(Rectangle::new(
+                [(x_range.start, low), (x_range.end, high)],
+                fill,
+            )))
+            .map_err(draw_error)?;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "render")]

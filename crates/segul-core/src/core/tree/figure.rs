@@ -1,0 +1,1044 @@
+//! Draw trees as publication figures with Typst.
+//!
+//! A [`TreeScene`] lists what to draw in tree coordinates: rows down and
+//! scale units across, as laid out by [`TreeView`]. Viewers that style trees
+//! themselves, such as the segui app, fill a scene with exactly what they
+//! show; [`TreeScene::from_view`] builds a plain one. [`TreeFigure`] then
+//! turns a scene into self-contained Typst source, and, with the `typst`
+//! feature, compiles it to PDF, SVG, or PNG.
+//!
+//! Only rectangular layouts are drawn.
+//!
+//! # Example
+//!
+//! ```
+//! use segul_core::core::tree::figure::{TreeFigure, TreeFigureStyle, TreeScene};
+//! use segul_core::core::tree::view::{TreeScale, TreeView};
+//! use segul_core::parser::tree::parse_tree_str;
+//!
+//! let tree = parse_tree_str("((A:1,B:2)95:1,C:3);").unwrap();
+//! let view = TreeView::new(tree);
+//! let scene = TreeScene::from_view(&view, TreeScale::Length);
+//! let source = TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst();
+//! assert!(source.contains("\"A\""));
+//! assert!(source.contains("\"95\""));
+//! ```
+
+use std::fmt::Write as _;
+use std::path::Path;
+
+use anyhow::{Result, bail};
+use segul_plot::color::ui::ChartTokens;
+use segul_plot::color::{Colormap, Rgb, Theme};
+use segul_plot::typst::markup::{self, TextAlign, TextStyle};
+#[cfg(feature = "typst")]
+use segul_plot::{
+    fonts::PlotFonts,
+    spec::PlotFormat,
+    typst::{TypstDocumentMode, TypstOptions, TypstPdfStandard},
+};
+
+use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
+
+/// Width of one character as a share of the font size, to size text boxes.
+const CHAR_SHARE: f64 = 0.6;
+/// Space between a tip and its label, in points.
+const LABEL_GAP: f64 = 3.0;
+/// Height of the axis area below the tree, in points.
+const AXIS_AREA: f64 = 24.0;
+/// Target number of ruler ticks.
+const RULER_TICKS: f64 = 5.0;
+/// Narrowest tree drawing when fitting a figure width, in points.
+const MIN_TREE_WIDTH: f64 = 60.0;
+
+/// A run of label text, set in italics or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LabelSpan {
+    pub text: String,
+    pub italic: bool,
+}
+
+impl LabelSpan {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            italic: false,
+        }
+    }
+}
+
+/// Horizontal branch at height `y` (rows) from `from` to `to` (scale units).
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneBranch {
+    pub y: f64,
+    pub from: f64,
+    pub to: f64,
+    /// Position on the branch colormap, from 0 to 1; none uses the line color.
+    pub color: Option<f64>,
+}
+
+/// Vertical line joining the children of a node at `x`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneConnector {
+    pub x: f64,
+    pub top_y: f64,
+    pub bottom_y: f64,
+}
+
+/// A tip, or a folded clade drawn as a wedge with its tip count.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneTip {
+    pub y: f64,
+    pub x: f64,
+    pub label: Vec<LabelSpan>,
+    /// Tips inside a folded clade; none for a tip.
+    pub folded_tips: Option<usize>,
+}
+
+/// Text on an internal node, such as support values.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneNodeLabel {
+    pub y: f64,
+    pub x: f64,
+    pub text: String,
+}
+
+/// Support symbol on a node: filled when strong, outlined when weak.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSymbol {
+    pub y: f64,
+    pub x: f64,
+    pub strong: bool,
+}
+
+/// Interval bar across a node, such as a 95% HPD.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneBar {
+    pub y: f64,
+    pub from: f64,
+    pub to: f64,
+}
+
+/// Everything a tree figure draws, in rows down and scale units across.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct TreeScene {
+    pub row_count: usize,
+    /// Smallest and largest position across.
+    pub x_range: (f64, f64),
+    /// Root age when positions are ages counted from the root, so the axis
+    /// reads ages; none for lengths.
+    pub age_top: Option<f64>,
+    pub branches: Vec<SceneBranch>,
+    pub connectors: Vec<SceneConnector>,
+    pub tips: Vec<SceneTip>,
+    pub node_labels: Vec<SceneNodeLabel>,
+    pub symbols: Vec<SceneSymbol>,
+    pub bars: Vec<SceneBar>,
+}
+
+impl TreeScene {
+    /// Scene of every row of `view` on `scale`, with tip names and support
+    /// values as node labels.
+    pub fn from_view(view: &TreeView, scale: TreeScale) -> Self {
+        let tree = view.tree();
+        let rows = view.row_count();
+        let mut scene = Self {
+            row_count: rows,
+            x_range: view.x_range(scale),
+            age_top: (scale == TreeScale::Height && view.has_heights()).then(|| view.age_at(0.0)),
+            ..Self::default()
+        };
+        for segment in view.segments(0, rows, scale) {
+            match segment {
+                Segment::Branch {
+                    node, y, from, to, ..
+                } => {
+                    scene.branches.push(SceneBranch {
+                        y,
+                        from,
+                        to,
+                        color: None,
+                    });
+                    let text = SupportLayer
+                        .value(tree, node)
+                        .map(|v| v.to_string())
+                        .or_else(|| {
+                            // Labels with several values, such as `90/99`.
+                            (!tree.is_leaf(node))
+                                .then(|| view.label(node))
+                                .flatten()
+                                .map(str::to_string)
+                        })
+                        .filter(|t| !t.is_empty());
+                    if let Some(text) = text
+                        && !view.is_folded(node)
+                    {
+                        scene.node_labels.push(SceneNodeLabel { y, x: to, text });
+                    }
+                }
+                Segment::Connector {
+                    x, top_y, bottom_y, ..
+                } => scene.connectors.push(SceneConnector { x, top_y, bottom_y }),
+            }
+        }
+        for row in 0..rows {
+            let node = view.row_node(row);
+            let folded = view.is_folded(node);
+            scene.tips.push(SceneTip {
+                y: view.y(node).unwrap_or(row as f64),
+                x: view.x(node, scale),
+                label: vec![LabelSpan::plain(view.label(node).unwrap_or_default())],
+                folded_tips: folded.then(|| view.tips_below(node)),
+            });
+        }
+        scene
+    }
+
+    /// Whether the scene has nothing to draw.
+    pub fn is_empty(&self) -> bool {
+        self.row_count == 0 || self.branches.is_empty() && self.tips.is_empty()
+    }
+}
+
+/// Axis drawn below the tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeAxisKind {
+    None,
+    /// A short bar of a round length.
+    #[default]
+    ScaleBar,
+    /// A ruler across the whole tree.
+    Ruler,
+}
+
+/// How a [`TreeFigure`] looks. Sizes are in Typst points.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeFigureStyle {
+    pub theme: Theme,
+    /// Font family; none uses common system fonts.
+    pub font_family: Option<String>,
+    pub title: Option<String>,
+    /// Width of the tree drawing, without labels.
+    pub tree_width_pt: f64,
+    /// Width of the whole figure; when set, the tree drawing takes the
+    /// room the labels leave, ignoring `tree_width_pt`.
+    pub width_pt: Option<f64>,
+    /// Height of one row.
+    pub row_pt: f64,
+    pub margin_pt: f64,
+    pub branch_width_pt: f64,
+    pub branch_color: Option<Rgb>,
+    /// Colormap for branches that carry a color position.
+    pub colormap: Colormap,
+    pub tip_size_pt: f64,
+    pub bold_tips: bool,
+    pub show_tip_names: bool,
+    /// Lines up tip names after the farthest tip, with dotted leaders.
+    pub align_tips: bool,
+    pub node_label_size_pt: f64,
+    pub show_node_labels: bool,
+    pub symbol_size_pt: f64,
+    pub bar_color: Option<Rgb>,
+    pub bar_opacity: f64,
+    /// Node bar height as a share of the row.
+    pub bar_thickness: f64,
+    pub axis: TreeAxisKind,
+    /// Draws faint lines through the tree at each ruler step.
+    pub grid: bool,
+    /// Scale bar length in scale units; none picks a round one.
+    pub scale_bar_length: Option<f64>,
+    /// Unit after axis numbers, such as `subs/site`.
+    pub axis_unit: String,
+    /// Title under the axis.
+    pub axis_label: Option<String>,
+    /// Decimals of axis numbers; none picks them.
+    pub axis_decimals: Option<usize>,
+}
+
+impl Default for TreeFigureStyle {
+    fn default() -> Self {
+        Self {
+            theme: Theme::Light,
+            font_family: None,
+            title: None,
+            tree_width_pt: 360.0,
+            width_pt: None,
+            row_pt: 12.0,
+            margin_pt: 12.0,
+            branch_width_pt: 0.75,
+            branch_color: None,
+            colormap: Colormap::Viridis,
+            tip_size_pt: 8.0,
+            bold_tips: false,
+            show_tip_names: true,
+            align_tips: false,
+            node_label_size_pt: 6.0,
+            show_node_labels: true,
+            symbol_size_pt: 4.0,
+            bar_color: None,
+            bar_opacity: 0.28,
+            bar_thickness: 0.4,
+            axis: TreeAxisKind::ScaleBar,
+            grid: false,
+            scale_bar_length: None,
+            axis_unit: String::new(),
+            axis_label: None,
+            axis_decimals: None,
+        }
+    }
+}
+
+/// Typst figure of a [`TreeScene`].
+pub struct TreeFigure<'a> {
+    scene: &'a TreeScene,
+    style: &'a TreeFigureStyle,
+}
+
+impl<'a> TreeFigure<'a> {
+    pub fn new(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+        Self { scene, style }
+    }
+
+    /// Self-contained Typst source on a page that fits the figure.
+    pub fn to_typst(&self) -> String {
+        let tokens = ChartTokens::new(&self.style.theme);
+        let mut out = String::with_capacity(256 + self.scene.row_count * 400);
+        markup::auto_page_rule(&mut out, 0.0, tokens.background);
+        markup::text_rule(
+            &mut out,
+            self.style.font_family.as_deref(),
+            tokens.text,
+            self.style.tip_size_pt,
+        );
+        out.push('\n');
+        out.push_str(&self.to_typst_block());
+        out
+    }
+
+    /// Typst `block` of the figure without page rules, to place inside
+    /// another document.
+    pub fn to_typst_block(&self) -> String {
+        Layout::new(self.scene, self.style).emit()
+    }
+
+    /// Write the Typst source to `output`.
+    pub fn write_typst(&self, output: &Path) -> Result<()> {
+        self.check()?;
+        write_bytes(output, self.to_typst().as_bytes())
+    }
+
+    /// Compile the figure to `format` with the embedded Typst compiler.
+    #[cfg(feature = "typst")]
+    pub fn render_bytes(
+        &self,
+        format: &PlotFormat,
+        fonts: &PlotFonts,
+        pdf_standard: TypstPdfStandard,
+        png_scale: f32,
+    ) -> Result<Vec<u8>> {
+        use anyhow::Context;
+        use segul_plot::typst::{compile_to_pdf, compile_to_png, compile_to_svg};
+
+        self.check()?;
+        if *format == PlotFormat::Typst {
+            return Ok(self.to_typst().into_bytes());
+        }
+        let options = TypstOptions {
+            mode: TypstDocumentMode::Standalone,
+            theme: self.style.theme,
+            font_family: self
+                .style
+                .font_family
+                .clone()
+                .or_else(|| fonts.family().map(str::to_string)),
+            pdf_standard,
+            ..TypstOptions::default()
+        };
+        let mut style = self.style.clone();
+        style.font_family = options.font_family.clone();
+        let source = TreeFigure::new(self.scene, &style).to_typst();
+        match format {
+            PlotFormat::Pdf => compile_to_pdf(&source, fonts, &options),
+            PlotFormat::Svg => compile_to_svg(&source, fonts, &options)?
+                .into_iter()
+                .next()
+                .map(String::into_bytes)
+                .context("Typst compilation produced no pages"),
+            PlotFormat::Png => compile_to_png(&source, fonts, &options, png_scale)?
+                .into_iter()
+                .next()
+                .context("Typst compilation produced no pages"),
+            PlotFormat::Typst => unreachable!("handled above"),
+        }
+    }
+
+    /// Compile the figure to `output` in `format`.
+    #[cfg(feature = "typst")]
+    pub fn render(
+        &self,
+        output: &Path,
+        format: &PlotFormat,
+        fonts: &PlotFonts,
+        pdf_standard: TypstPdfStandard,
+        png_scale: f32,
+    ) -> Result<()> {
+        let bytes = self.render_bytes(format, fonts, pdf_standard, png_scale)?;
+        write_bytes(output, &bytes)
+    }
+
+    fn check(&self) -> Result<()> {
+        if self.scene.is_empty() {
+            bail!("The tree has nothing to draw");
+        }
+        if !(self.style.tree_width_pt > 0.0 && self.style.row_pt > 0.0) {
+            bail!("Tree width and row height must be above zero");
+        }
+        Ok(())
+    }
+}
+
+/// Positions of the figure parts, in points.
+struct Layout<'a> {
+    scene: &'a TreeScene,
+    style: &'a TreeFigureStyle,
+    tokens: ChartTokens,
+    line: Rgb,
+    // Left edge and top of the tree drawing.
+    left: f64,
+    top: f64,
+    x_min: f64,
+    per_unit: f64,
+    tree_width: f64,
+    label_x: f64,
+    width: f64,
+    height: f64,
+}
+
+impl<'a> Layout<'a> {
+    fn new(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+        let tokens = ChartTokens::new(&style.theme);
+        let line = style.branch_color.unwrap_or(tokens.text);
+        let margin = style.margin_pt.max(0.0);
+        let title_h = match &style.title {
+            Some(title) if !title.is_empty() => style.tip_size_pt * 2.2,
+            _ => 0.0,
+        };
+        let label_w = if style.show_tip_names {
+            scene
+                .tips
+                .iter()
+                .map(|t| tip_display(t).chars().count())
+                .max()
+                .unwrap_or(0) as f64
+                * style.tip_size_pt
+                * CHAR_SHARE
+                + style.row_pt
+        } else {
+            0.0
+        };
+        let tree_width = match style.width_pt {
+            Some(total) => (total - 2.0 * margin - LABEL_GAP - label_w).max(MIN_TREE_WIDTH),
+            None => style.tree_width_pt,
+        };
+        let (x_min, x_max) = scene.x_range;
+        let span = (x_max - x_min).max(f64::EPSILON);
+        let per_unit = tree_width / span;
+        let left = margin;
+        let top = margin + title_h + style.row_pt * 0.5;
+        let label_x = left + tree_width + LABEL_GAP;
+        let axis_h = match style.axis {
+            TreeAxisKind::None => 0.0,
+            _ => {
+                AXIS_AREA
+                    + if style.axis_label.is_some() {
+                        12.0
+                    } else {
+                        0.0
+                    }
+            }
+        };
+        let width = label_x + label_w + margin;
+        let height =
+            top + scene.row_count as f64 * style.row_pt - style.row_pt * 0.5 + axis_h + margin;
+        Self {
+            scene,
+            style,
+            tokens,
+            line,
+            left,
+            top,
+            x_min,
+            per_unit,
+            tree_width,
+            label_x,
+            width,
+            height,
+        }
+    }
+
+    fn emit(&self) -> String {
+        let mut body = String::with_capacity(self.scene.row_count * 400);
+        self.emit_title(&mut body);
+        if self.style.grid && self.style.axis == TreeAxisKind::Ruler {
+            self.emit_grid(&mut body);
+        }
+        self.emit_bars(&mut body);
+        self.emit_branches(&mut body);
+        self.emit_symbols(&mut body);
+        self.emit_node_labels(&mut body);
+        self.emit_tips(&mut body);
+        self.emit_axis(&mut body);
+
+        let mut out = String::with_capacity(body.len() + 128);
+        let _ = writeln!(
+            out,
+            "#block(width: {}pt, height: {}pt, fill: {}, breakable: false)[",
+            markup::num(self.width),
+            markup::num(self.height),
+            markup::rgb(self.tokens.background)
+        );
+        for line in body.lines() {
+            let _ = writeln!(out, "  {}", line);
+        }
+        out.push_str("]\n");
+        out
+    }
+
+    fn px(&self, x: f64) -> f64 {
+        self.left + (x - self.x_min) * self.per_unit
+    }
+
+    fn py(&self, y: f64) -> f64 {
+        self.top + y * self.style.row_pt
+    }
+
+    fn emit_title(&self, out: &mut String) {
+        let Some(title) = self.style.title.as_deref().filter(|t| !t.is_empty()) else {
+            return;
+        };
+        let size = self.style.tip_size_pt * 1.4;
+        markup::text_box(
+            out,
+            self.left,
+            self.style.margin_pt,
+            self.width - 2.0 * self.style.margin_pt,
+            size * 1.4,
+            title,
+            TextStyle {
+                size_pt: size,
+                color: self.tokens.text,
+                bold: true,
+                italic: false,
+                align: TextAlign::Left,
+            },
+        );
+    }
+
+    fn emit_bars(&self, out: &mut String) {
+        let color = self.style.bar_color.unwrap_or(Rgb::new(0x1B, 0x9E, 0x77));
+        let h = self.style.row_pt * self.style.bar_thickness.clamp(0.05, 1.0);
+        for bar in &self.scene.bars {
+            let (a, b) = (self.px(bar.from), self.px(bar.to));
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+                markup::num(a.min(b)),
+                markup::num(self.py(bar.y) - h * 0.5),
+                markup::num((b - a).abs()),
+                markup::num(h),
+                markup::rgba(color, self.style.bar_opacity)
+            );
+        }
+    }
+
+    fn emit_branches(&self, out: &mut String) {
+        let width = self.style.branch_width_pt;
+        for c in &self.scene.connectors {
+            markup::vline(
+                out,
+                self.px(c.x),
+                self.py(c.top_y),
+                self.py(c.bottom_y),
+                width,
+                self.line,
+            );
+        }
+        for b in &self.scene.branches {
+            let color = b.color.map_or(self.line, |t| self.style.colormap.at(t));
+            markup::hline(
+                out,
+                self.px(b.from),
+                self.px(b.to),
+                self.py(b.y),
+                width,
+                color,
+            );
+        }
+    }
+
+    fn emit_symbols(&self, out: &mut String) {
+        let r = self.style.symbol_size_pt * 0.5;
+        for s in &self.scene.symbols {
+            let (cx, cy) = (self.px(s.x), self.py(s.y));
+            if s.strong {
+                markup::dot(out, cx, cy, r, self.line);
+            } else {
+                let _ = writeln!(
+                    out,
+                    "#place(top + left, dx: {}pt, dy: {}pt, circle(radius: {}pt, fill: {}, stroke: 0.6pt + {}))",
+                    markup::num(cx - r),
+                    markup::num(cy - r),
+                    markup::num(r),
+                    markup::rgb(self.tokens.background),
+                    markup::rgb(self.line)
+                );
+            }
+        }
+    }
+
+    fn emit_node_labels(&self, out: &mut String) {
+        if !self.style.show_node_labels {
+            return;
+        }
+        let size = self.style.node_label_size_pt;
+        for label in &self.scene.node_labels {
+            let w = label.text.chars().count() as f64 * size * CHAR_SHARE + 2.0;
+            // Above the branch, ending at the node.
+            markup::text_box(
+                out,
+                self.px(label.x) - w - 1.0,
+                self.py(label.y) - size * 1.3,
+                w,
+                size * 1.2,
+                &label.text,
+                TextStyle {
+                    size_pt: size,
+                    color: self.tokens.axis,
+                    bold: false,
+                    italic: false,
+                    align: TextAlign::Right,
+                },
+            );
+        }
+    }
+
+    fn emit_tips(&self, out: &mut String) {
+        let row = self.style.row_pt;
+        for tip in &self.scene.tips {
+            let cy = self.py(tip.y);
+            let mut x = self.px(tip.x) + LABEL_GAP;
+            if tip.folded_tips.is_some() {
+                let half = row / 3.0;
+                let x0 = self.px(tip.x);
+                let _ = writeln!(
+                    out,
+                    "#place(top + left, polygon(fill: {}, stroke: none, ({}pt, {}pt), ({}pt, {}pt), ({}pt, {}pt)))",
+                    markup::rgba(self.line, 0.35),
+                    markup::num(x0),
+                    markup::num(cy),
+                    markup::num(x0 + half * 1.5),
+                    markup::num(cy - half),
+                    markup::num(x0 + half * 1.5),
+                    markup::num(cy + half)
+                );
+                x = x0 + half * 1.5 + LABEL_GAP;
+                if self.style.show_tip_names {
+                    self.emit_label(out, x, cy, &[LabelSpan::plain(tip_display(tip))]);
+                }
+                continue;
+            }
+            if !self.style.show_tip_names {
+                continue;
+            }
+            if self.style.align_tips {
+                let end = self.label_x - LABEL_GAP * 0.5;
+                if end - x > 2.0 {
+                    let _ = writeln!(
+                        out,
+                        "#place(top + left, dx: {}pt, dy: {}pt, line(length: {}pt, stroke: (paint: {}, thickness: 0.4pt, dash: \"dotted\")))",
+                        markup::num(x),
+                        markup::num(cy),
+                        markup::num(end - x),
+                        markup::rgba(self.tokens.axis, 0.6)
+                    );
+                }
+                x = self.label_x;
+            }
+            self.emit_label(out, x, cy, &tip.label);
+        }
+    }
+
+    fn emit_label(&self, out: &mut String, x: f64, cy: f64, spans: &[LabelSpan]) {
+        let size = self.style.tip_size_pt;
+        let h = self.style.row_pt.max(size * 1.2);
+        let weight = if self.style.bold_tips {
+            ", weight: \"bold\""
+        } else {
+            ""
+        };
+        let parts: Vec<String> = spans
+            .iter()
+            .filter(|s| !s.text.is_empty())
+            .map(|s| {
+                let style = if s.italic { ", style: \"italic\"" } else { "" };
+                format!("text({}{})", markup::string(&s.text), style)
+            })
+            .collect();
+        if parts.is_empty() {
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, box(height: {}pt, align(left + horizon, text(size: {}pt{}, fill: {})[#{}])))",
+            markup::num(x),
+            markup::num(cy - h * 0.5),
+            markup::num(h),
+            markup::num(size),
+            weight,
+            markup::rgb(self.tokens.text),
+            parts.join("#")
+        );
+    }
+
+    fn axis_top(&self) -> f64 {
+        self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5 + 6.0
+    }
+
+    fn emit_grid(&self, out: &mut String) {
+        let bottom = self.axis_top() - 6.0;
+        for (x, _) in self.ruler_ticks() {
+            markup::vline(
+                out,
+                self.px(x),
+                self.top - self.style.row_pt * 0.5,
+                bottom,
+                0.4,
+                self.tokens.grid,
+            );
+        }
+    }
+
+    fn emit_axis(&self, out: &mut String) {
+        let y = self.axis_top();
+        let size = self.style.node_label_size_pt.max(6.0);
+        let text_style = TextStyle {
+            size_pt: size,
+            color: self.tokens.text,
+            bold: false,
+            italic: false,
+            align: TextAlign::Center,
+        };
+        match self.style.axis {
+            TreeAxisKind::None => return,
+            TreeAxisKind::ScaleBar => {
+                let span = self.scene.x_range.1 - self.scene.x_range.0;
+                let length = self
+                    .style
+                    .scale_bar_length
+                    .filter(|l| *l > 0.0)
+                    .unwrap_or_else(|| nice_step(span / RULER_TICKS));
+                let w = length * self.per_unit;
+                markup::hline(out, self.left, self.left + w, y, 1.0, self.tokens.text);
+                let text = self.axis_text(length, length);
+                let box_w = (text.chars().count() as f64 * size * CHAR_SHARE).max(w) + 8.0;
+                markup::text_box(
+                    out,
+                    self.left + w * 0.5 - box_w * 0.5,
+                    y + 2.0,
+                    box_w,
+                    size * 1.4,
+                    &text,
+                    text_style,
+                );
+            }
+            TreeAxisKind::Ruler => {
+                let right = self.left + self.tree_width;
+                markup::hline(out, self.left, right, y, 0.6, self.tokens.axis);
+                let ticks = self.ruler_ticks();
+                let step = ticks.get(1).map_or(1.0, |t| (t.0 - ticks[0].0).abs());
+                let last = ticks.len().saturating_sub(1);
+                for (i, (x, value)) in ticks.into_iter().enumerate() {
+                    let px = self.px(x);
+                    markup::vline(out, px, y, y + 3.0, 0.6, self.tokens.axis);
+                    // The unit follows the last number only.
+                    let text = if i == last {
+                        self.axis_text(value, step)
+                    } else {
+                        self.axis_number(value, step)
+                    };
+                    let box_w = text.chars().count() as f64 * size * CHAR_SHARE + 8.0;
+                    markup::text_box(
+                        out,
+                        px - box_w * 0.5,
+                        y + 4.0,
+                        box_w,
+                        size * 1.4,
+                        &text,
+                        text_style,
+                    );
+                }
+            }
+        }
+        if let Some(label) = self.style.axis_label.as_deref().filter(|l| !l.is_empty()) {
+            let w = self.tree_width;
+            markup::text_box(
+                out,
+                self.left,
+                y + 4.0 + size * 1.6,
+                w,
+                size * 1.6,
+                label,
+                TextStyle {
+                    size_pt: size * 1.1,
+                    ..text_style
+                },
+            );
+        }
+    }
+
+    /// Positions across and the numbers shown there, ages when the scene
+    /// has them.
+    fn ruler_ticks(&self) -> Vec<(f64, f64)> {
+        let (lo, hi) = self.scene.x_range;
+        let step = nice_step((hi - lo) / RULER_TICKS);
+        if step.is_nan() || step <= 0.0 {
+            return Vec::new();
+        }
+        let mut ticks = Vec::new();
+        match self.scene.age_top {
+            Some(top) => {
+                // Round ages, counted back from the root age.
+                let mut age = (top / step).floor() * step;
+                while age >= -step * 1e-6 {
+                    let x = top - age;
+                    if x >= lo - step * 1e-6 {
+                        ticks.push((x, age.max(0.0)));
+                    }
+                    age -= step;
+                }
+            }
+            None => {
+                let mut x = (lo / step).ceil() * step;
+                while x <= hi + step * 1e-6 {
+                    ticks.push((x, x));
+                    x += step;
+                }
+            }
+        }
+        ticks
+    }
+
+    fn axis_number(&self, value: f64, step: f64) -> String {
+        let decimals = self
+            .style
+            .axis_decimals
+            .unwrap_or_else(|| step_decimals(step));
+        format!("{value:.decimals$}")
+    }
+
+    fn axis_text(&self, value: f64, step: f64) -> String {
+        let number = self.axis_number(value, step);
+        if self.style.axis_unit.is_empty() {
+            number
+        } else {
+            format!("{number} {}", self.style.axis_unit)
+        }
+    }
+}
+
+fn tip_text(tip: &SceneTip) -> String {
+    tip.label.iter().map(|s| s.text.as_str()).collect()
+}
+
+/// Text drawn after a tip, with the tip count of a folded clade.
+fn tip_display(tip: &SceneTip) -> String {
+    let name = tip_text(tip);
+    match tip.folded_tips {
+        Some(count) if name.is_empty() => format!("{count} tips"),
+        Some(count) => format!("{name} · {count} tips"),
+        None => name,
+    }
+}
+
+/// Round step near `raw`: 1, 2, or 5 times a power of ten.
+fn nice_step(raw: f64) -> f64 {
+    if !(raw.is_finite() && raw > 0.0) {
+        return 1.0;
+    }
+    let power = 10f64.powf(raw.log10().floor());
+    let fraction = raw / power;
+    let nice = if fraction < 1.5 {
+        1.0
+    } else if fraction < 3.5 {
+        2.0
+    } else if fraction < 7.5 {
+        5.0
+    } else {
+        10.0
+    };
+    nice * power
+}
+
+/// Decimals needed to show multiples of `step`.
+fn step_decimals(step: f64) -> usize {
+    if !(step.is_finite() && step > 0.0) || step >= 1.0 {
+        return 0;
+    }
+    (-step.log10().floor()).max(0.0) as usize
+}
+
+fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
+    use anyhow::Context;
+
+    if let Some(parent) = output.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        std::fs::create_dir_all(parent)
+            .with_context(|| format!("Failed creating a folder for {}", output.display()))?;
+    }
+    std::fs::write(output, bytes)
+        .with_context(|| format!("Failed writing tree figure to {}", output.display()))
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::parser::tree::parse_tree_str;
+
+    fn scene(newick: &str, scale: TreeScale) -> TreeScene {
+        let view = TreeView::new(parse_tree_str(newick).unwrap());
+        TreeScene::from_view(&view, scale)
+    }
+
+    #[test]
+    fn test_scene_from_view() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        assert_eq!(scene.row_count, 3);
+        assert_eq!(scene.tips.len(), 3);
+        assert_eq!(scene.connectors.len(), 2);
+        assert_eq!(scene.node_labels.len(), 1);
+        assert_eq!(scene.node_labels[0].text, "95");
+        assert_eq!(scene.x_range, (0.0, 3.0));
+    }
+
+    #[test]
+    fn test_folded_clade() {
+        let mut view = TreeView::new(parse_tree_str("((A:1,B:2)95:1,C:3);").unwrap());
+        let clade = view.tree().parent(view.row_node(0)).unwrap();
+        view.toggle_fold(clade);
+        let scene = TreeScene::from_view(&view, TreeScale::Length);
+        assert_eq!(scene.tips.len(), 2);
+        assert_eq!(scene.tips[0].folded_tips, Some(2));
+        let source = TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst();
+        assert!(source.contains("polygon("));
+        assert!(source.contains("2 tips"));
+    }
+
+    #[test]
+    fn test_typst_parts() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let style = TreeFigureStyle {
+            title: Some("Example".to_string()),
+            axis: TreeAxisKind::Ruler,
+            grid: true,
+            axis_unit: "subs/site".to_string(),
+            axis_label: Some("Distance".to_string()),
+            align_tips: true,
+            ..TreeFigureStyle::default()
+        };
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        assert!(source.starts_with("#set page(width: auto, height: auto"));
+        assert!(source.contains("\"Example\""));
+        assert!(source.contains("subs/site"));
+        assert!(source.contains("\"Distance\""));
+        assert!(source.contains("dash: \"dotted\""));
+    }
+
+    #[test]
+    fn test_italic_spans() {
+        let mut scene = scene("(A:1,B:1);", TreeScale::Length);
+        scene.tips[0].label = vec![
+            LabelSpan {
+                text: "Homo sapiens".to_string(),
+                italic: true,
+            },
+            LabelSpan::plain(" A1"),
+        ];
+        let source = TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst();
+        assert!(source.contains("text(\"Homo sapiens\", style: \"italic\")#text(\" A1\")"));
+    }
+
+    #[test]
+    fn test_age_ticks() {
+        let scene = TreeScene {
+            row_count: 1,
+            x_range: (0.0, 10.0),
+            age_top: Some(10.0),
+            tips: vec![SceneTip {
+                y: 0.0,
+                x: 10.0,
+                label: vec![LabelSpan::plain("A")],
+                folded_tips: None,
+            }],
+            ..TreeScene::default()
+        };
+        let style = TreeFigureStyle::default();
+        let ticks = Layout::new(&scene, &style).ruler_ticks();
+        assert_eq!(ticks.first(), Some(&(0.0, 10.0)));
+        assert_eq!(ticks.last(), Some(&(10.0, 0.0)));
+    }
+
+    #[test]
+    fn test_empty_scene_fails() {
+        let scene = TreeScene::default();
+        let style = TreeFigureStyle::default();
+        let dir = tempfile::tempdir().unwrap();
+        let out = dir.path().join("tree.typ");
+        assert!(TreeFigure::new(&scene, &style).write_typst(&out).is_err());
+    }
+
+    #[test]
+    fn test_fit_width() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let style = TreeFigureStyle {
+            width_pt: Some(240.0),
+            ..TreeFigureStyle::default()
+        };
+        let layout = Layout::new(&scene, &style);
+        assert!((layout.width - 240.0).abs() < 1e-6);
+        assert!(layout.tree_width < 240.0);
+    }
+
+    #[test]
+    fn test_nice_step() {
+        assert_eq!(nice_step(0.023), 0.02);
+        assert_eq!(nice_step(4.0), 5.0);
+        assert_eq!(step_decimals(0.05), 2);
+        assert_eq!(step_decimals(2.0), 0);
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_render_pdf_svg() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let style = TreeFigureStyle::default();
+        let mut fonts = PlotFonts::new();
+        fonts.add_system_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let figure = TreeFigure::new(&scene, &style);
+        let pdf = figure
+            .render_bytes(&PlotFormat::Pdf, &fonts, TypstPdfStandard::Default, 2.0)
+            .unwrap();
+        assert!(pdf.starts_with(b"%PDF"));
+        let svg = figure
+            .render_bytes(&PlotFormat::Svg, &fonts, TypstPdfStandard::Default, 2.0)
+            .unwrap();
+        assert!(String::from_utf8(svg).unwrap().contains("<svg"));
+        let png = figure
+            .render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 2.0)
+            .unwrap();
+        assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+}

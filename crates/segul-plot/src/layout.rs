@@ -5,7 +5,7 @@
 //! across backends.
 use std::ops::Range;
 
-use crate::spec::finite_range;
+use crate::spec::{PlotSpec, finite_range};
 
 pub(crate) const TITLE_SIZE: f64 = 22.0;
 pub(crate) const AXIS_TITLE_SIZE: f64 = 17.0;
@@ -52,6 +52,17 @@ pub(crate) fn padded_range(values: &[f64], from_zero: bool) -> Range<f64> {
         max + pad
     };
     start..end
+}
+
+/// The y axis range of a chart: the padded `data` range with the spec's
+/// fixed ends, plus room for the legend unless the top end is fixed.
+pub(crate) fn y_axis_range(spec: &PlotSpec, data: Range<f64>) -> Range<f64> {
+    let range = spec.y_bounds(data);
+    if spec.y_max.is_some_and(|max| range.end == max) {
+        range
+    } else {
+        legend_headroom(range, spec.series.len(), spec.style.height)
+    }
 }
 
 /// Extend the y range so the legend in the upper right corner sits above the data.

@@ -88,6 +88,10 @@ Performance:
 
 Library Changes:
 
+- New `segul_core::core::tree::figure` draws trees as publication figures. Fill a `TreeScene` with what to draw, or build one from a `TreeView` with `TreeScene::from_view`, then write Typst source with `TreeFigure`, or compile it to PDF, SVG, or PNG with the new `typst` feature.
+- New `typst` feature in `segul-core` compiles charts and tree figures with the embedded Typst compiler without the `plotters` renderer, and makes the chart presets and `plot::typst` available on their own.
+- New `segul_plot::typst::markup` module shares the Typst helpers (text boxes, lines, colors, escaped strings, page and text rules) that charts use, so other figures match them.
+- Charts can set their own look: `Series` adds `color` (in place of the palette's) and `dashed`, and `PlotSpec` adds `y_min`, `y_max`, and `zones` (`YZone` bands behind scatter, line, and bar charts). `PlotSpec::series_colors`, `PlotSpec::line_colors`, and `PlotSpec::y_bounds` apply them. Both renderers draw them, and older JSON specs without the fields still load.
 - Added `core::tree::density` (`density_layout`, `DensityOptions`, `DensityLayout`, `DensityTree`, `DensityAlign`, `DensityOrder`) to place the trees of one file on shared tip rows for density tree drawing, with burn-in, subsampling, topology ranks, a summary tree of the most common topology, and a tip order with fewer crossing lines (`DensityOrder::FewerCrossings`).
 - `Tree::rename_tips` is now public, so programs can rename tips in a tree before writing it.
 - Added `SupportSource` and `support_sources` (`core::tree::support`), `Tree::set_support_source`, `Tree::support_source`, `Tree::annotation_number`, `TreeView::set_support_source`, and `split_entries`, `is_support_key`, and `annotation_number` in `parser::tree`. Support read from annotations also accepts `label`, `bs`, `support`, and `ufboot` keys. `annotation_keys` splits slash-joined keys and leaves out the key that gives support.
@@ -138,6 +142,7 @@ Breaking Changes:
 - `ContigSummaryHandler::summarize` and `try_summarize` return `ContigSummaryFiles` instead of the summary path.
 - `RerunOptions` has two new fields, so struct literals must set them or end with `..Default::default()`.
 - `WindowStat` has a new `informative_fraction` field, so code that builds it as a struct literal must set it.
+- `PlotSpec` has new `y_min`, `y_max`, and `zones` fields and `Series` has new `color` and `dashed` fields, so struct literals must set them. `PlotSpec::new` and the `Series` constructors set them already.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 
 Migration:

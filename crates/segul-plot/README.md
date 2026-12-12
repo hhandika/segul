@@ -6,7 +6,7 @@ Renderer-agnostic chart specifications, SVG/PNG/PDF/Typst rendering, and accessi
 
 - `color`: Categorical palettes (ColorBrewer Dark2/Set1/Set2/Paired, Okabe-Ito, Paul Tol), continuous colormaps (Viridis, Cividis, Magma, Inferno, Plasma, ColorBrewer sequential/diverging), WCAG 2.2 contrast helpers, CIELAB color differences, CVD simulation, and `ui::ChartTokens`.
 - `spec`: `PlotSpec`, `PlotStyle`, `ChartKind`, `PlotFormat`, `PlotBackend`, `Axis`, `Series`, `HeatmapData`, and `BoxStats`.
-- `typst`: Self-contained `.typ` source generation (`TypstExporter`, `TypstDocument`, `TypstFigure`, `TypstOptions`, `TypstPageLayout`), plus embedded Typst compilation to PDF, SVG, and PNG when the `typst` feature is enabled.
+- `typst`: Self-contained `.typ` source generation (`TypstExporter`, `TypstDocument`, `TypstFigure`, `TypstOptions`, `TypstPageLayout`), shared markup helpers for other figures (`typst::markup`), plus embedded Typst compilation to PDF, SVG, and PNG when the `typst` feature is enabled.
 - `fonts` *(feature `render` or `typst`)*: `PlotFonts` for PNG, PDF, and Typst text rendering.
 - `render` *(feature `render` or `typst`)*: `PlotRenderer` for SVG, PNG, PDF, and Typst output with selectable `PlotBackend`.
 - `batch` *(feature `render` or `typst`)*: `PlotWriter` for writing batches of charts into a directory.

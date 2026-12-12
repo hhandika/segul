@@ -7,6 +7,7 @@
 #[cfg(feature = "typst")]
 mod compile;
 mod emit;
+pub mod markup;
 
 use std::fs;
 use std::path::Path;
