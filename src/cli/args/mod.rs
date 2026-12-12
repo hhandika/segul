@@ -11,7 +11,6 @@ use genomics::ContigSubcommand;
 use genomics::MafSubcommand;
 use genomics::SeqReadSubcommand;
 use segul_core::color::{Colormap, CvdKind, Palette};
-use segul_core::compute::DevicePreference;
 use segul_core::plot::spec::PlotFormat;
 use segul_core::report::ChecksumMode;
 use segul_core::report::batch::SampleLayout;
@@ -56,15 +55,6 @@ pub(crate) struct Cli {
         global = true
     )]
     pub(crate) checksum: Option<ChecksumMode>,
-    #[arg(
-        long = "device",
-        value_name = "DEVICE",
-        help = "Compute device for supported tasks [env: SEGUL_DEVICE]",
-        value_parser = builder::PossibleValuesParser::new(["auto", "cpu", "gpu"])
-            .map(|x| x.parse::<DevicePreference>().expect("Invalid device preference")),
-        global = true
-    )]
-    pub(crate) device: Option<DevicePreference>,
 }
 
 #[derive(Subcommand)]
@@ -105,8 +95,6 @@ pub(crate) enum MainSubcommand {
         name = "view"
     )]
     View(ViewSubcommand),
-    #[command(subcommand, about = "GPU device diagnostics", name = "gpu")]
-    Gpu(GpuSubcommand),
     #[cfg(feature = "mcp")]
     #[command(
         about = "Run the privacy-first SEGUL MCP stdio server or manage local disclosure grants",
@@ -116,12 +104,6 @@ pub(crate) enum MainSubcommand {
     #[cfg(feature = "mcp")]
     #[command(hide = true, name = "__mcp-worker")]
     McpWorker(mcp::McpWorkerArgs),
-}
-
-#[derive(Subcommand)]
-pub(crate) enum GpuSubcommand {
-    #[command(about = "List compiled GPU backends and detected compute devices")]
-    Info,
 }
 
 #[derive(Args)]

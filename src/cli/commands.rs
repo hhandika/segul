@@ -12,19 +12,17 @@ use crate::cli::sequence::rename::RenameParser;
 use crate::cli::sequence::translate::TranslateParser;
 use crate::cli::sequence::transpose::TransposeParser;
 
-use segul_core::compute::DevicePreference;
 use segul_core::report::ReportContext;
 
 use super::align::concat::ConcatParser;
 use super::align::trim::AlignTrimParser;
 use super::align::unalign::UnalignParser;
+use super::args::MainSubcommand;
 use super::args::align::{AlignmentSubcommand, PartitionSubcommand};
 use super::args::genomics::{ContigSubcommand, MafSubcommand, SeqReadSubcommand};
 use super::args::sequence::SequenceSubcommand;
 use super::args::tree::TreeSubcommand;
 use super::args::view::ViewSubcommand;
-use super::args::{GpuSubcommand, MainSubcommand};
-use super::compute::print_gpu_info;
 use super::contig::summarize::ContigCliParser;
 use super::maf::convert::MafConvertParser;
 use super::maf::summary::MafSummaryParser;
@@ -42,21 +40,15 @@ use super::view::align::AlignViewParser;
 use super::view::summary::SummaryViewParser;
 use super::view::tree::TreeViewParser;
 
-pub(crate) fn match_cli_subcommand(
-    subcommand: &MainSubcommand,
-    ctx: &ReportContext,
-    device: DevicePreference,
-) {
+pub(crate) fn match_cli_subcommand(subcommand: &MainSubcommand, ctx: &ReportContext) {
     match subcommand {
         MainSubcommand::RawRead(subcommand) => match_raw_read_subcommand(subcommand, ctx),
         MainSubcommand::Contig(subcommand) => match_contig_subcommand(subcommand, ctx),
         MainSubcommand::Maf(subcommand) => match_maf_subcommand(subcommand, ctx),
-        MainSubcommand::Alignment(subcommand) => {
-            match_alignment_subcommand(subcommand, ctx, device)
-        }
+        MainSubcommand::Alignment(subcommand) => match_alignment_subcommand(subcommand, ctx),
         MainSubcommand::Partition(subcommand) => match_partition_subcommand(subcommand, ctx),
         MainSubcommand::Sequence(subcommand) => match_sequence_subcommand(subcommand, ctx),
-        MainSubcommand::Tree(subcommand) => match_tree_subcommand(subcommand, ctx, device),
+        MainSubcommand::Tree(subcommand) => match_tree_subcommand(subcommand, ctx),
         MainSubcommand::Run(args) => RunCliParser::new(args).run(ctx),
         MainSubcommand::Report(sub) => match sub {
             super::args::ReportSubcommand::Verify(args) => ReportCliParser::verify(args),
@@ -64,17 +56,10 @@ pub(crate) fn match_cli_subcommand(
             super::args::ReportSubcommand::Workflow(args) => ReportCliParser::workflow(args),
         },
         MainSubcommand::View(subcommand) => match_view_subcommand(subcommand),
-        MainSubcommand::Gpu(subcommand) => match_gpu_subcommand(subcommand),
         #[cfg(feature = "mcp")]
         MainSubcommand::Mcp(_) | MainSubcommand::McpWorker(_) => {
             unreachable!("MCP subcommands are dispatched before CLI logger setup")
         }
-    }
-}
-
-pub(crate) fn match_gpu_subcommand(subcommand: &GpuSubcommand) {
-    match subcommand {
-        GpuSubcommand::Info => print_gpu_info(),
     }
 }
 
@@ -105,16 +90,12 @@ fn match_partition_subcommand(subcommand: &PartitionSubcommand, ctx: &ReportCont
     };
 }
 
-fn match_alignment_subcommand(
-    subcommand: &AlignmentSubcommand,
-    ctx: &ReportContext,
-    device: DevicePreference,
-) {
+fn match_alignment_subcommand(subcommand: &AlignmentSubcommand, ctx: &ReportContext) {
     match subcommand {
         AlignmentSubcommand::Concat(concat_args) => ConcatParser::new(concat_args).concat(ctx),
         AlignmentSubcommand::Convert(convert_args) => ConvertParser::new(convert_args).convert(ctx),
         AlignmentSubcommand::Distance(distance_args) => {
-            DistanceParser::new(distance_args).compute(ctx, device)
+            DistanceParser::new(distance_args).compute(ctx)
         }
         AlignmentSubcommand::Filter(filter_args) => FilterParser::new(filter_args).filter(ctx),
         AlignmentSubcommand::Split(split_args) => SplitParser::new(split_args).split(ctx),
@@ -153,15 +134,11 @@ pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand) {
     };
 }
 
-fn match_tree_subcommand(
-    subcommand: &TreeSubcommand,
-    ctx: &ReportContext,
-    device: DevicePreference,
-) {
+fn match_tree_subcommand(subcommand: &TreeSubcommand, ctx: &ReportContext) {
     match subcommand {
         TreeSubcommand::Convert(args) => TreeConvertParser::new(args).convert(ctx),
-        TreeSubcommand::Distance(args) => TreeDistanceParser::new(args).compute(ctx, device),
-        TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx, device),
+        TreeSubcommand::Distance(args) => TreeDistanceParser::new(args).compute(ctx),
+        TreeSubcommand::Infer(args) => TreeInferParser::new(args).infer(ctx),
         TreeSubcommand::Summary(args) => TreeSummaryParser::new(args).summarize(ctx),
         TreeSubcommand::Rename(args) => TreeRenameParser::new(args).rename(ctx),
         TreeSubcommand::Collapse(args) => TreeCollapseParser::new(args).collapse(ctx),

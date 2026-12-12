@@ -1,6 +1,5 @@
 use std::path::PathBuf;
 
-use segul_core::compute::DevicePreference;
 use segul_core::core::tree::estimate::{
     ParsimonyOptions, RootingMethod, TreeEstimateOptions, TreeEstimation,
 };
@@ -10,7 +9,6 @@ use segul_core::report::ReportContext;
 use segul_core::writer::tree::TreeWriteOptions;
 
 use crate::cli::args::tree::TreeInferArgs;
-use crate::cli::compute::resolve_compute_backend;
 use crate::cli::{AlignSeqInput, InputCli, OutputCli, collect_paths};
 
 pub(in crate::cli) struct TreeInferParser<'a> {
@@ -30,7 +28,7 @@ impl<'a> TreeInferParser<'a> {
         }
     }
 
-    pub(in crate::cli) fn infer(&mut self, ctx: &ReportContext, device: DevicePreference) {
+    pub(in crate::cli) fn infer(&mut self, ctx: &ReportContext) {
         let input_fmt = self.parse_input_fmt(&self.args.in_fmt.input_fmt);
         let datatype = self.parse_datatype(&self.args.in_fmt.datatype);
         if matches!(datatype, DataType::Ignore) {
@@ -94,10 +92,8 @@ impl<'a> TreeInferParser<'a> {
             },
         };
 
-        let compute = resolve_compute_backend(device);
         let estimation = TreeEstimation::new(&input_fmt, &datatype, options)
-            .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()))
-            .with_compute(compute);
+            .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()));
 
         if let Err(err) =
             estimation.estimate_with_report(&files, &self.args.output, self.args.prefix.as_deref())

@@ -102,10 +102,7 @@ categories = ["command-line-utilities", "science"]
 exclude = ["crates/", "bench/"]
 
 [features]
-default = ["gpu", "mcp"]
-gpu = ["dep:segul-gpu"]
-gpu-cuda = ["gpu", "segul-gpu?/cuda"]
-gpu-hip = ["gpu", "segul-gpu?/hip"]
+default = ["mcp"]
 mcp = ["dep:segul-mcp"]
 
 [dependencies]
@@ -130,9 +127,6 @@ log.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
 dirs.workspace = true
-
-[target.'cfg(not(target_env = "musl"))'.dependencies]
-segul-gpu = { workspace = true, optional = true, features = ["wgpu"] }
 
 [dev-dependencies]
 assert_cmd.workspace = true

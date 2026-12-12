@@ -14,7 +14,7 @@ fn test_tree_distance_all_vs_all_metrics_long_plot_and_rerun() {
     let out = tmp.path().join("boot_dist");
 
     utils::segul(tmp.path())
-        .args(["--device", "cpu", "tree", "distance", "-i"])
+        .args(["tree", "distance", "-i"])
         .arg(&input)
         .args([
             "-m",
@@ -298,7 +298,7 @@ fn test_tree_distance_thin_and_sample() {
     for (i, (flags, kept, thinned)) in cases.into_iter().enumerate() {
         let out = tmp.path().join(format!("subsample_{i}"));
         utils::segul(tmp.path())
-            .args(["--device", "cpu", "tree", "distance", "-i"])
+            .args(["tree", "distance", "-i"])
             .arg(&input)
             .args(flags)
             .arg("-o")

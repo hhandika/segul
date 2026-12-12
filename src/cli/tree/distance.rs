@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use segul_core::compute::DevicePreference;
 use segul_core::core::tree::distance::{TreeDistance, TreeDistanceOptions, parse_metric_selection};
 use segul_core::core::tree::summary::{RootedMode, TreeSubsample};
 use segul_core::parser::tree::{TreeFileFinder, TreeFmt};
@@ -8,7 +7,6 @@ use segul_core::plot::tree::plot_tree_distance;
 use segul_core::report::ReportContext;
 
 use crate::cli::args::tree::TreeDistanceArgs;
-use crate::cli::compute::resolve_compute_backend;
 use crate::cli::plot::{PlotCli, append_plots_to_report};
 use crate::cli::{InputCli, OutputCli, collect_paths};
 use crate::helper::utils;
@@ -30,7 +28,7 @@ impl<'a> TreeDistanceParser<'a> {
         }
     }
 
-    pub(in crate::cli) fn compute(&mut self, ctx: &ReportContext, device: DevicePreference) {
+    pub(in crate::cli) fn compute(&mut self, ctx: &ReportContext) {
         let dir = &self.args.io.dir;
         let input_fmt = self.args.input_fmt;
         let files = collect_paths!(self, dir, input_fmt);
@@ -96,10 +94,8 @@ impl<'a> TreeDistanceParser<'a> {
             long_format: self.args.long,
         };
 
-        let compute = resolve_compute_backend(device);
         let prefix = self.args.prefix.as_deref();
         let task = TreeDistance::new(&input_fmt, options)
-            .with_compute(compute)
             .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()));
 
         let (outputs, _) = match task.compute_with_report(&files, &self.args.output, prefix) {

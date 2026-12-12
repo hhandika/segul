@@ -6,6 +6,7 @@ Installation:
 
 - The README shows how to install the CLI on Windows with `irm https://segul.app/install.ps1 | iex`.
 - The snap package description says genomic instead of phylogenomic.
+- The `segul` CLI runs every task on the CPU and no longer includes GPU support, which halves the binary size. The `segul-gpu` crate stays in the workspace for future use.
 
 New Features:
 
@@ -86,9 +87,6 @@ Performance:
 
 - Sequence parsing, writing, concatenation, splitting, trimming, translation, and alignment/contig summaries now operate on contiguous raw bytes instead of per-sequence `String`s, reducing memory usage and speeding up large and multi-locus runs.
 - `segul sequence id --map` reads only taxon IDs instead of loading full sequence data.
-- With `--device auto`, parsimony tree search stays on the CPU on integrated GPUs, such as Apple silicon, where the GPU made it up to twice as slow. `--device gpu` still runs it on the GPU.
-- With `--device auto`, pairwise distances for alignments larger than 128 MiB (taxa × sites) stay on the CPU on integrated GPUs, where the first GPU launch made them slower than the CPU.
-- With `--device auto`, the GPU opens only when a task sends work to it. An open GPU slowed CPU work beside it by about 3%.
 
 Library Changes:
 
