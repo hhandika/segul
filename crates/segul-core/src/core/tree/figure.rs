@@ -417,6 +417,15 @@ pub enum TreeAxisKind {
     Ruler,
 }
 
+/// Where the scale bar sits across the tree drawing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeScaleBarAlign {
+    #[default]
+    Left,
+    Center,
+    Right,
+}
+
 /// Corner of the tree drawing that holds the legend.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreeLegendCorner {
@@ -534,6 +543,8 @@ pub struct TreeFigureStyle {
     pub grid: bool,
     /// Scale bar length in scale units; none picks a round one.
     pub scale_bar_length: Option<f64>,
+    /// Where the scale bar sits across the tree drawing.
+    pub scale_bar_align: TreeScaleBarAlign,
     /// Unit after axis numbers, such as `subs/site`.
     pub axis_unit: String,
     /// Title under the axis.
@@ -575,6 +586,7 @@ impl Default for TreeFigureStyle {
             axis: TreeAxisKind::ScaleBar,
             grid: false,
             scale_bar_length: None,
+            scale_bar_align: TreeScaleBarAlign::Left,
             axis_unit: String::new(),
             axis_label: None,
             axis_decimals: None,
@@ -1509,12 +1521,25 @@ impl<'a> Layout<'a> {
                     .filter(|l| *l > 0.0)
                     .unwrap_or_else(|| nice_step(span / RULER_TICKS));
                 let w = length * self.per_unit;
-                markup::hline(out, self.left, self.left + w, y, 1.0, self.tokens.text);
                 let text = self.axis_text(length, length);
                 let box_w = (text.chars().count() as f64 * size * CHAR_SHARE).max(w) + 8.0;
+                // The bar with its length centered below it, kept inside the
+                // tree drawing.
+                let room = (self.tree_width - box_w).max(0.0);
+                let start = self.left
+                    + match self.style.scale_bar_align {
+                        TreeScaleBarAlign::Left => 0.0,
+                        TreeScaleBarAlign::Center => room * 0.5,
+                        TreeScaleBarAlign::Right => room,
+                    };
+                let bar_x = match self.style.scale_bar_align {
+                    TreeScaleBarAlign::Left => self.left,
+                    _ => start + (box_w - w) * 0.5,
+                };
+                markup::hline(out, bar_x, bar_x + w, y, 1.0, self.tokens.text);
                 markup::text_box(
                     out,
-                    self.left + w * 0.5 - box_w * 0.5,
+                    bar_x + w * 0.5 - box_w * 0.5,
                     y + 2.0,
                     box_w,
                     size * 1.4,
@@ -1848,6 +1873,36 @@ mod test {
         let layout = Layout::new(&scene, &style);
         assert!((layout.width - 240.0).abs() < 1e-6);
         assert!(layout.tree_width < 240.0);
+    }
+
+    #[test]
+    fn test_scale_bar_align() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        // Start of the scale bar line.
+        let bar_x = |align: TreeScaleBarAlign| {
+            let style = TreeFigureStyle {
+                scale_bar_align: align,
+                scale_bar_length: Some(1.0),
+                ..TreeFigureStyle::default()
+            };
+            let layout = Layout::new(&scene, &style);
+            let mut out = String::new();
+            layout.emit_axis(&mut out);
+            let at = out.find("dx: ").unwrap() + 4;
+            let end = out[at..].find("pt").unwrap() + at;
+            out[at..end].parse::<f64>().unwrap()
+        };
+        let (left, center, right) = (
+            bar_x(TreeScaleBarAlign::Left),
+            bar_x(TreeScaleBarAlign::Center),
+            bar_x(TreeScaleBarAlign::Right),
+        );
+        let style = TreeFigureStyle::default();
+        assert!((left - style.margin_pt).abs() < 1e-6);
+        assert!(left < center && center < right);
+        // One unit of a three-unit tree: the bar ends at the tree's edge.
+        let bar_w = style.tree_width_pt / 3.0;
+        assert!(right + bar_w <= style.margin_pt + style.tree_width_pt + 1e-6);
     }
 
     #[test]
