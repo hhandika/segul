@@ -49,6 +49,17 @@ impl CvdKind {
         ]
     }
 
+    /// The 3x3 matrix, rows R, G, B, that maps linear RGB to linear RGB as
+    /// seen at full severity. Apply it between sRGB decoding and encoding.
+    pub fn matrix(&self) -> [[f64; 3]; 3] {
+        match self {
+            Self::Protanopia => PROTANOPIA,
+            Self::Deuteranopia => DEUTERANOPIA,
+            Self::Tritanopia => TRITANOPIA,
+            Self::Achromatopsia => [LUMINANCE; 3],
+        }
+    }
+
     /// Name for menus and legends.
     pub fn label(&self) -> &'static str {
         match self {
@@ -93,12 +104,7 @@ impl std::str::FromStr for CvdKind {
 /// per-severity matrices.
 pub fn simulate_cvd(color: Rgb, kind: &CvdKind, severity: f32) -> Rgb {
     let linear = color.to_linear();
-    let simulated = match kind {
-        CvdKind::Protanopia => apply_matrix(&PROTANOPIA, &linear),
-        CvdKind::Deuteranopia => apply_matrix(&DEUTERANOPIA, &linear),
-        CvdKind::Tritanopia => apply_matrix(&TRITANOPIA, &linear),
-        CvdKind::Achromatopsia => [dot(&LUMINANCE, &linear); 3],
-    };
+    let simulated = apply_matrix(&kind.matrix(), &linear);
     let severity = severity.clamp(0.0, 1.0) as f64;
     let mix = |i: usize| linear[i] + (simulated[i] - linear[i]) * severity;
     Rgb::new(
@@ -154,6 +160,17 @@ mod test {
     fn test_simulate_zero_severity() {
         let color = Rgb::new(204, 121, 167);
         assert_eq!(simulate_cvd(color, &CvdKind::Tritanopia, 0.0), color);
+    }
+
+    #[test]
+    fn test_matrix_rows_keep_white() {
+        for kind in CvdKind::all() {
+            for row in kind.matrix() {
+                assert!((row.iter().sum::<f64>() - 1.0).abs() < 1e-3);
+            }
+        }
+        let white = Rgb::new(255, 255, 255);
+        assert_eq!(simulate_cvd(white, &CvdKind::Deuteranopia, 1.0), white);
     }
 
     #[test]

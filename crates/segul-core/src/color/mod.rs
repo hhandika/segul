@@ -6,9 +6,9 @@
 //! provided by [`segul_plot::color`] and re-exported here alongside
 //! [`residue::ResiduePalette`] for alignment viewers.
 pub use segul_plot::color::{
-    AA_LARGE_TEXT, AA_TEXT, Colormap, ColormapKind, CvdKind, Lab, NON_TEXT, Palette, Rgb, Theme,
-    best_text_on, blend, contrast_ratio, delta_e, ensure_contrast, relative_luminance,
-    simulate_cvd, ui,
+    AA_LARGE_TEXT, AA_TEXT, Colormap, ColormapKind, CvdKind, HUE_LABELS, Lab, NON_TEXT, Palette,
+    Rgb, SHADE_LABELS, Swatch, SwatchGroup, Theme, best_text_on, blend, contrast_ratio, delta_e,
+    ensure_contrast, grays, hues, relative_luminance, simulate_cvd, swatch_groups, ui,
 };
 
 pub mod residue;

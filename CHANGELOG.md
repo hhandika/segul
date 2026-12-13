@@ -100,6 +100,8 @@ Performance:
 
 Library Changes:
 
+- Added named colors to `color`: `Swatch`, `swatch_groups`, `grays` (black, six grays, white), and `hues` (nine hues in light, mid, and deep shades), for picking a single color such as a highlight.
+- Added `CvdKind::matrix`, the color vision deficiency simulation as a linear RGB matrix for image filters.
 - Added `stats::sequence::DEFAULT_INTERVAL` (5), also exported from `core::align::summarize`. `AlignmentSummary::new` and `Completeness::new` use it for an interval of 0 or above 100.
 - Added `AlignmentSummary::summarize_per_locus`, which returns `AlignSummaryFiles` with `per_locus_dir` set. `summarize_locus_with_report` now writes the full summary too, and its report `statistics` is an `AlignReport`.
 - `AlignReport` adds `per_locus` (taxa of each alignment, only in per-locus runs) and count fields next to each proportion: `prop_conserved`, `prop_variable`, `prop_informative`, `gc_count`, `at_count`, `nucleotides`, `prop_nucleotides`, and `char_counts` on loci and taxa, and `gc_count`, `at_count`, and `prop_nucleotides` on the summary. Older reports still open.

@@ -11,7 +11,10 @@
 //! - WCAG 2.2 helpers ([`contrast_ratio`], [`ensure_contrast`],
 //!   [`best_text_on`]) that every renderer uses so text reaches 4.5:1 and
 //!   lines and marks reach 3:1 against their background.
+//! - [`Swatch`]: named black, grays, white, and hues in three shades, for
+//!   picking a single color such as a highlight.
 //! - [`simulate_cvd`]: previews colors as seen with a color vision deficiency.
+//!   [`CvdKind::matrix`] gives the same simulation as a matrix for filters.
 //!
 //! ## Sources
 //!
@@ -60,6 +63,7 @@ mod contrast;
 mod cvd;
 mod lab;
 mod palette;
+mod swatch;
 pub mod ui;
 
 pub use colormap::{Colormap, ColormapKind};
@@ -70,6 +74,7 @@ pub use contrast::{
 pub use cvd::{CvdKind, simulate_cvd};
 pub use lab::{Lab, delta_e};
 pub use palette::Palette;
+pub use swatch::{HUE_LABELS, SHADE_LABELS, Swatch, SwatchGroup, grays, hues, swatch_groups};
 
 // Rec. 709 luminance weights for linear RGB, as used by WCAG.
 const LUMINANCE: [f64; 3] = [0.2126, 0.7152, 0.0722];
