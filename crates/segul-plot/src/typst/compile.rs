@@ -20,6 +20,9 @@ use crate::typst::{
     TypstOptions, TypstPdfStandard, check_png_page, check_png_size, png_pixel_per_pt, png_size,
 };
 
+/// Compiles a memoized Typst result outlives without being used again.
+const KEPT_COMPILES: usize = 3;
+
 static LIBRARY: LazyLock<LazyHash<Library>> =
     LazyLock::new(|| LazyHash::new(<Library as LibraryExt>::default()));
 
@@ -88,9 +91,10 @@ pub(crate) fn compile_document(
     let font_set = fonts.typst_fonts(requested_family)?;
     let world = PlotWorld::new(source, font_set);
     let warned = typst::compile::<PagedDocument>(&world);
-    // Drop memoized results so memory from large figures does not stay in
-    // long-running apps.
-    typst::comemo::evict(0);
+    // Keep results the last few compiles used, so editing one part of a
+    // figure reuses the rest, and drop older ones so long-running apps do
+    // not keep growing.
+    typst::comemo::evict(KEPT_COMPILES);
     for warning in &warned.warnings {
         log::warn!("Typst warning: {}", format_diagnostic(&world, warning));
     }

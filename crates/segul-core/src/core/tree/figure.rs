@@ -24,6 +24,7 @@
 //! assert!(source.contains("\"95\""));
 //! ```
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -51,6 +52,16 @@ const AXIS_AREA: f64 = 24.0;
 const RULER_TICKS: f64 = 5.0;
 /// Narrowest tree drawing when fitting a figure width, in points.
 const MIN_TREE_WIDTH: f64 = 60.0;
+/// Smallest text drawn on the page, in points, when the figure is shrunk.
+const MIN_SHOWN_TEXT: f64 = 1.0;
+/// Lines closer than this on the page, in points, merge when the figure is
+/// shrunk: one pixel at 288 dpi.
+const MERGE_DISTANCE: f64 = 0.25;
+
+/// Most lines, labels, and symbols a tree figure draws. Typst needs about
+/// 11 KB of memory for each, so the limit keeps a figure near 3 GB; larger
+/// trees still open in viewers.
+pub const MAX_FIGURE_ITEMS: usize = 250_000;
 
 /// A run of label text, set in italics or not.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -254,6 +265,11 @@ pub struct TreeFigureStyle {
     pub axis_label: Option<String>,
     /// Decimals of axis numbers; none picks them.
     pub axis_decimals: Option<usize>,
+    /// Scale the figure is shown at, such as in a shrunken panel of a
+    /// composed figure. Below 1, text too small to read is left out and
+    /// lines that would overlap on the page merge, so large trees draw
+    /// quickly. Sizes and layout stay the same.
+    pub display_scale: f64,
 }
 
 impl Default for TreeFigureStyle {
@@ -285,6 +301,7 @@ impl Default for TreeFigureStyle {
             axis_unit: String::new(),
             axis_label: None,
             axis_decimals: None,
+            display_scale: 1.0,
         }
     }
 }
@@ -320,6 +337,29 @@ impl<'a> TreeFigure<'a> {
     /// another document.
     pub fn to_typst_block(&self) -> String {
         Layout::new(self.scene, self.style).emit()
+    }
+
+    /// Number of lines, labels, and symbols the figure draws, after merging
+    /// lines of a shrunken figure.
+    pub fn drawn_items(&self) -> usize {
+        Layout::new(self.scene, self.style).drawn_items()
+    }
+
+    /// Fails when the figure draws more than [`MAX_FIGURE_ITEMS`], with how
+    /// many tips of this tree fit, before any memory is used for it.
+    pub fn check_size(&self) -> Result<()> {
+        let items = self.drawn_items();
+        if items <= MAX_FIGURE_ITEMS {
+            return Ok(());
+        }
+        let tips = self.scene.row_count;
+        let fit = (tips as f64 * MAX_FIGURE_ITEMS as f64 / items as f64) as usize;
+        bail!(
+            "Tree too large for a figure: {} tips. Figures fit about {} tips of this tree. \
+             Fold clades or hide labels first",
+            group_digits(tips),
+            group_digits(round_down(fit))
+        );
     }
 
     /// Width and height of the figure in points.
@@ -417,7 +457,7 @@ impl<'a> TreeFigure<'a> {
         if !(self.style.tree_width_pt > 0.0 && self.style.row_pt > 0.0) {
             bail!("Tree width and row height must be above zero");
         }
-        Ok(())
+        self.check_size()
     }
 }
 
@@ -573,6 +613,10 @@ impl<'a> Layout<'a> {
     }
 
     fn emit_branches(&self, out: &mut String) {
+        if self.is_shrunk() {
+            self.emit_merged_branches(out);
+            return;
+        }
         let width = self.style.branch_width_pt;
         for c in &self.scene.connectors {
             markup::vline(
@@ -597,7 +641,122 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // Branches of a shrunken figure, merged where they meet on the page: a
+    // tree of thousands of tips shrunk into a panel draws hundreds of lines
+    // instead of tens of thousands.
+    fn emit_merged_branches(&self, out: &mut String) {
+        let width = self.style.branch_width_pt;
+        let (vertical, horizontal) = self.merged_lines();
+        for (x, top, bottom) in vertical {
+            markup::vline(out, x, top, bottom, width, self.line);
+        }
+        for (y, from, to, color) in horizontal {
+            markup::hline(out, from, to, y, width, color);
+        }
+    }
+
+    // Connectors as (x, top, bottom) and branches as (y, from, to, color),
+    // in points, joined where they lie within one merge step on the page.
+    #[allow(clippy::type_complexity)]
+    fn merged_lines(&self) -> (Vec<(f64, f64, f64)>, Vec<(f64, f64, f64, Rgb)>) {
+        let step = MERGE_DISTANCE / self.display_scale();
+        let snap = |v: f64| (v / step).round() as i64;
+        let mut columns: HashMap<i64, Vec<(f64, f64)>> = HashMap::new();
+        for c in &self.scene.connectors {
+            let (top, bottom) = (self.py(c.top_y), self.py(c.bottom_y));
+            columns
+                .entry(snap(self.px(c.x)))
+                .or_default()
+                .push((top.min(bottom), top.max(bottom)));
+        }
+        let mut rows: HashMap<(i64, [u8; 3]), Vec<(f64, f64)>> = HashMap::new();
+        for b in &self.scene.branches {
+            let color = b.color.map_or(self.line, |t| self.style.colormap.at(t));
+            let (from, to) = (self.px(b.from), self.px(b.to));
+            rows.entry((snap(self.py(b.y)), [color.r, color.g, color.b]))
+                .or_default()
+                .push((from.min(to), from.max(to)));
+        }
+        let mut columns: Vec<_> = columns.into_iter().collect();
+        columns.sort_unstable_by_key(|(x, _)| *x);
+        let vertical = columns
+            .into_iter()
+            .flat_map(|(x, spans)| {
+                merge_spans(spans, step)
+                    .into_iter()
+                    .map(move |(top, bottom)| (x as f64 * step, top, bottom))
+            })
+            .collect();
+        let mut rows: Vec<_> = rows.into_iter().collect();
+        rows.sort_unstable_by_key(|(key, _)| *key);
+        let horizontal = rows
+            .into_iter()
+            .flat_map(|((y, [r, g, b]), spans)| {
+                merge_spans(spans, step)
+                    .into_iter()
+                    .map(move |(from, to)| (y as f64 * step, from, to, Rgb::new(r, g, b)))
+            })
+            .collect();
+        (vertical, horizontal)
+    }
+
+    // Items `emit` draws, counted without drawing them.
+    fn drawn_items(&self) -> usize {
+        let lines = if self.is_shrunk() {
+            let (vertical, horizontal) = self.merged_lines();
+            vertical.len() + horizontal.len()
+        } else {
+            self.scene.connectors.len() + self.scene.branches.len()
+        };
+        let symbols = if self.shows_text(self.style.symbol_size_pt) {
+            self.scene.symbols.len()
+        } else {
+            0
+        };
+        let node_labels =
+            if self.style.show_node_labels && self.shows_text(self.style.node_label_size_pt) {
+                self.scene.node_labels.len()
+            } else {
+                0
+            };
+        let shows_names = self.style.show_tip_names && self.shows_text(self.style.tip_size_pt);
+        let folded = self
+            .scene
+            .tips
+            .iter()
+            .filter(|t| t.folded_tips.is_some())
+            .count();
+        let names = if shows_names {
+            // Aligned names add a dotted leader each.
+            self.scene.tips.len() * if self.style.align_tips { 2 } else { 1 }
+        } else {
+            0
+        };
+        lines + self.scene.bars.len() + symbols + node_labels + folded + names
+    }
+
+    fn is_shrunk(&self) -> bool {
+        self.display_scale() < 1.0
+    }
+
+    fn display_scale(&self) -> f64 {
+        let scale = self.style.display_scale;
+        if scale.is_finite() && scale > 0.0 {
+            scale.min(1.0)
+        } else {
+            1.0
+        }
+    }
+
+    // Whether text `size_pt` tall is large enough to read as shown.
+    fn shows_text(&self, size_pt: f64) -> bool {
+        size_pt * self.display_scale() >= MIN_SHOWN_TEXT
+    }
+
     fn emit_symbols(&self, out: &mut String) {
+        if !self.shows_text(self.style.symbol_size_pt) {
+            return;
+        }
         let r = self.style.symbol_size_pt * 0.5;
         for s in &self.scene.symbols {
             let (cx, cy) = (self.px(s.x), self.py(s.y));
@@ -618,7 +777,7 @@ impl<'a> Layout<'a> {
     }
 
     fn emit_node_labels(&self, out: &mut String) {
-        if !self.style.show_node_labels {
+        if !self.style.show_node_labels || !self.shows_text(self.style.node_label_size_pt) {
             return;
         }
         let size = self.style.node_label_size_pt;
@@ -645,6 +804,7 @@ impl<'a> Layout<'a> {
 
     fn emit_tips(&self, out: &mut String) {
         let row = self.style.row_pt;
+        let shows_names = self.style.show_tip_names && self.shows_text(self.style.tip_size_pt);
         for tip in &self.scene.tips {
             let cy = self.py(tip.y);
             let mut x = self.px(tip.x) + LABEL_GAP;
@@ -663,12 +823,12 @@ impl<'a> Layout<'a> {
                     markup::num(cy + half)
                 );
                 x = x0 + half * 1.5 + LABEL_GAP;
-                if self.style.show_tip_names {
+                if shows_names {
                     self.emit_label(out, x, cy, &[LabelSpan::plain(tip_display(tip))]);
                 }
                 continue;
             }
-            if !self.style.show_tip_names {
+            if !shows_names {
                 continue;
             }
             if self.style.align_tips {
@@ -921,6 +1081,42 @@ fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
         .with_context(|| format!("Failed writing tree figure to {}", output.display()))
 }
 
+// `value` with thousands separated by commas, such as `3,676,264`.
+fn group_digits(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+// `value` rounded down to two significant digits, such as 230,000 for
+// 234,567, so limits read as estimates.
+fn round_down(value: usize) -> usize {
+    let mut unit = 1;
+    while value / unit >= 100 {
+        unit *= 10;
+    }
+    value / unit * unit
+}
+
+// `spans` sorted and joined where they overlap or lie within `gap`.
+fn merge_spans(mut spans: Vec<(f64, f64)>, gap: f64) -> Vec<(f64, f64)> {
+    spans.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    let mut merged: Vec<(f64, f64)> = Vec::with_capacity(spans.len());
+    for (start, end) in spans {
+        match merged.last_mut() {
+            Some(last) if start <= last.1 + gap => last.1 = last.1.max(end),
+            _ => merged.push((start, end)),
+        }
+    }
+    merged
+}
+
 #[cfg(test)]
 mod test {
     use super::*;
@@ -1076,6 +1272,79 @@ mod test {
             .render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 8.0)
             .unwrap_err();
         assert!(err.to_string().contains("too large for PNG"));
+    }
+
+    #[test]
+    fn test_shrunk_figure_merges_lines_and_hides_text() {
+        let tips: Vec<String> = (0..3000).map(|i| format!("t{i}:{}", 1 + i % 7)).collect();
+        let scene = scene(&format!("({});", tips.join(",")), TreeScale::Length);
+        let full = TreeFigureStyle::default();
+        let shrunk = TreeFigureStyle {
+            // About how far a 20,000-tip tree shrinks into a panel.
+            display_scale: 0.002,
+            ..TreeFigureStyle::default()
+        };
+        let full_typst = TreeFigure::new(&scene, &full).to_typst_block();
+        let shrunk_typst = TreeFigure::new(&scene, &shrunk).to_typst_block();
+        assert!(full_typst.contains("\"t2999\""));
+        assert!(!shrunk_typst.contains("\"t2999\""));
+        assert!(shrunk_typst.len() * 20 < full_typst.len());
+        assert_eq!(
+            TreeFigure::new(&scene, &full).size_pt(),
+            TreeFigure::new(&scene, &shrunk).size_pt()
+        );
+    }
+
+    #[test]
+    fn test_display_scale_one_draws_every_line() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let style = TreeFigureStyle::default();
+        let off = TreeFigureStyle {
+            display_scale: f64::NAN,
+            ..TreeFigureStyle::default()
+        };
+        assert_eq!(
+            TreeFigure::new(&scene, &style).to_typst_block(),
+            TreeFigure::new(&scene, &off).to_typst_block()
+        );
+    }
+
+    #[test]
+    fn test_check_size_limits_full_figures_only() {
+        let tips: Vec<String> = (0..130_000).map(|i| format!("t{i}:1")).collect();
+        let scene = scene(&format!("({});", tips.join(",")), TreeScale::Length);
+        let full = TreeFigureStyle::default();
+        let figure = TreeFigure::new(&scene, &full);
+        assert!(figure.drawn_items() > MAX_FIGURE_ITEMS);
+        let message = figure.check_size().unwrap_err().to_string();
+        assert!(message.starts_with("Tree too large for a figure: 130,000 tips."));
+        assert!(figure.to_panel_content().is_err());
+        // Shrunk into a panel, lines merge and names hide.
+        let shrunk = TreeFigureStyle {
+            display_scale: 0.0002,
+            ..TreeFigureStyle::default()
+        };
+        let panel = TreeFigure::new(&scene, &shrunk);
+        assert!(panel.drawn_items() < 10_000);
+        assert!(panel.check_size().is_ok());
+    }
+
+    #[test]
+    fn test_group_digits_and_round_down() {
+        assert_eq!(group_digits(0), "0");
+        assert_eq!(group_digits(999), "999");
+        assert_eq!(group_digits(3_676_264), "3,676,264");
+        assert_eq!(round_down(87), 87);
+        assert_eq!(round_down(234_567), 230_000);
+    }
+
+    #[test]
+    fn test_merge_spans() {
+        let spans = vec![(5.0, 6.0), (0.0, 1.0), (1.05, 2.0), (3.0, 4.0)];
+        assert_eq!(
+            merge_spans(spans, 0.1),
+            vec![(0.0, 2.0), (3.0, 4.0), (5.0, 6.0)]
+        );
     }
 
     #[test]
