@@ -12,11 +12,22 @@ use super::preset::{bar_spec, histogram_spec, plot_presets, scatter_spec};
 use super::spec::{BoxStats, ChartKind, PlotSpec, PlotStyle, Series};
 use crate::core::align::summarize::AlignSummaryFiles;
 use crate::parser::summary_csv::SummaryCsv;
+use crate::stats::sequence::DEFAULT_INTERVAL;
 
 const LOCUS_SUMMARY: &str = "locus_summary";
 const TAXON_SUMMARY: &str = "taxon_summary";
-// Matches the default interval of the text summary.
-const COMPLETENESS_INTERVAL: usize = 5;
+
+// Column names, current first, then names used by earlier versions.
+const SITES: &[&str] = &["sites", "site_count"];
+const VARIABLE: &[&str] = &["variable_sites"];
+const INFORMATIVE: &[&str] = &["informative_sites", "parsimony_informative_sites"];
+const PROP_CONSERVED: &[&str] = &["prop_conserved_sites", "proportion_cons_sites"];
+const PROP_VARIABLE: &[&str] = &["prop_variable_sites", "proportion_var_sites"];
+const PROP_INFORMATIVE: &[&str] = &["prop_informative_sites", "proportion_pars_inf_sites"];
+const PROP_MISSING: &[&str] = &["prop_missing_data", "proportion_missing_data"];
+const TAXA: &[&str] = &["taxa", "ntax"];
+const LOCI: &[&str] = &["loci", "locus_counts"];
+const PROP_GC: &[&str] = &["prop_gc", "gc_content", "GC_content"];
 
 plot_presets! {
     /// Charts available for alignment summaries.
@@ -54,7 +65,7 @@ impl AlignPlot {
 /// GC content is skipped for amino acid summaries, which have no GC column.
 pub fn plot_alignment_summary(files: &AlignSummaryFiles, writer: &PlotWriter) -> Vec<PathBuf> {
     let has_gc = SummaryCsv::from_path(&files.taxon)
-        .map(|csv| csv.has_column("gc_content"))
+        .map(|csv| csv.has_any_column(PROP_GC))
         .unwrap_or(false);
     AlignPlot::all()
         .iter()
@@ -90,48 +101,48 @@ impl<'a> AlignmentPlot<'a> {
             AlignPlot::SiteHistogram => histogram_spec(
                 "Alignment length",
                 "Alignment length (sites)",
-                &csv.column_f64("site_count")?,
+                &csv.column_f64_any(SITES)?,
                 self.style,
             ),
             AlignPlot::PisHistogram => histogram_spec(
                 "Parsimony informative sites",
                 "Parsimony informative sites",
-                &csv.column_f64("parsimony_informative_sites")?,
+                &csv.column_f64_any(INFORMATIVE)?,
                 self.style,
             ),
             AlignPlot::MissingHistogram => histogram_spec(
                 "Missing data",
                 "Proportion of missing data",
-                &csv.column_f64("proportion_missing_data")?,
+                &csv.column_f64_any(PROP_MISSING)?,
                 self.style,
             ),
             AlignPlot::PisVsLength => scatter_spec(
                 "Parsimony informative sites vs alignment length",
                 ("Alignment length (sites)", "Parsimony informative sites"),
-                csv.column_f64("site_count")?,
-                csv.column_f64("parsimony_informative_sites")?,
+                csv.column_f64_any(SITES)?,
+                csv.column_f64_any(INFORMATIVE)?,
                 self.style,
             ),
             AlignPlot::VarVsLength => scatter_spec(
                 "Variable sites vs alignment length",
                 ("Alignment length (sites)", "Variable sites"),
-                csv.column_f64("site_count")?,
-                csv.column_f64("variable_sites")?,
+                csv.column_f64_any(SITES)?,
+                csv.column_f64_any(VARIABLE)?,
                 self.style,
             ),
             AlignPlot::SiteProportions => self.site_proportions(&csv)?,
             AlignPlot::Completeness => self.completeness(&csv)?,
             AlignPlot::TaxonLoci => {
-                self.taxon_bar(&csv, "locus_counts", "Loci per taxon", "Number of loci")?
+                self.taxon_bar(&csv, LOCI, "Loci per taxon", "Number of loci")?
             }
             AlignPlot::TaxonMissing => self.taxon_bar(
                 &csv,
-                "proportion_missing_data",
+                PROP_MISSING,
                 "Missing data per taxon",
                 "Proportion of missing data",
             )?,
             AlignPlot::TaxonGc => {
-                self.taxon_bar(&csv, "gc_content", "GC content per taxon", "GC content")?
+                self.taxon_bar(&csv, PROP_GC, "GC content per taxon", "GC content")?
             }
         };
         Ok(spec)
@@ -139,10 +150,10 @@ impl<'a> AlignmentPlot<'a> {
 
     fn site_proportions(&self, csv: &SummaryCsv) -> Result<PlotSpec> {
         let columns = [
-            ("proportion_cons_sites", "Conserved"),
-            ("proportion_var_sites", "Variable"),
-            ("proportion_pars_inf_sites", "Parsimony informative"),
-            ("proportion_missing_data", "Missing data"),
+            (PROP_CONSERVED, "Conserved"),
+            (PROP_VARIABLE, "Variable"),
+            (PROP_INFORMATIVE, "Parsimony informative"),
+            (PROP_MISSING, "Missing data"),
         ];
         let mut spec = PlotSpec::new(
             "Site proportions across loci",
@@ -151,7 +162,7 @@ impl<'a> AlignmentPlot<'a> {
             "Proportion",
         );
         for (column, label) in columns {
-            if let Some(stats) = BoxStats::from_values(label, &csv.column_f64(column)?) {
+            if let Some(stats) = BoxStats::from_values(label, &csv.column_f64_any(column)?) {
                 spec.boxes.push(stats);
             }
         }
@@ -161,10 +172,10 @@ impl<'a> AlignmentPlot<'a> {
 
     /// Matrix completeness: loci that contain at least a given percentage of taxa.
     fn completeness(&self, csv: &SummaryCsv) -> Result<PlotSpec> {
-        let ntax = csv.column_f64("ntax")?;
+        let ntax = csv.column_f64_any(TAXA)?;
         let total_taxa = self.total_taxa(&ntax);
-        let percents: Vec<usize> = (1..=100 / COMPLETENESS_INTERVAL)
-            .map(|i| i * COMPLETENESS_INTERVAL)
+        let percents: Vec<usize> = (1..=100 / DEFAULT_INTERVAL)
+            .map(|i| i * DEFAULT_INTERVAL)
             .collect();
         let loci = percents
             .iter()
@@ -222,12 +233,12 @@ impl<'a> AlignmentPlot<'a> {
     fn taxon_bar(
         &self,
         csv: &SummaryCsv,
-        column: &str,
+        column: &[&str],
         title: &str,
         y_label: &str,
     ) -> Result<PlotSpec> {
         let taxa = csv.column_str("taxon")?;
-        let values = csv.column_f64(column)?;
+        let values = csv.column_f64_any(column)?;
         Ok(bar_spec(
             title,
             ("Taxon", y_label),
@@ -305,11 +316,32 @@ mod test {
             taxon: PathBuf::from(TAXON),
             text: PathBuf::new(),
             report: PathBuf::new(),
+            per_locus_dir: None,
         };
         let written = plot_alignment_summary(&files, &writer);
         assert_eq!(written.len(), AlignPlot::all().len());
         assert!(dir.path().join("completeness.svg").is_file());
         assert!(dir.path().join("taxon-gc.svg").is_file());
+    }
+
+    #[test]
+    fn test_plots_current_column_names() {
+        // The fixtures above use the column names of earlier versions.
+        use crate::core::align::summarize::AlignmentSummary;
+        use crate::helper::types::{DataType, InputFmt};
+        let dir = tempfile::TempDir::with_prefix("plot").unwrap();
+        let files: Vec<PathBuf> = ["gene_1.nex", "gene_2.nex", "gene_3.nex"]
+            .iter()
+            .map(|f| PathBuf::from("../../tests/files/alignments").join(f))
+            .collect();
+        let written = AlignmentSummary::new(&InputFmt::Nexus, dir.path(), 5, &DataType::Dna)
+            .summarize_all(&files, None);
+        let style = PlotStyle::default();
+        let fonts = PlotFonts::new();
+        let plots = dir.path().join("plots");
+        let writer = PlotWriter::new(&plots, None, &PlotFormat::Svg, &style, &fonts);
+        let charts = plot_alignment_summary(&written, &writer);
+        assert_eq!(charts.len(), AlignPlot::all().len());
     }
 
     #[test]

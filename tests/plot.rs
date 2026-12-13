@@ -110,13 +110,16 @@ fn test_plot_options_require_plot() {
 }
 
 #[test]
-fn test_plot_conflicts_with_per_locus() {
+fn test_plot_with_per_locus() {
     let tmp_dir = utils::create_tmp_dir().unwrap();
     let mut cmd = utils::segul(tmp_dir.path());
     cmd.args(["align", "summary", "-f", "nexus", "-d"])
         .arg(fixture("alignments"))
-        .args(["--per-locus", "--plot"]);
-    cmd.assert().failure();
+        .args(["--per-locus", "--plot-format", "svg"]);
+    cmd.assert().success();
+    let output = tmp_dir.path().join("Align-Summary");
+    assert!(output.join("per_locus").join("gene_1.csv").is_file());
+    assert!(output.join("plots").join("completeness.svg").is_file());
     tmp_dir.close().unwrap();
 }
 

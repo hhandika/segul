@@ -337,12 +337,17 @@ fn render_plots_for_report(
             let taxon = find_role("taxon_summary")
                 .or_else(|| find_role("taxon"))
                 .context("Alignment report has no taxon summary CSV to plot")?;
-            let text = find_role("summary").unwrap_or_else(|| output_dir.join("summary.txt"));
+            let text = find_role("text_summary")
+                .or_else(|| find_role("summary"))
+                .unwrap_or_else(|| output_dir.join("summary.txt"));
+            let per_locus_dir = find_role("per_locus_summary")
+                .and_then(|path| path.parent().map(Path::to_path_buf));
             let files = AlignSummaryFiles {
                 locus,
                 taxon,
                 text,
                 report: rpath.to_path_buf(),
+                per_locus_dir,
             };
             plot_alignment_summary(&files, writer)
         }

@@ -1,9 +1,10 @@
 //! Generate alignment summary statistics
 use std::collections::BTreeMap;
+use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::channel;
 
-use colored::Colorize;
+use anyhow::Context;
 use indexmap::IndexSet;
 use rayon::prelude::*;
 
@@ -12,13 +13,18 @@ use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, TaxonRecords};
 use crate::helper::utils;
 use crate::report::spec::{AlignSummaryParams, TaskKind, canonical};
-use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{ReportContext, RunReport, RunReportBuilder, report_path};
 use crate::stats::align_report::AlignReport;
 use crate::stats::sequence::{CharMatrix, CharSummary, Completeness, SiteSummary, Sites, Taxa};
 use crate::writer::summary::{CsvWriter, SummaryWriter};
 
-/// Files written by [`AlignmentSummary::summarize_all`].
+pub use crate::stats::sequence::DEFAULT_INTERVAL;
+
+/// Folder of per-locus taxon summaries inside the output directory.
+pub const PER_LOCUS_DIR: &str = "per_locus";
+
+/// Files written by [`AlignmentSummary::summarize_all`] and
+/// [`AlignmentSummary::summarize_per_locus`].
 #[derive(Debug, Clone)]
 pub struct AlignSummaryFiles {
     /// Per-locus statistics (`locus_summary.csv`).
@@ -29,6 +35,8 @@ pub struct AlignSummaryFiles {
     pub text: PathBuf,
     /// Unified provenance and statistics JSON (`report.json`).
     pub report: PathBuf,
+    /// Taxon statistics of each locus (`per_locus/<locus>.csv`), when requested.
+    pub per_locus_dir: Option<PathBuf>,
 }
 
 pub struct AlignmentSummary<'a> {
@@ -41,6 +49,9 @@ pub struct AlignmentSummary<'a> {
 }
 
 impl<'a> AlignmentSummary<'a> {
+    /// Create a summary task. `interval` is the completeness step in percent;
+    /// pass [`DEFAULT_INTERVAL`] (5) unless the user picks another. Values
+    /// of 0 or above 100 fall back to the default.
     pub fn new(
         input_fmt: &'a InputFmt,
         output: &'a Path,
@@ -51,7 +62,11 @@ impl<'a> AlignmentSummary<'a> {
             input_fmt,
             output,
             ntax: 0,
-            interval,
+            interval: if (1..=100).contains(&interval) {
+                interval
+            } else {
+                DEFAULT_INTERVAL
+            },
             datatype,
             report_context: ReportContext::default(),
         }
@@ -65,18 +80,52 @@ impl<'a> AlignmentSummary<'a> {
 
     /// Write the text, taxon, and locus summaries. Returns the written files.
     pub fn summarize_all(&mut self, files: &[PathBuf], prefix: Option<&str>) -> AlignSummaryFiles {
+        self.write_summary(files, prefix, false)
+            .expect("Failed writing alignment summary")
+    }
+
+    /// Write every summary of [`Self::summarize_all`], plus the taxon
+    /// statistics of each locus in `per_locus/`. Returns the written files.
+    pub fn summarize_per_locus(
+        &mut self,
+        files: &[PathBuf],
+        prefix: Option<&str>,
+    ) -> anyhow::Result<AlignSummaryFiles> {
+        self.write_summary(files, prefix, true)
+    }
+
+    pub fn summarize_locus(&mut self, files: &[PathBuf], prefix: Option<&str>) {
+        self.summarize_locus_with_report(files, prefix)
+            .expect("Failed writing per-locus summary report");
+    }
+
+    /// Write per-locus and combined summaries and return the `report.json`.
+    pub fn summarize_locus_with_report(
+        &mut self,
+        files: &[PathBuf],
+        prefix: Option<&str>,
+    ) -> anyhow::Result<RunReport> {
+        let written = self.summarize_per_locus(files, prefix)?;
+        RunReport::from_path(&written.report)
+    }
+
+    fn write_summary(
+        &mut self,
+        files: &[PathBuf],
+        prefix: Option<&str>,
+        per_locus: bool,
+    ) -> anyhow::Result<AlignSummaryFiles> {
         self.check_datatype();
         let params = AlignSummaryParams {
             input_format: canonical::input_fmt(self.input_fmt).to_string(),
             datatype: canonical::datatype(self.datatype).to_string(),
             interval: self.interval,
-            per_locus: false,
+            per_locus,
             prefix: prefix.map(str::to_string),
         };
-        let mut builder = RunReportBuilder::new(TaskKind::AlignSummary, &self.report_context)
+        let builder = RunReportBuilder::new(TaskKind::AlignSummary, &self.report_context)
             .primary_inputs(files)
-            .parameters(&params)
-            .expect("Failed serializing alignment summary parameters");
+            .parameters(&params)?;
         let spin = utils::set_spinner();
         spin.set_message("Indexing alignments...");
         let ids = self.get_id(files);
@@ -87,19 +136,17 @@ impl<'a> AlignmentSummary<'a> {
         let (sites, dna, complete) = self.summarize_char_matrix(&stats);
         let taxon_records = self.summarize_taxa(&ids, &stats);
         spin.finish_with_message("Finished computing summary stats!\n");
-        let sum = SummaryWriter::new(&sites, &dna, &complete, self.datatype);
-        let text = sum
-            .write(self.output, prefix)
-            .expect("Failed writing to stdout");
+        let text = SummaryWriter::new(&sites, &dna, &complete, self.datatype)
+            .write(self.output, prefix)?;
         let csv = CsvWriter::new(self.output, prefix, self.datatype);
-        let taxon = csv
-            .write_taxon_summary(&taxon_records)
-            .expect("Failed writing to csv");
-        let locus = csv
-            .write_locus_summary(&stats)
-            .expect("Failed writing a per locus csv file");
-        let report = report_path(self.output, prefix);
-        let align_report = AlignReport::new(
+        let taxon = csv.write_taxon_summary(&taxon_records)?;
+        let locus = csv.write_locus_summary(&stats)?;
+        let mut outputs = vec![
+            ("locus_summary", locus.clone()),
+            ("taxon_summary", taxon.clone()),
+            ("text_summary", text.clone()),
+        ];
+        let mut align_report = AlignReport::new(
             &sites,
             &dna,
             &complete,
@@ -107,82 +154,34 @@ impl<'a> AlignmentSummary<'a> {
             &taxon_records,
             self.datatype,
         );
-        builder = builder
-            .outputs(
-                self.output,
-                [
-                    ("locus_summary", locus.clone()),
-                    ("taxon_summary", taxon.clone()),
-                    ("text_summary", text.clone()),
-                ],
-            )
-            .statistics(&align_report)
-            .expect("Failed serializing alignment report");
+        let per_locus_dir = if per_locus {
+            let dir = self.output.join(PER_LOCUS_DIR);
+            fs::create_dir_all(&dir)
+                .with_context(|| format!("Failed creating {}", dir.display()))?;
+            let csv = CsvWriter::new(&dir, prefix, self.datatype);
+            for (site, _, taxa) in &stats {
+                let path = csv.write_per_locus_summary(&site.path, taxa)?;
+                outputs.push(("per_locus_summary", path));
+            }
+            log::info!("{:18}: {}", "Per locus dir", dir.display());
+            align_report = align_report.with_per_locus(&stats, self.datatype);
+            Some(dir)
+        } else {
+            None
+        };
+        let report = report_path(self.output, prefix);
         builder
-            .write_to(&report)
-            .expect("Failed writing the alignment report");
+            .outputs(self.output, outputs)
+            .statistics(&align_report)?
+            .write_to(&report)?;
         log::info!("{:18}: {}", "Report", report.display());
-        AlignSummaryFiles {
+        Ok(AlignSummaryFiles {
             locus,
             taxon,
             text,
             report,
-        }
-    }
-
-    pub fn summarize_locus(&mut self, files: &[PathBuf], prefix: Option<&str>) {
-        self.summarize_locus_with_report(files, prefix)
-            .expect("Failed writing per-locus summary report");
-    }
-
-    /// Write per-locus summaries and record a unified `report.json`.
-    pub fn summarize_locus_with_report(
-        &mut self,
-        files: &[PathBuf],
-        prefix: Option<&str>,
-    ) -> anyhow::Result<RunReport> {
-        self.check_datatype();
-        let params = AlignSummaryParams {
-            input_format: canonical::input_fmt(self.input_fmt).to_string(),
-            datatype: canonical::datatype(self.datatype).to_string(),
-            interval: self.interval,
-            per_locus: true,
-            prefix: prefix.map(str::to_string),
-        };
-        let snapshot = DirSnapshot::capture(self.output);
-        let builder = RunReportBuilder::new(TaskKind::AlignSummary, &self.report_context)
-            .primary_inputs(files)
-            .parameters(&params)?;
-        let spin = utils::set_spinner();
-        spin.set_message("Computing per locus summary...");
-        files.iter().for_each(|file| {
-            let (matrix, _) = SeqParser::new(file, self.datatype).get_alignment(self.input_fmt);
-            let mut taxa = Taxa::new();
-            taxa.summarize_taxa(&matrix, self.datatype);
-            let csv = CsvWriter::new(self.output, prefix, self.datatype);
-            csv.write_per_locus_summary(file, &taxa)
-                .expect("Failed writing a taxon stats file");
-        });
-        spin.finish_with_message("Finished computing per locus summary!\n");
-        log::info!("{}", "Output".yellow());
-        log::info!("{:18}: {}", "Output dir", self.output.display());
-        let written = snapshot.written_files(self.output);
-        let counts = TaskCounts {
-            files_read: files.len(),
-            files_written: written.len(),
-            items_processed: Some(files.len()),
-            items_skipped: None,
-        };
-        let report = report_path(self.output, prefix);
-        let run_report = builder
-            .outputs(
-                self.output,
-                written.into_iter().map(|p| ("per_locus_summary", p)),
-            )
-            .statistics(&counts)?
-            .write_to(&report)?;
-        log::info!("{:18}: {}", "Report", report.display());
-        Ok(run_report)
+            per_locus_dir,
+        })
     }
 
     fn summarize_taxa(
@@ -311,5 +310,52 @@ mod test {
         // Taxa share the characters of the loci between them.
         let chars: usize = report.taxa.iter().map(|t| t.chars).sum();
         assert_eq!(chars, report.summary.chars);
+        assert!(report.per_locus.is_empty());
+        // Counts and proportions agree.
+        let locus = &report.loci[0];
+        assert_eq!(
+            locus.prop_informative,
+            locus.informative as f64 / locus.sites as f64
+        );
+        let gc = locus.gc_count.unwrap() as f64 / locus.chars as f64;
+        assert_eq!(locus.gc, Some(gc));
+        let counted: usize = locus.char_counts.values().sum();
+        assert_eq!(counted, locus.chars);
+        let nucleotides: usize = report.loci.iter().filter_map(|l| l.nucleotides).sum();
+        assert_eq!(report.summary.nucleotides, Some(nucleotides));
+    }
+
+    #[test]
+    fn test_per_locus_summary() {
+        let output = TempDir::with_prefix("test").expect("Failed to create temp dir");
+        let files: Vec<PathBuf> = ["gene_1.nex", "gene_2.nex", "gene_3.nex"]
+            .iter()
+            .map(|f| PathBuf::from("../../tests/files/alignments").join(f))
+            .collect();
+        let mut summary = AlignmentSummary::new(&InputFmt::Nexus, output.path(), 0, &DataType::Dna);
+        let written = summary.summarize_per_locus(&files, None).unwrap();
+        let per_locus_dir = written.per_locus_dir.clone().unwrap();
+        assert_eq!(per_locus_dir, output.path().join(PER_LOCUS_DIR));
+        assert!(per_locus_dir.join("gene_1.csv").is_file());
+        assert!(written.locus.is_file());
+        assert!(written.taxon.is_file());
+        assert!(written.text.is_file());
+        let run = RunReport::from_path(&written.report).unwrap();
+        // Three combined summaries and three per-locus tables.
+        assert_eq!(run.outputs.files.len(), 6);
+        let params = serde_json::to_value(&run.parameters).unwrap();
+        assert_eq!(params["interval"], DEFAULT_INTERVAL);
+        assert_eq!(params["per_locus"], true);
+        let report = AlignReport::from_path(&written.report).unwrap();
+        assert_eq!(report.per_locus.len(), 3);
+        assert_eq!(report.per_locus[0].name, "gene_1");
+        let chars: usize = report
+            .per_locus
+            .iter()
+            .flat_map(|l| l.taxa.iter())
+            .map(|t| t.chars)
+            .sum();
+        assert_eq!(chars, report.summary.chars);
+        assert!(report.per_locus[0].taxa.iter().all(|t| t.loci == 1));
     }
 }

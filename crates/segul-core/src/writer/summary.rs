@@ -10,7 +10,9 @@ use colored::Colorize;
 use crate::helper::alphabet;
 use crate::helper::types::{DataType, TaxonRecords};
 use crate::helper::utils;
-use crate::stats::sequence::{CharMatrix, CharSummary, Completeness, SiteSummary, Sites, Taxa};
+use crate::stats::sequence::{
+    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, proportion,
+};
 use crate::writer::FileWriter;
 
 trait Alphabet {
@@ -41,61 +43,26 @@ impl<'a> CsvWriter<'a> {
         }
     }
 
-    pub fn write_per_locus_summary(&self, file: &Path, summary: &Taxa) -> Result<()> {
+    /// Write the per-taxon statistics of one locus to `<prefix>_<locus>.csv`,
+    /// with taxa sorted by name. Returns the written path.
+    pub fn write_per_locus_summary(&self, file: &Path, summary: &Taxa) -> Result<PathBuf> {
         let default_prefix = file
             .file_stem()
             .and_then(OsStr::to_str)
-            .expect("Failed to parse input file stem");
+            .with_context(|| format!("Failed getting locus name for {}", file.display()))?;
         let output = self.create_output_fname(default_prefix);
         let mut writer = self.create_output_file(&output)?;
-        write!(
-            writer,
-            "taxon,\
-        total_chars, \
-        missing_data,\
-        proportion_missing_data\
-    "
-        )?;
-        if DataType::Dna == *self.datatype {
-            write!(
-                writer,
-                ",gc_content\
-                ,at_content\
-                ,nucleotides"
-            )?;
-        }
         let alphabet = self.match_alphabet(self.datatype);
-        self.write_alphabet_header(&mut writer, alphabet)?;
-        summary.records.iter().for_each(|(taxon, chars)| {
-            write!(
-                writer,
-                "{},{},{}",
-                taxon, chars.total_chars, chars.missing_data
-            )
-            .expect("Failed taxon summary stats");
-            write!(
-                writer,
-                ",{}",
-                chars.missing_data as f64 / chars.total_chars as f64
-            )
-            .expect("Failed to write taxon summary stats");
-            if DataType::Dna == *self.datatype {
-                write!(
-                    writer,
-                    ",{},{},{}",
-                    chars.gc_count as f64 / chars.total_chars as f64,
-                    chars.at_count as f64 / chars.total_chars as f64,
-                    chars.nucleotides as f64 / chars.total_chars as f64
-                )
-                .expect("Failed to write taxon summary stats");
-            }
-            alphabet.chars().for_each(|ch| {
-                write!(writer, ",{}", chars.chars.get(&ch).unwrap_or(&0))
-                    .expect("Failed getting character summary stats");
-            });
-            writeln!(writer).expect("Failed writing per locus summary stats");
-        });
-        Ok(())
+        write!(writer, "taxon")?;
+        self.write_char_header(&mut writer, alphabet)?;
+        let mut records: Vec<_> = summary.records.iter().collect();
+        records.sort_by(|a, b| a.0.cmp(b.0));
+        for (taxon, chars) in records {
+            write!(writer, "{}", taxon)?;
+            self.write_char_stats(&mut writer, &CharStats::from(chars), alphabet)?;
+        }
+        writer.flush()?;
+        Ok(output)
     }
 
     pub fn write_taxon_summary(
@@ -105,54 +72,13 @@ impl<'a> CsvWriter<'a> {
         let default_prefix = "taxon_summary";
         let output = self.create_output_fname(default_prefix);
         let mut writer = self.create_output_file(&output)?;
-        write!(
-            writer,
-            "taxon,\
-        locus_counts, \
-        total_chars, \
-        missing_data,\
-        proportion_missing_data\
-    "
-        )?;
-        if DataType::Dna == *self.datatype {
-            write!(
-                writer,
-                ",gc_content\
-            ,at_content\
-            ,nucleotides"
-            )?;
-        }
         let alphabet = self.match_alphabet(self.datatype);
-        self.write_alphabet_header(&mut writer, alphabet)?;
-        taxon_summary.iter().for_each(|(taxon, counts)| {
-            write!(
-                writer,
-                "{},{},{},{}",
-                taxon, counts.locus_counts, counts.total_chars, counts.missing_data
-            )
-            .expect("Failed taxon summary stats");
-            write!(
-                writer,
-                ",{}",
-                counts.missing_data as f64 / counts.total_chars as f64
-            )
-            .expect("Failed to write taxon summary stats");
-            if DataType::Dna == *self.datatype {
-                write!(
-                    writer,
-                    ",{},{},{}",
-                    counts.gc_count as f64 / counts.total_chars as f64,
-                    counts.at_count as f64 / counts.total_chars as f64,
-                    counts.nucleotides as f64 / counts.total_chars as f64
-                )
-                .expect("Failed to write taxon summary stats");
-            }
-            alphabet.chars().for_each(|ch| {
-                write!(writer, ",{}", counts.char_counts.get(&ch).unwrap_or(&0))
-                    .expect("Failed taxon summary stats");
-            });
-            writeln!(writer).expect("Failed taxon summary stats");
-        });
+        write!(writer, "taxon,loci")?;
+        self.write_char_header(&mut writer, alphabet)?;
+        for (taxon, counts) in taxon_summary {
+            write!(writer, "{},{}", taxon, counts.locus_counts)?;
+            self.write_char_stats(&mut writer, &CharStats::from(counts), alphabet)?;
+        }
         writer.flush()?;
         Ok(output)
     }
@@ -162,11 +88,17 @@ impl<'a> CsvWriter<'a> {
         let output = self.create_output_fname(default_prefix);
         let mut writer = self.create_output_file(&output)?;
         let alphabet = self.match_alphabet(self.datatype);
-        self.write_locus_header(&mut writer, alphabet)?;
-        stats.iter().for_each(|(site, chars, _)| {
-            self.write_locus_content(&mut writer, site, chars, alphabet)
-                .unwrap();
-        });
+        write!(
+            writer,
+            "path,locus,taxa,sites,\
+            conserved_sites,prop_conserved_sites,\
+            variable_sites,prop_variable_sites,\
+            informative_sites,prop_informative_sites"
+        )?;
+        self.write_char_header(&mut writer, alphabet)?;
+        for (site, chars, _) in stats {
+            self.write_locus_content(&mut writer, site, chars, alphabet)?;
+        }
         writer.flush()?;
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output dir", self.output.display());
@@ -184,40 +116,52 @@ impl<'a> CsvWriter<'a> {
         }
     }
 
-    fn write_locus_header<W: Write>(&self, writer: &mut W, alphabet: &str) -> Result<()> {
+    // Character columns shared by the locus, taxon, and per-locus tables.
+    // Each count is followed by its proportion of all characters.
+    fn write_char_header<W: Write>(&self, writer: &mut W, alphabet: &str) -> Result<()> {
+        write!(writer, ",chars,missing_data,prop_missing_data")?;
+        if DataType::Dna == *self.datatype {
+            write!(
+                writer,
+                ",gc_count,prop_gc,at_count,prop_at,nucleotides,prop_nucleotides"
+            )?;
+        }
+        for ch in alphabet.chars() {
+            write!(writer, ",{}", ch)?;
+        }
+        writeln!(writer)?;
+        Ok(())
+    }
+
+    fn write_char_stats<W: Write>(
+        &self,
+        writer: &mut W,
+        stats: &CharStats,
+        alphabet: &str,
+    ) -> Result<()> {
+        let prop = |count: usize| proportion(count, stats.total);
         write!(
             writer,
-            "path,\
-            locus,\
-            ntax,\
-            chars_count,\
-            site_count,\
-            conserved_sites,\
-            proportion_cons_sites,\
-            variable_sites,\
-            proportion_var_sites,\
-            parsimony_informative_sites,\
-            proportion_pars_inf_sites,\
-            missing_data,\
-            proportion_missing_data\
-        "
+            ",{},{},{}",
+            stats.total,
+            stats.missing,
+            prop(stats.missing)
         )?;
         if DataType::Dna == *self.datatype {
             write!(
                 writer,
-                ",GC_content\
-                ,AT_content\
-                ,nucleotides"
+                ",{},{},{},{},{},{}",
+                stats.gc,
+                prop(stats.gc),
+                stats.at,
+                prop(stats.at),
+                stats.nucleotides,
+                prop(stats.nucleotides)
             )?;
         }
-        self.write_alphabet_header(writer, alphabet)?;
-        Ok(())
-    }
-
-    fn write_alphabet_header<W: Write>(&self, writer: &mut W, alphabet: &str) -> Result<()> {
-        alphabet
-            .chars()
-            .for_each(|ch| write!(writer, ",{}", ch).unwrap());
+        for ch in alphabet.chars() {
+            write!(writer, ",{}", stats.counts.get(&ch).unwrap_or(&0))?;
+        }
         writeln!(writer)?;
         Ok(())
     }
@@ -229,25 +173,17 @@ impl<'a> CsvWriter<'a> {
         chars: &CharMatrix,
         alphabet: &str,
     ) -> Result<()> {
+        let locus = site
+            .path
+            .file_stem()
+            .and_then(OsStr::to_str)
+            .with_context(|| format!("Failed getting locus name for {}", site.path.display()))?;
         write!(
             writer,
-            "{},{},{},{},",
+            "{},{},{},{},{},{},{},{},{},{}",
             site.path.display(),
-            site.path
-                .file_stem()
-                .and_then(OsStr::to_str)
-                .with_context(|| format!(
-                    "Failed getting locus name for {}",
-                    site.path.display()
-                ))?,
+            locus,
             chars.ntax,
-            chars.chars.total_chars
-        )?;
-
-        // Site stats
-        write!(
-            writer,
-            "{},{},{},{},{},{},{},",
             site.counts,
             site.conserved,
             site.prop_cons,
@@ -256,34 +192,7 @@ impl<'a> CsvWriter<'a> {
             site.pars_inf,
             site.prop_pinf
         )?;
-
-        // Missing data
-        write!(writer, "{},", chars.chars.missing_data)?;
-        write!(writer, "{}", chars.chars.prop_missing_data)?;
-
-        // We move comma position for accurate printing
-        if DataType::Dna == *self.datatype {
-            // GC content
-            write!(
-                writer,
-                ",{}",
-                chars.chars.gc_count as f64 / chars.chars.total_chars as f64
-            )?;
-            // AT content
-            write!(
-                writer,
-                ",{}",
-                chars.chars.at_count as f64 / chars.chars.total_chars as f64
-            )?;
-            write!(writer, ",{}", chars.chars.nucleotides)?;
-        }
-
-        // Characters
-        alphabet.chars().for_each(|ch| {
-            write!(writer, ",{}", chars.chars.chars.get(&ch).unwrap_or(&0)).unwrap();
-        });
-        writeln!(writer)?;
-        Ok(())
+        self.write_char_stats(writer, &CharStats::from(&chars.chars), alphabet)
     }
 }
 

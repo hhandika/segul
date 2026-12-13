@@ -84,6 +84,22 @@ impl SummaryCsv {
         self.headers.iter().any(|h| h == name)
     }
 
+    /// Whether any of `names` is a column.
+    pub fn has_any_column(&self, names: &[&str]) -> bool {
+        names.iter().any(|name| self.has_column(name))
+    }
+
+    /// Values of the first of `names` that is a column, as numbers.
+    /// Lets readers accept a renamed column under its new and old names.
+    pub fn column_f64_any(&self, names: &[&str]) -> Result<Vec<f64>> {
+        let name = names
+            .iter()
+            .find(|name| self.has_column(name))
+            .or_else(|| names.first())
+            .context("No column names given")?;
+        self.column_f64(name)
+    }
+
     /// Column values as strings. Missing cells read as empty strings.
     pub fn column_str(&self, name: &str) -> Result<Vec<String>> {
         let idx = self.column_index(name)?;

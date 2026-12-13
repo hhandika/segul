@@ -12,7 +12,9 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::helper::types::{DataType, TaxonRecords};
-use crate::stats::sequence::{CharMatrix, CharSummary, Completeness, SiteSummary, Sites, Taxa};
+use crate::stats::sequence::{
+    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, proportion,
+};
 
 /// Every statistic of an alignment summary.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28,6 +30,9 @@ pub struct AlignReport {
     pub loci: Vec<LocusReport>,
     /// One entry per taxon, sorted by name.
     pub taxa: Vec<TaxonReport>,
+    /// Taxa of each alignment, sorted by path. Only in per-locus summaries.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub per_locus: Vec<LocusTaxa>,
 }
 
 /// Totals across all alignments.
@@ -39,12 +44,21 @@ pub struct AlignOverview {
     pub chars: usize,
     pub missing: usize,
     pub prop_missing: f64,
-    /// DNA only.
+    /// Proportion of G and C. DNA only.
     pub gc: Option<f64>,
-    /// DNA only.
+    /// Proportion of A and T. DNA only.
     pub at: Option<f64>,
-    /// DNA only.
+    /// Count of nucleotides. DNA only.
     pub nucleotides: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub gc_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub at_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub prop_nucleotides: Option<f64>,
     pub min_sites: usize,
     pub max_sites: usize,
     pub mean_sites: f64,
@@ -78,7 +92,8 @@ pub struct CompletenessLevel {
     pub loci: usize,
 }
 
-/// Statistics of one alignment.
+/// Statistics of one alignment. Each count has its proportion next to it:
+/// site types over `sites`, characters over `chars`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocusReport {
     pub path: String,
@@ -87,17 +102,38 @@ pub struct LocusReport {
     pub chars: usize,
     pub sites: usize,
     pub conserved: usize,
+    #[serde(default)]
+    pub prop_conserved: f64,
     pub variable: usize,
+    #[serde(default)]
+    pub prop_variable: f64,
     pub informative: usize,
+    #[serde(default)]
+    pub prop_informative: f64,
     pub missing: usize,
     pub prop_missing: f64,
-    /// DNA only.
+    /// Proportion of G and C. DNA only.
     pub gc: Option<f64>,
-    /// DNA only.
+    /// Proportion of A and T. DNA only.
     pub at: Option<f64>,
+    /// DNA only.
+    #[serde(default)]
+    pub gc_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub at_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub nucleotides: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub prop_nucleotides: Option<f64>,
+    /// Count of each character.
+    #[serde(default)]
+    pub char_counts: BTreeMap<String, usize>,
 }
 
-/// Statistics of one taxon across alignments.
+/// Statistics of one taxon. Each count has its proportion of `chars`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TaxonReport {
     pub name: String,
@@ -106,10 +142,34 @@ pub struct TaxonReport {
     pub chars: usize,
     pub missing: usize,
     pub prop_missing: f64,
-    /// DNA only.
+    /// Proportion of G and C. DNA only.
     pub gc: Option<f64>,
-    /// DNA only.
+    /// Proportion of A and T. DNA only.
     pub at: Option<f64>,
+    /// DNA only.
+    #[serde(default)]
+    pub gc_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub at_count: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub nucleotides: Option<usize>,
+    /// DNA only.
+    #[serde(default)]
+    pub prop_nucleotides: Option<f64>,
+    /// Count of each character.
+    #[serde(default)]
+    pub char_counts: BTreeMap<String, usize>,
+}
+
+/// Taxa of one alignment in a per-locus summary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocusTaxa {
+    pub path: String,
+    pub name: String,
+    /// One entry per taxon, sorted by name, each with `loci` of 1.
+    pub taxa: Vec<TaxonReport>,
 }
 
 impl AlignReport {
@@ -134,6 +194,9 @@ impl AlignReport {
             gc: dna(chars.gc_content),
             at: dna(chars.at_content),
             nucleotides: is_dna.then_some(chars.total_nucleotides),
+            gc_count: is_dna.then(|| stats.iter().map(|s| s.1.chars.gc_count).sum()),
+            at_count: is_dna.then(|| stats.iter().map(|s| s.1.chars.at_count).sum()),
+            prop_nucleotides: dna(proportion(chars.total_nucleotides, chars.total_chars)),
             min_sites: sites.min_sites,
             max_sites: sites.max_sites,
             mean_sites: sites.mean_sites,
@@ -170,39 +233,12 @@ impl AlignReport {
         };
         let loci = stats
             .iter()
-            .map(|(site, matrix, _)| {
-                let total = matrix.chars.total_chars;
-                LocusReport {
-                    path: site.path.display().to_string(),
-                    name: site
-                        .path
-                        .file_stem()
-                        .and_then(OsStr::to_str)
-                        .unwrap_or_default()
-                        .to_string(),
-                    ntax: matrix.ntax,
-                    chars: total,
-                    sites: site.counts,
-                    conserved: site.conserved,
-                    variable: site.variable,
-                    informative: site.pars_inf,
-                    missing: matrix.chars.missing_data,
-                    prop_missing: matrix.chars.prop_missing_data,
-                    gc: dna(proportion(matrix.chars.gc_count, total)),
-                    at: dna(proportion(matrix.chars.at_count, total)),
-                }
-            })
+            .map(|(site, matrix, _)| locus_report(site, matrix, datatype))
             .collect();
         let taxa = taxa
             .iter()
-            .map(|(name, taxon)| TaxonReport {
-                name: name.to_string(),
-                loci: taxon.locus_counts,
-                chars: taxon.total_chars,
-                missing: taxon.missing_data,
-                prop_missing: proportion(taxon.missing_data, taxon.total_chars),
-                gc: dna(proportion(taxon.gc_count, taxon.total_chars)),
-                at: dna(proportion(taxon.at_count, taxon.total_chars)),
+            .map(|(name, taxon)| {
+                taxon_report(name, taxon.locus_counts, &CharStats::from(taxon), datatype)
             })
             .collect();
         Self {
@@ -223,7 +259,34 @@ impl AlignReport {
                 .collect(),
             loci,
             taxa,
+            per_locus: Vec::new(),
         }
+    }
+
+    /// Add the taxa of each alignment, for per-locus summaries.
+    pub fn with_per_locus(
+        mut self,
+        stats: &[(Sites, CharMatrix, Taxa)],
+        datatype: &DataType,
+    ) -> Self {
+        self.per_locus = stats
+            .iter()
+            .map(|(site, _, taxa)| {
+                let mut records: Vec<_> = taxa.records.iter().collect();
+                records.sort_by(|a, b| a.0.cmp(b.0));
+                LocusTaxa {
+                    path: site.path.display().to_string(),
+                    name: locus_name(&site.path),
+                    taxa: records
+                        .into_iter()
+                        .map(|(name, chars)| {
+                            taxon_report(name, 1, &CharStats::from(chars), datatype)
+                        })
+                        .collect(),
+                }
+            })
+            .collect();
+        self
     }
 
     /// Read a report written by `segul align summary`.
@@ -248,10 +311,122 @@ impl AlignReport {
     }
 }
 
-fn proportion(count: usize, total: usize) -> f64 {
-    if total == 0 {
-        0.0
-    } else {
-        count as f64 / total as f64
+fn locus_name(path: &Path) -> String {
+    path.file_stem()
+        .and_then(OsStr::to_str)
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn locus_report(site: &Sites, matrix: &CharMatrix, datatype: &DataType) -> LocusReport {
+    let chars = CharStats::from(&matrix.chars);
+    let counts = CharCounts::new(&chars, datatype);
+    LocusReport {
+        path: site.path.display().to_string(),
+        name: locus_name(&site.path),
+        ntax: matrix.ntax,
+        chars: chars.total,
+        sites: site.counts,
+        conserved: site.conserved,
+        prop_conserved: proportion(site.conserved, site.counts),
+        variable: site.variable,
+        prop_variable: proportion(site.variable, site.counts),
+        informative: site.pars_inf,
+        prop_informative: proportion(site.pars_inf, site.counts),
+        missing: chars.missing,
+        prop_missing: proportion(chars.missing, chars.total),
+        gc: counts.gc,
+        at: counts.at,
+        gc_count: counts.gc_count,
+        at_count: counts.at_count,
+        nucleotides: counts.nucleotides,
+        prop_nucleotides: counts.prop_nucleotides,
+        char_counts: counts.char_counts,
+    }
+}
+
+fn taxon_report(name: &str, loci: usize, chars: &CharStats, datatype: &DataType) -> TaxonReport {
+    let counts = CharCounts::new(chars, datatype);
+    TaxonReport {
+        name: name.to_string(),
+        loci,
+        chars: chars.total,
+        missing: chars.missing,
+        prop_missing: proportion(chars.missing, chars.total),
+        gc: counts.gc,
+        at: counts.at,
+        gc_count: counts.gc_count,
+        at_count: counts.at_count,
+        nucleotides: counts.nucleotides,
+        prop_nucleotides: counts.prop_nucleotides,
+        char_counts: counts.char_counts,
+    }
+}
+
+// DNA-only counts with their proportions, and the count of each character.
+struct CharCounts {
+    gc: Option<f64>,
+    at: Option<f64>,
+    gc_count: Option<usize>,
+    at_count: Option<usize>,
+    nucleotides: Option<usize>,
+    prop_nucleotides: Option<f64>,
+    char_counts: BTreeMap<String, usize>,
+}
+
+impl CharCounts {
+    fn new(chars: &CharStats, datatype: &DataType) -> Self {
+        let is_dna = DataType::Dna == *datatype;
+        let prop = |count: usize| is_dna.then(|| proportion(count, chars.total));
+        Self {
+            gc: prop(chars.gc),
+            at: prop(chars.at),
+            gc_count: is_dna.then_some(chars.gc),
+            at_count: is_dna.then_some(chars.at),
+            nucleotides: is_dna.then_some(chars.nucleotides),
+            prop_nucleotides: prop(chars.nucleotides),
+            char_counts: chars
+                .counts
+                .iter()
+                .map(|(ch, count)| (ch.to_string(), *count))
+                .collect(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    #[test]
+    fn test_reads_report_without_new_fields() {
+        let json = r#"{
+            "datatype": "aa",
+            "summary": {
+                "taxa": 1, "loci": 1, "sites": 2, "chars": 2, "missing": 0,
+                "prop_missing": 0.0, "gc": null, "at": null, "nucleotides": null,
+                "min_sites": 2, "max_sites": 2, "mean_sites": 2.0,
+                "min_taxa": 1, "max_taxa": 1, "mean_taxa": 1.0,
+                "conserved": {"loci": 1, "prop_loci": 1.0, "sites": 2, "prop_sites": 1.0,
+                    "min": 2, "max": 2, "mean": 2.0},
+                "variable": {"loci": 0, "prop_loci": 0.0, "sites": 0, "prop_sites": 0.0,
+                    "min": 0, "max": 0, "mean": 0.0},
+                "informative": {"loci": 0, "prop_loci": 0.0, "sites": 0, "prop_sites": 0.0,
+                    "min": 0, "max": 0, "mean": 0.0}
+            },
+            "completeness": [{"percent": 100, "loci": 1}],
+            "chars": {"M": 2},
+            "loci": [{"path": "a.fas", "name": "a", "ntax": 1, "chars": 2, "sites": 2,
+                "conserved": 2, "variable": 0, "informative": 0, "missing": 0,
+                "prop_missing": 0.0, "gc": null, "at": null}],
+            "taxa": [{"name": "x", "loci": 1, "chars": 2, "missing": 0,
+                "prop_missing": 0.0, "gc": null, "at": null}]
+        }"#;
+        let report = AlignReport::from_json(json).unwrap();
+        assert!(report.per_locus.is_empty());
+        assert!(report.loci[0].char_counts.is_empty());
+        assert_eq!(report.taxa[0].nucleotides, None);
+        // Per-locus taxa are left out of reports that have none.
+        assert!(!report.to_json().unwrap().contains("per_locus"));
     }
 }

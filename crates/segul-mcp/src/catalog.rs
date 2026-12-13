@@ -278,11 +278,11 @@ fn schema_of(kind: TaskKind) -> Value {
     match kind {
         TaskKind::AlignSummary => json!({
             "type": "object",
-            "required": ["input_format", "datatype", "interval", "per_locus"],
+            "required": ["input_format", "datatype"],
             "properties": {
                 "input_format": input_fmt_schema(),
                 "datatype": datatype_schema(),
-                "interval": { "type": "integer", "minimum": 1, "default": 5 },
+                "interval": { "type": "integer", "enum": [1, 2, 5, 10], "default": 5 },
                 "per_locus": { "type": "boolean", "default": false },
                 "prefix": opt_str()
             }

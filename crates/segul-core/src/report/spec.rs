@@ -292,9 +292,17 @@ impl TaskParameters {
 pub struct AlignSummaryParams {
     pub input_format: String,
     pub datatype: String,
+    /// Completeness step in percent. Defaults to 5 when missing.
+    #[serde(default = "default_align_summary_interval")]
     pub interval: usize,
+    #[serde(default)]
     pub per_locus: bool,
     pub prefix: Option<String>,
+}
+
+// Matches `stats::sequence::DEFAULT_INTERVAL`, which needs the `align` feature.
+fn default_align_summary_interval() -> usize {
+    5
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

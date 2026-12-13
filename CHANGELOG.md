@@ -10,6 +10,7 @@ Installation:
 
 New Features:
 
+- `segul align summary --per-locus` also writes every combined summary (locus, taxon, and text summaries) and works with `--plot`. Its `report.json` holds the full statistics plus the taxa of each locus.
 - New `segul tree distance` subcommand for computing pairwise phylogenetic tree distances (`rf`, `nrf`, `wrf`, `kf`, or `all`) across all-vs-all, reference `--target`, and two-set `--against` modes, supporting per-file `--burnin`, `--rooted`/`--unrooted` auto-detection, `--allow-partial-taxa` bitset split projection, `--triangle`/`--diagonal`/`--long` CSV outputs, optional `segul-gpu` CubeCL acceleration, Schema v3 `report.json` + rerun, and `--plot` heatmaps, histograms, and target distance charts.
 - `segul tree distance` subsamples large tree sets after burn-in with `--thin N` (every N-th tree) or `--sample N` (N evenly spaced trees per file). Runs that would compare too many tree pairs stop with an error that suggests how many trees to keep, instead of running out of memory.
 - New `segul tree summary` subcommand for high-performance phylogenetic summary tree construction and annotation (`mcc` default, `mrc`, `mre`, `strict`, `map`, and `target` modes), supporting per-file burn-in (`count` or `%`), parallel Zobrist-hashed clade accumulation, $O(N \log N)$ Euler-RMQ Common Ancestor (`ca`) node heights, exact Chen–Shao 95% HPD intervals, BEAST/FigTree/NHX numeric and categorical annotation summarization, optional `--allow-partial-taxa` decisive-tree gCF mapping and shared-taxon consensus, per-clade and topology credible-set CSVs, post-summary rooting, and Newick/Extended Newick/NEXUS/PhyloXML/NeXML output.
@@ -68,6 +69,10 @@ New Features:
 
 Bug Fixes:
 
+- `segul align summary` no longer hangs on an interval of 0 or panics on an interval that does not divide 100.
+- Per-locus `report.json` files now open in `segul view summary` and `segul run`.
+- Per-locus taxon tables list taxa in name order.
+- `segul-mcp` accepts only intervals of 1, 2, 5, or 10 for `align.summary`, defaults to 5, and finds the text summary when plotting.
 - `report.json` and the "Compute device" log line say GPU only when at least one kernel ran on the GPU. Runs where every kernel fell back to the CPU, such as small alignments in auto mode, record the CPU.
 - `segul view tree` joins every clade to the exact middle of the line linking its children, including clades of two tips, instead of on its last child's line. A blank line goes between children only where a clade needs one to be centered. Clicks and scrolling follow the new layout.
 - `segul view tree` and the SEGUI tree viewer read support labels with a missing value, such as `82/NA/99`, keeping each value under its own name instead of shifting later values into the wrong one.
@@ -95,6 +100,10 @@ Performance:
 
 Library Changes:
 
+- Added `stats::sequence::DEFAULT_INTERVAL` (5), also exported from `core::align::summarize`. `AlignmentSummary::new` and `Completeness::new` use it for an interval of 0 or above 100.
+- Added `AlignmentSummary::summarize_per_locus`, which returns `AlignSummaryFiles` with `per_locus_dir` set. `summarize_locus_with_report` now writes the full summary too, and its report `statistics` is an `AlignReport`.
+- `AlignReport` adds `per_locus` (taxa of each alignment, only in per-locus runs) and count fields next to each proportion: `prop_conserved`, `prop_variable`, `prop_informative`, `gc_count`, `at_count`, `nucleotides`, `prop_nucleotides`, and `char_counts` on loci and taxa, and `gc_count`, `at_count`, and `prop_nucleotides` on the summary. Older reports still open.
+- `AlignSummaryParams` defaults `interval` to 5 and `per_locus` to false when missing. Added `SummaryCsv::has_any_column` and `column_f64_any`.
 - `TreeFigure` adds `drawn_items` and `check_size`, and `segul_core::core::tree::figure::MAX_FIGURE_ITEMS` sets the limit.
 - `TreeFigureStyle` adds `display_scale` (default 1). Code that builds the style without `..TreeFigureStyle::default()` must set it.
 - Tree figures draw a legend when `TreeFigureStyle::legend` is set: a `TreeLegend` with support symbols, branch colors, node bars, and notes such as a collapse cutoff, in a chosen corner, stacked or in one row, on a card, an outline, or nothing. Code that builds the style without `..TreeFigureStyle::default()` must set `legend`.
@@ -158,6 +167,9 @@ Library Changes:
 
 Breaking Changes:
 
+- `segul align summary` CSV headers are renamed so every count sits next to its proportion: `ntax` → `taxa`, `chars_count` → `chars`, `site_count` → `sites`, `proportion_cons_sites` → `prop_conserved_sites`, `proportion_var_sites` → `prop_variable_sites`, `parsimony_informative_sites` → `informative_sites`, `proportion_pars_inf_sites` → `prop_informative_sites`, `proportion_missing_data` → `prop_missing_data`, `locus_counts` → `loci`, and `GC_content`/`gc_content`, `AT_content`/`at_content` → `prop_gc`, `prop_at`. DNA tables add `gc_count`, `at_count`, and `prop_nucleotides`; `nucleotides` is now always a count (it was a proportion in the taxon tables). Alignment plots read both the new and old names.
+- `segul align summary --per-locus` writes the per-locus tables to `per_locus/` instead of the output folder.
+- `AlignSummaryFiles` has a new `per_locus_dir` field, and `LocusReport` and `TaxonReport` have new fields, so struct literals need updating.
 - `PartitionParser` now preserves strided codon ranges (`\3`) and subset names faithfully instead of stripping `\3` and collapsing `_Subset1`/`_Subset2`/`_Subset3` lines into a single unstrided range.
 - `SummaryMode::Default` is renamed to `SummaryMode::Basic`, and `SummaryMode::default()` now returns `SummaryMode::Complete`. `SummaryMode::from_str` still accepts `"default"` as an alias for `Basic`.
 - The per-sample read summary CSV is written as `read-summary.csv` instead of `default-read-summary.csv`.

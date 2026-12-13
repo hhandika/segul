@@ -28,8 +28,8 @@ macro_rules! generate_test {
         assert!(report_path.is_file());
         assert_eq!($loc_count, loci.len());
         assert_eq!($taxon_count, taxon.len());
-        assert_eq!($loc_cols, locus_cols); // DNA chars = 18
-        assert_eq!($taxon_cols, taxon_cols); // Cols = 8
+        assert_eq!($loc_cols, locus_cols);
+        assert_eq!($taxon_cols, taxon_cols);
 
         $tmp_dir.close().unwrap();
     };
@@ -39,12 +39,21 @@ macro_rules! generate_locus_test {
     ($tmp_dir:ident, $fcount: expr_2021, $cols: expr_2021) => {
         let pred = predicates::path::is_dir();
         let output_dir = $tmp_dir.path().join("Align-Summary");
-        let files = glob(&format!("{}/*.csv", output_dir.display()))
+        let per_locus_dir = output_dir.join("per_locus");
+        let files = glob(&format!("{}/*.csv", per_locus_dir.display()))
             .expect("Failed globbing files")
             .map_while(Result::ok)
             .collect::<Vec<_>>();
         let cols = count_header_cols(&files[0]);
-        assert!(pred.eval(&output_dir));
+        assert!(pred.eval(&per_locus_dir));
+        // Per-locus runs also write every combined summary.
+        assert!(output_dir.join("locus_summary.csv").is_file());
+        assert!(output_dir.join("taxon_summary.csv").is_file());
+        assert!(output_dir.join("alignment_summary.txt").is_file());
+        let report =
+            segul::stats::align_report::AlignReport::from_path(&output_dir.join("report.json"))
+                .expect("Failed reading per-locus report");
+        assert_eq!($fcount, report.per_locus.len());
         assert_eq!($fcount, files.len());
         assert_eq!($cols, cols);
         $tmp_dir.close().unwrap();
@@ -57,8 +66,10 @@ fn test_summary() {
     cmd.assert().success();
     let locus_counts = 4;
     let taxon_counts = 4;
-    let locus_cols = 34;
-    let taxon_cols = 26;
+    // 19 summary columns and 18 DNA characters.
+    let locus_cols = 37;
+    // 11 summary columns and 18 DNA characters.
+    let taxon_cols = 29;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 
@@ -68,8 +79,10 @@ fn test_summary_aa() {
     cmd.arg("--datatype").arg("aa").assert().success();
     let locus_counts = 4;
     let taxon_counts = 3;
-    let locus_cols = 44; // AA chars = 31
-    let taxon_cols = 36; // Cols = 5
+    // 13 summary columns and 31 amino acid characters.
+    let locus_cols = 44;
+    // 5 summary columns and 31 amino acid characters.
+    let taxon_cols = 36;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 
@@ -78,7 +91,8 @@ fn test_locus_summary() {
     initiate_cmd!(cmd, "align", "summary", "tests/files/long-aln", tmp_dir);
     cmd.arg("--per-locus").assert().success();
     let fcount = 4;
-    let cols = 25;
+    // 10 summary columns and 18 DNA characters.
+    let cols = 28;
     generate_locus_test!(tmp_dir, fcount, cols);
 }
 

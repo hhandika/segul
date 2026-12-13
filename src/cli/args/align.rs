@@ -5,6 +5,7 @@ use clap::builder::TypedValueParser as _;
 use clap::{Args, builder};
 
 use super::{CommonConcatArgs, CommonSeqInput, CommonSeqOutput, IOArgs, PlotFlags};
+use crate::core::align::summarize::DEFAULT_INTERVAL;
 
 #[derive(Subcommand)]
 pub(crate) enum AlignmentSubcommand {
@@ -219,16 +220,12 @@ pub(crate) struct AlignSummaryArgs {
     #[arg(
         long = "interval",
         help = "Specify interval value for counting data matrix completeness",
-        default_value_t = 5,
+        default_value_t = DEFAULT_INTERVAL,
         value_parser = builder::PossibleValuesParser::new(["1", "2", "5", "10"])
-            .map(|x| x.parse::<usize>().unwrap_or(5)),
+            .map(|x| x.parse::<usize>().unwrap_or(DEFAULT_INTERVAL)),
     )]
     pub(crate) interval: usize,
-    #[arg(
-        long = "per-locus",
-        help = "Generate summary statistic for each locus",
-        conflicts_with = "plot"
-    )]
+    #[arg(long = "per-locus", help = "Also write taxon summaries for each locus")]
     pub(crate) per_locus: bool,
     #[command(flatten)]
     pub(crate) plot: PlotFlags,

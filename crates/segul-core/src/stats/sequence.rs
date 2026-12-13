@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use ahash::AHashMap as HashMap;
 
-use crate::helper::types::{DataType, Header, SeqMatrix};
+use crate::helper::types::{DataType, Header, SeqMatrix, TaxonRecords};
 
 pub type SiteMap = HashMap<usize, Vec<u8>>;
 
@@ -305,6 +305,9 @@ impl CharSummary {
     }
 }
 
+/// Default step, in percent, between data matrix completeness levels.
+pub const DEFAULT_INTERVAL: usize = 5;
+
 /// Data completeness summary from a collection of alignments.
 pub struct Completeness {
     pub completeness: Vec<(usize, usize)>,
@@ -313,7 +316,14 @@ pub struct Completeness {
 }
 
 impl Completeness {
+    /// Create a completeness summary stepping down by `interval` percent.
+    /// An interval of 0 or above 100 falls back to [`DEFAULT_INTERVAL`].
     pub fn new(total_tax: &usize, interval: usize) -> Self {
+        let interval = if (1..=100).contains(&interval) {
+            interval
+        } else {
+            DEFAULT_INTERVAL
+        };
         Self {
             completeness: Vec::new(),
             total_tax: *total_tax,
@@ -334,11 +344,10 @@ impl Completeness {
             let percent = values as f64 / 100.0;
             let mat_comp = self.count_mat_completeness(&ntax, percent);
             self.completeness.push((values, mat_comp));
-            if mat_comp == ntax.len() {
+            if mat_comp == ntax.len() || values <= self.interval {
                 break;
-            } else {
-                values -= self.interval;
             }
+            values -= self.interval;
         }
     }
 
@@ -866,6 +875,51 @@ impl Chars {
     }
 }
 
+/// Character counts of a locus or taxon, shared by the CSV and JSON summaries.
+pub(crate) struct CharStats<'c> {
+    pub(crate) total: usize,
+    pub(crate) missing: usize,
+    pub(crate) gc: usize,
+    pub(crate) at: usize,
+    pub(crate) nucleotides: usize,
+    pub(crate) counts: &'c HashMap<char, usize>,
+}
+
+impl<'c> From<&'c Chars> for CharStats<'c> {
+    fn from(chars: &'c Chars) -> Self {
+        Self {
+            total: chars.total_chars,
+            missing: chars.missing_data,
+            gc: chars.gc_count,
+            at: chars.at_count,
+            nucleotides: chars.nucleotides,
+            counts: &chars.chars,
+        }
+    }
+}
+
+impl<'c> From<&'c TaxonRecords> for CharStats<'c> {
+    fn from(taxon: &'c TaxonRecords) -> Self {
+        Self {
+            total: taxon.total_chars,
+            missing: taxon.missing_data,
+            gc: taxon.gc_count,
+            at: taxon.at_count,
+            nucleotides: taxon.nucleotides,
+            counts: &taxon.char_counts,
+        }
+    }
+}
+
+/// `count / total`, or zero when `total` is zero.
+pub(crate) fn proportion(count: usize, total: usize) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        count as f64 / total as f64
+    }
+}
+
 #[cfg(test)]
 mod test {
     use core::str;
@@ -883,6 +937,42 @@ mod test {
         });
 
         matrix
+    }
+
+    fn completeness_levels(ntax: &[usize], total: usize, interval: usize) -> Vec<usize> {
+        let chars: Vec<CharMatrix> = ntax
+            .iter()
+            .map(|n| CharMatrix {
+                ntax: *n,
+                chars: Chars::new(),
+            })
+            .collect();
+        let mut comp = Completeness::new(&total, interval);
+        comp.matrix_completeness(&chars);
+        comp.completeness.iter().map(|(p, _)| *p).collect()
+    }
+
+    #[test]
+    fn completeness_default_interval() {
+        // Zero would never step down, so it uses the default.
+        let levels = completeness_levels(&[10, 0], 10, 0);
+        assert_eq!(levels[..3], [100, 95, 90]);
+        assert_eq!(levels.last(), Some(&5));
+        assert_eq!(completeness_levels(&[10, 0], 10, 101)[1], 95);
+    }
+
+    #[test]
+    fn completeness_uneven_interval() {
+        // 3 does not divide 100, so the last level is 1 instead of underflowing.
+        let levels = completeness_levels(&[100, 0], 100, 3);
+        assert_eq!(levels.first(), Some(&100));
+        assert_eq!(levels.last(), Some(&1));
+        assert_eq!(levels.len(), 34);
+    }
+
+    #[test]
+    fn completeness_stops_when_all_loci_qualify() {
+        assert_eq!(completeness_levels(&[10, 8], 10, 10), vec![100, 90, 80]);
     }
 
     #[test]

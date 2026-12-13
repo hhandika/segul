@@ -46,16 +46,16 @@ impl<'a> SummaryParser<'a> {
             AlignmentSummary::new(&input_fmt, &self.args.output, self.args.interval, &datatype)
                 .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()));
         let prefix = self.args.prefix.as_deref();
-        if self.args.per_locus {
+        let outputs = if self.args.per_locus {
             summary
-                .summarize_locus_with_report(&files, prefix)
-                .unwrap_or_else(|err| panic!("{err}"));
+                .summarize_per_locus(&files, prefix)
+                .unwrap_or_else(|err| panic!("{err}"))
         } else {
-            let outputs = summary.summarize_all(&files, prefix);
-            let plots = self.write_plots(&self.args.plot, &self.args.output, prefix, |writer| {
-                plot_alignment_summary(&outputs, writer)
-            });
-            append_plots_to_report(&outputs.report, &self.args.output, &plots);
-        }
+            summary.summarize_all(&files, prefix)
+        };
+        let plots = self.write_plots(&self.args.plot, &self.args.output, prefix, |writer| {
+            plot_alignment_summary(&outputs, writer)
+        });
+        append_plots_to_report(&outputs.report, &self.args.output, &plots);
     }
 }
