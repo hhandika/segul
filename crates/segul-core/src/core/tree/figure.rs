@@ -223,6 +223,74 @@ pub enum TreeAxisKind {
     Ruler,
 }
 
+/// Corner of the tree drawing that holds the legend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeLegendCorner {
+    #[default]
+    BottomLeft,
+    BottomRight,
+    TopLeft,
+    TopRight,
+}
+
+/// What the legend sits on: a filled card, an outline, or nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeLegendBackground {
+    #[default]
+    Card,
+    Outline,
+    None,
+}
+
+/// A row of a [`TreeLegend`].
+#[derive(Debug, Clone, PartialEq)]
+pub enum TreeLegendEntry {
+    /// Support symbols: filled for `strong`, open for `weak`, then the name
+    /// of the support value.
+    Symbols {
+        strong: String,
+        weak: String,
+        label: String,
+    },
+    /// Branch colors from `min` to `max` on the figure's colormap.
+    Colors {
+        label: String,
+        min: String,
+        max: String,
+    },
+    /// Node bars in the figure's bar color.
+    Bars { label: String },
+    /// A name and its value, such as `Collapsed <` and `50`.
+    Note { label: String, value: String },
+}
+
+/// Key to the symbols, colors, and bars of a tree figure, in a corner of
+/// the tree drawing.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeLegend {
+    pub title: Option<String>,
+    pub entries: Vec<TreeLegendEntry>,
+    pub corner: TreeLegendCorner,
+    pub background: TreeLegendBackground,
+    /// Rows side by side on one line instead of stacked.
+    pub is_row: bool,
+    /// Text size in points.
+    pub size_pt: f64,
+}
+
+impl Default for TreeLegend {
+    fn default() -> Self {
+        Self {
+            title: None,
+            entries: Vec::new(),
+            corner: TreeLegendCorner::default(),
+            background: TreeLegendBackground::default(),
+            is_row: false,
+            size_pt: 7.0,
+        }
+    }
+}
+
 /// How a [`TreeFigure`] looks. Sizes are in Typst points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeFigureStyle {
@@ -270,6 +338,8 @@ pub struct TreeFigureStyle {
     /// lines that would overlap on the page merge, so large trees draw
     /// quickly. Sizes and layout stay the same.
     pub display_scale: f64,
+    /// Key drawn over a corner of the tree; none draws no legend.
+    pub legend: Option<TreeLegend>,
 }
 
 impl Default for TreeFigureStyle {
@@ -302,6 +372,7 @@ impl Default for TreeFigureStyle {
             axis_label: None,
             axis_decimals: None,
             display_scale: 1.0,
+            legend: None,
         }
     }
 }
@@ -561,6 +632,7 @@ impl<'a> Layout<'a> {
         self.emit_node_labels(&mut out);
         self.emit_tips(&mut out);
         self.emit_axis(&mut out);
+        self.emit_legend(&mut out);
         out.push_str("]\n");
         out
     }
@@ -595,8 +667,12 @@ impl<'a> Layout<'a> {
         );
     }
 
+    fn bar_color(&self) -> Rgb {
+        self.style.bar_color.unwrap_or(Rgb::new(0x1B, 0x9E, 0x77))
+    }
+
     fn emit_bars(&self, out: &mut String) {
-        let color = self.style.bar_color.unwrap_or(Rgb::new(0x1B, 0x9E, 0x77));
+        let color = self.bar_color();
         let h = self.style.row_pt * self.style.bar_thickness.clamp(0.05, 1.0);
         for bar in &self.scene.bars {
             let (a, b) = (self.px(bar.from), self.px(bar.to));
@@ -879,6 +955,151 @@ impl<'a> Layout<'a> {
             markup::rgb(self.tokens.text),
             parts.join("#")
         );
+    }
+
+    // The legend, laid out by Typst, placed in its corner of the tree
+    // drawing, above the axis.
+    fn emit_legend(&self, out: &mut String) {
+        let Some(legend) = self.style.legend.as_ref() else {
+            return;
+        };
+        let size = legend.size_pt;
+        if legend.entries.is_empty() || !(size > 0.0) || !self.shows_text(size) {
+            return;
+        }
+        let gap = markup::num(size * 0.4);
+        let mut rows: Vec<String> = legend
+            .entries
+            .iter()
+            .map(|entry| {
+                let cells = self.legend_cells(entry, size);
+                format!(
+                    "grid(columns: {}, column-gutter: {}pt, align: horizon, {})",
+                    cells.len(),
+                    gap,
+                    cells.join(", ")
+                )
+            })
+            .collect();
+        if let Some(title) = legend.title.as_deref().filter(|t| !t.trim().is_empty()) {
+            rows.insert(
+                0,
+                format!(
+                    "text(size: {}pt, weight: \"bold\", fill: {}, {})",
+                    markup::num(size),
+                    markup::rgb(self.tokens.text),
+                    markup::string(title.trim())
+                ),
+            );
+        }
+        let (dir, spacing) = if legend.is_row {
+            ("ltr", size * 1.2)
+        } else {
+            ("ttb", size * 0.4)
+        };
+        let (fill, stroke) = match legend.background {
+            TreeLegendBackground::Card => (
+                markup::rgb(self.tokens.legend_background),
+                format!("0.5pt + {}", markup::rgb(self.tokens.grid)),
+            ),
+            TreeLegendBackground::Outline => (
+                "none".to_string(),
+                format!("0.5pt + {}", markup::rgb(self.tokens.grid)),
+            ),
+            TreeLegendBackground::None => ("none".to_string(), "none".to_string()),
+        };
+        let margin = self.style.margin_pt.max(0.0);
+        let tree_top = self.top - self.style.row_pt * 0.5;
+        let tree_bottom =
+            self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5;
+        let (align, dx, dy) = match legend.corner {
+            TreeLegendCorner::TopLeft => ("top + left", self.left, tree_top),
+            TreeLegendCorner::TopRight => ("top + right", -margin, tree_top),
+            TreeLegendCorner::BottomLeft => ("bottom + left", self.left, tree_bottom - self.height),
+            TreeLegendCorner::BottomRight => ("bottom + right", -margin, tree_bottom - self.height),
+        };
+        let _ = writeln!(
+            out,
+            "#place({}, dx: {}pt, dy: {}pt, block(inset: (x: {}pt, y: {}pt), radius: 2pt, \
+             fill: {}, stroke: {}, stack(dir: {}, spacing: {}pt, {})))",
+            align,
+            markup::num(dx),
+            markup::num(dy),
+            markup::num(size * 0.6),
+            markup::num(size * 0.4),
+            fill,
+            stroke,
+            dir,
+            markup::num(spacing),
+            rows.join(", ")
+        );
+    }
+
+    // Typst cells of one legend row, side by side.
+    fn legend_cells(&self, entry: &TreeLegendEntry, size: f64) -> Vec<String> {
+        let text = |value: &str, color: Rgb| {
+            format!(
+                "text(size: {}pt, fill: {}, {})",
+                markup::num(size),
+                markup::rgb(color),
+                markup::string(value)
+            )
+        };
+        let (value, dim) = (self.tokens.text, self.tokens.axis);
+        let r = markup::num(size * 0.35);
+        match entry {
+            TreeLegendEntry::Symbols {
+                strong,
+                weak,
+                label,
+            } => vec![
+                format!(
+                    "circle(radius: {}pt, fill: {}, stroke: none)",
+                    r,
+                    markup::rgb(self.line)
+                ),
+                text(strong, value),
+                format!(
+                    "circle(radius: {}pt, fill: {}, stroke: 0.6pt + {})",
+                    r,
+                    markup::rgb(self.tokens.background),
+                    markup::rgb(self.line)
+                ),
+                text(weak, value),
+                text(label, dim),
+            ],
+            TreeLegendEntry::Colors { label, min, max } => {
+                let stops: Vec<String> = (0..=4)
+                    .map(|i| markup::rgb(self.style.colormap.at(f64::from(i) / 4.0)))
+                    .collect();
+                vec![
+                    text(label, dim),
+                    text(min, value),
+                    format!(
+                        "box(width: {}pt, height: {}pt, fill: gradient.linear({}))",
+                        markup::num(size * 5.0),
+                        markup::num(size * 0.4),
+                        stops.join(", ")
+                    ),
+                    text(max, value),
+                ]
+            }
+            TreeLegendEntry::Bars { label } => {
+                let color = self.bar_color();
+                vec![
+                    format!(
+                        "rect(width: {}pt, height: {}pt, fill: {}, stroke: none)",
+                        markup::num(size * 1.4),
+                        markup::num(size * 0.5),
+                        markup::rgba(color, self.style.bar_opacity)
+                    ),
+                    text(label, value),
+                ]
+            }
+            TreeLegendEntry::Note { label, value: note } => {
+                vec![text(label, dim), text(note, value)]
+            }
+        }
     }
 
     fn axis_top(&self) -> f64 {
@@ -1232,6 +1453,138 @@ mod test {
         assert_eq!(nice_step(4.0), 5.0);
         assert_eq!(step_decimals(0.05), 2);
         assert_eq!(step_decimals(2.0), 0);
+    }
+
+    fn legend() -> TreeLegend {
+        TreeLegend {
+            title: Some("Key \"A\"".to_string()),
+            entries: vec![
+                TreeLegendEntry::Symbols {
+                    strong: "≥95".to_string(),
+                    weak: "70–95".to_string(),
+                    label: "UFboot".to_string(),
+                },
+                TreeLegendEntry::Colors {
+                    label: "rate".to_string(),
+                    min: "0.1".to_string(),
+                    max: "2.5".to_string(),
+                },
+                TreeLegendEntry::Bars {
+                    label: "height_95%_HPD".to_string(),
+                },
+                TreeLegendEntry::Note {
+                    label: "Collapsed <".to_string(),
+                    value: "50".to_string(),
+                },
+            ],
+            ..TreeLegend::default()
+        }
+    }
+
+    #[test]
+    fn test_legend_drawn_only_when_set() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let plain = TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst();
+        assert!(!plain.contains("UFboot"));
+        assert!(!plain.contains("gradient.linear"));
+
+        let style = TreeFigureStyle {
+            legend: Some(legend()),
+            ..TreeFigureStyle::default()
+        };
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        for text in [
+            "\"Key \\\"A\\\"\"",
+            "\"≥95\"",
+            "\"70–95\"",
+            "\"UFboot\"",
+            "\"rate\"",
+            "gradient.linear(",
+            "\"height_95%_HPD\"",
+            "\"Collapsed <\"",
+            "#place(bottom + left",
+        ] {
+            assert!(source.contains(text), "missing {text}");
+        }
+        // The legend sits over the tree, so the figure keeps its size.
+        assert_eq!(
+            TreeFigure::new(&scene, &style).size_pt(),
+            TreeFigure::new(&scene, &TreeFigureStyle::default()).size_pt()
+        );
+    }
+
+    #[test]
+    fn test_empty_legend_draws_nothing() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let style = TreeFigureStyle {
+            legend: Some(TreeLegend {
+                title: Some("Key".to_string()),
+                ..TreeLegend::default()
+            }),
+            ..TreeFigureStyle::default()
+        };
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        assert_eq!(
+            source,
+            TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst()
+        );
+    }
+
+    #[test]
+    fn test_legend_corners() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        for (corner, align) in [
+            (TreeLegendCorner::TopLeft, "top + left"),
+            (TreeLegendCorner::TopRight, "top + right"),
+            (TreeLegendCorner::BottomLeft, "bottom + left"),
+            (TreeLegendCorner::BottomRight, "bottom + right"),
+        ] {
+            let style = TreeFigureStyle {
+                legend: Some(TreeLegend { corner, ..legend() }),
+                ..TreeFigureStyle::default()
+            };
+            let source = TreeFigure::new(&scene, &style).to_typst();
+            assert!(source.contains(&format!("#place({align}, dx:")));
+        }
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_render_legend() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let mut fonts = PlotFonts::new();
+        fonts.add_system_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let plain = TreeFigure::new(&scene, &TreeFigureStyle::default())
+            .render_bytes(&PlotFormat::Svg, &fonts, TypstPdfStandard::Default, 2.0)
+            .unwrap();
+        for (is_row, background) in [
+            (false, TreeLegendBackground::Card),
+            (true, TreeLegendBackground::Outline),
+            (false, TreeLegendBackground::None),
+        ] {
+            let style = TreeFigureStyle {
+                theme: Theme::Dark,
+                legend: Some(TreeLegend {
+                    is_row,
+                    background,
+                    ..legend()
+                }),
+                ..TreeFigureStyle::default()
+            };
+            let figure = TreeFigure::new(&scene, &style);
+            for format in [PlotFormat::Pdf, PlotFormat::Svg, PlotFormat::Png] {
+                let bytes = figure
+                    .render_bytes(&format, &fonts, TypstPdfStandard::Default, 2.0)
+                    .unwrap();
+                assert!(!bytes.is_empty());
+                if format == PlotFormat::Svg {
+                    assert_ne!(bytes, plain);
+                }
+            }
+        }
     }
 
     #[cfg(feature = "typst")]
