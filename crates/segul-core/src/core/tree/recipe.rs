@@ -3,7 +3,7 @@
 //!
 //! Node ids change whenever a tree is read or rerooted, so the state names
 //! clades by the tips below them: the outgroup of a rerooted tree, folded
-//! clades, and the order of tips down the rows.
+//! clades, the order of tips down the rows, and [`CladeMark`]s.
 //!
 //! ```rust
 //! use segul_core::core::tree::recipe::TreeViewState;
@@ -21,6 +21,7 @@
 //! ```
 use ahash::AHashMap;
 use anyhow::{Result, bail};
+use segul_plot::color::Rgb;
 use serde::{Deserialize, Serialize};
 
 use crate::core::tree::collapse::CollapseRule;
@@ -161,6 +162,51 @@ impl TreeViewState {
             }
         }
         Ok(())
+    }
+}
+
+/// How a [`CladeMark`] shows its clade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum CladeMarkKind {
+    /// Branches of the clade in the mark color.
+    Branches,
+    /// A shaded box behind the clade and its tip names.
+    Box,
+    /// A vertical bar beside the clade's tip names, with `text` after it.
+    Label { text: String },
+}
+
+/// A clade highlighted or labeled in a tree figure, named by its tips so
+/// the mark stays on the clade when the tree is rerooted or reordered.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CladeMark {
+    /// Tip names below the marked node.
+    pub tips: Vec<String>,
+    #[serde(flatten)]
+    pub kind: CladeMarkKind,
+    pub color: Rgb,
+}
+
+impl CladeMark {
+    /// Marks the clade of `id` in the tree `view` shows.
+    pub fn capture(view: &TreeView, id: NodeId, kind: CladeMarkKind, color: Rgb) -> Self {
+        Self {
+            tips: tip_names(view.tree(), id),
+            kind,
+            color,
+        }
+    }
+
+    /// The node of the marked clade in the tree `view` shows, or none when
+    /// its tips no longer form a clade, such as after rerooting inside it.
+    pub fn node(&self, view: &TreeView) -> Option<NodeId> {
+        find_clade(view.tree(), &self.tips)
+    }
+
+    /// Whether the mark draws a bar with a label.
+    pub fn is_label(&self) -> bool {
+        matches!(self.kind, CladeMarkKind::Label { .. })
     }
 }
 
@@ -340,6 +386,41 @@ mod test {
         state.apply(&mut again).unwrap();
         assert_eq!(again.collapsed_count(), live.collapsed_count());
         assert_eq!(TreeViewState::capture(&again), state);
+    }
+
+    #[test]
+    fn test_clade_mark_follows_reroot() {
+        let mut live = view();
+        let node = find(&live, &["C", "D"]);
+        let mark = CladeMark::capture(&live, node, CladeMarkKind::Box, Rgb::new(1, 2, 3));
+        assert_eq!(mark.tips, ["C", "D"]);
+        let outgroup = find(&live, &["E", "F"]);
+        live.root_on(outgroup).unwrap();
+        live.ladderize(Ladder::Increasing);
+        let found = mark.node(&live).unwrap();
+        assert_eq!(found, find(&live, &["C", "D"]));
+        let json = serde_json::to_string(&mark).unwrap();
+        assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), mark);
+    }
+
+    #[test]
+    fn test_clade_mark_label_json() {
+        let mark = CladeMark {
+            tips: vec!["A".to_string(), "B".to_string()],
+            kind: CladeMarkKind::Label {
+                text: "Clade A".to_string(),
+            },
+            color: Rgb::new(0, 0, 0),
+        };
+        let json = serde_json::to_string(&mark).unwrap();
+        assert!(json.contains("\"kind\":\"label\""));
+        assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), mark);
+        assert!(mark.is_label());
+        let missing = CladeMark {
+            tips: vec!["A".to_string(), "C".to_string()],
+            ..mark
+        };
+        assert!(missing.node(&view()).is_none());
     }
 
     #[test]

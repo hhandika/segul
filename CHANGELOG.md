@@ -98,6 +98,8 @@ Library Changes:
 - `TreeFigure` adds `drawn_items` and `check_size`, and `segul_core::core::tree::figure::MAX_FIGURE_ITEMS` sets the limit.
 - `TreeFigureStyle` adds `display_scale` (default 1). Code that builds the style without `..TreeFigureStyle::default()` must set it.
 - Tree figures draw a legend when `TreeFigureStyle::legend` is set: a `TreeLegend` with support symbols, branch colors, node bars, and notes such as a collapse cutoff, in a chosen corner, stacked or in one row, on a card, an outline, or nothing. Code that builds the style without `..TreeFigureStyle::default()` must set `legend`.
+- Tree figures highlight and label clades. A `CladeMark` in `core::tree::recipe` names a clade by its tips and draws its branches in a color, a shaded box behind it, or a vertical bar with a label after its tip names. Add marks with `TreeScene::add_clade_marks`; `place_clade_marks` gives their rows and bar columns for viewers. Nested clades get bars side by side.
+- Tree figure legends line up names and keys in columns when stacked, and every row puts its name first, or last with `TreeLegend::names` set to `TreeLegendNames::Last`. Support symbols used to put their name last while other rows put it first.
 - `segul_plot::typst` adds `png_size`, `check_png_size`, `check_png_page`, `MAX_PNG_PIXELS`, and `MAX_PNG_SIDE` to estimate a PNG's pixel size and check it before rendering.
 - New `segul_core::core::tree::figure` draws trees as publication figures. Fill a `TreeScene` with what to draw, or build one from a `TreeView` with `TreeScene::from_view`, then write Typst source with `TreeFigure`, or compile it to PDF, SVG, or PNG with the new `typst` feature.
 - New `typst` feature in `segul-core` compiles charts and tree figures with the embedded Typst compiler without the `plotters` renderer, and makes the chart presets and `plot::typst` available on their own.
@@ -163,6 +165,7 @@ Breaking Changes:
 - `WindowStat` has a new `informative_fraction` field, so code that builds it as a struct literal must set it.
 - `segul_gpu::GpuConfig` has a new `integrated_pairwise_max_bytes` field, so struct literals must set it or end with `..GpuConfig::default()`.
 - `PlotSpec` has new `y_min`, `y_max`, and `zones` fields and `Series` has new `color` and `dashed` fields, so struct literals must set them. `PlotSpec::new` and the `Series` constructors set them already.
+- `TreeScene` has new `clade_boxes`, `highlights`, and `clade_bars` fields and `TreeLegend` a new `names` field, so struct literals must set them or end with `..Default::default()`.
 - `SeqMatrix` is now a contiguous byte-backed struct instead of `IndexMap<String, String>`, `FastaReader` returns `Vec<u8>` sequences, and `Sites` counts site patterns case-insensitively.
 
 Migration:

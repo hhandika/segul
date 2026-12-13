@@ -3,7 +3,9 @@
 //! A [`TreeScene`] lists what to draw in tree coordinates: rows down and
 //! scale units across, as laid out by [`TreeView`]. Viewers that style trees
 //! themselves, such as the segui app, fill a scene with exactly what they
-//! show; [`TreeScene::from_view`] builds a plain one. [`TreeFigure`] then
+//! show; [`TreeScene::from_view`] builds a plain one, and
+//! [`TreeScene::add_clade_marks`] adds highlighted and labeled clades.
+//! [`TreeFigure`] then
 //! turns a scene into self-contained Typst source, and, with the `typst`
 //! feature, compiles it to PDF, SVG, or PNG.
 //!
@@ -40,7 +42,9 @@ use segul_plot::{
     typst::{TypstDocumentMode, TypstOptions, TypstPdfStandard},
 };
 
+use crate::core::tree::recipe::{CladeMark, CladeMarkKind};
 use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
+use crate::parser::tree::NodeId;
 
 /// Width of one character as a share of the font size, to size text boxes.
 const CHAR_SHARE: f64 = 0.6;
@@ -57,6 +61,11 @@ const MIN_SHOWN_TEXT: f64 = 1.0;
 /// Lines closer than this on the page, in points, merge when the figure is
 /// shrunk: one pixel at 288 dpi.
 const MERGE_DISTANCE: f64 = 0.25;
+/// Space between tip names and the first clade bar, and between bar
+/// columns, in points.
+const CLADE_BAR_GAP: f64 = 6.0;
+/// Opacity of clade boxes.
+const CLADE_BOX_OPACITY: f64 = 0.18;
 
 /// Most lines, labels, and symbols a tree figure draws. Typst needs about
 /// 11 KB of memory for each, so the limit keeps a figure near 3 GB; larger
@@ -131,6 +140,125 @@ pub struct SceneBar {
     pub to: f64,
 }
 
+/// Shaded box behind a clade, from its node at `x` past its tip names.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneCladeBox {
+    pub x: f64,
+    pub top_y: f64,
+    pub bottom_y: f64,
+    pub color: Rgb,
+}
+
+/// Branches and connectors of a clade drawn again over the tree in `color`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneHighlight {
+    pub color: Rgb,
+    pub branches: Vec<SceneBranch>,
+    pub connectors: Vec<SceneConnector>,
+}
+
+/// Vertical bar beside the tip names of a clade, with its label.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneCladeBar {
+    pub top_y: f64,
+    pub bottom_y: f64,
+    pub label: String,
+    pub color: Rgb,
+    /// Column counted outward from the tip names, so nested or overlapping
+    /// clades get bars side by side.
+    pub column: usize,
+}
+
+/// A [`CladeMark`] placed on the rows of a [`TreeView`].
+#[derive(Debug, Clone, PartialEq)]
+pub struct CladePlacement {
+    /// Index of the mark in the marks placed.
+    pub index: usize,
+    pub node: NodeId,
+    /// Nodes of the clade shown, the marked node first. Folded clades stop
+    /// the list.
+    pub nodes: Vec<NodeId>,
+    /// Position of the marked node across.
+    pub x: f64,
+    /// Heights in rows of the clade's first and last row.
+    pub top_y: f64,
+    pub bottom_y: f64,
+    /// Bar column of a label mark, counted outward from the tip names; zero
+    /// for other marks.
+    pub column: usize,
+}
+
+/// Places `marks` on the rows of `view`, leaving out marks whose clade is
+/// not in the tree or hidden in a folded clade.
+pub fn place_clade_marks(
+    view: &TreeView,
+    scale: TreeScale,
+    marks: &[CladeMark],
+) -> Vec<CladePlacement> {
+    let tree = view.tree();
+    let mut placed: Vec<CladePlacement> = marks
+        .iter()
+        .enumerate()
+        .filter_map(|(index, mark)| {
+            let node = mark.node(view)?;
+            view.y(node)?;
+            let mut nodes = Vec::new();
+            let (mut top_y, mut bottom_y) = (f64::INFINITY, f64::NEG_INFINITY);
+            let mut stack = vec![node];
+            while let Some(id) = stack.pop() {
+                nodes.push(id);
+                if tree.is_leaf(id) || view.is_folded(id) {
+                    if let Some(y) = view.y(id) {
+                        top_y = top_y.min(y);
+                        bottom_y = bottom_y.max(y);
+                    }
+                } else {
+                    let children: Vec<NodeId> = tree.children(id).collect();
+                    stack.extend(children.into_iter().rev());
+                }
+            }
+            top_y.is_finite().then(|| CladePlacement {
+                index,
+                node,
+                nodes,
+                x: view.x(node, scale),
+                top_y,
+                bottom_y,
+                column: 0,
+            })
+        })
+        .collect();
+    assign_bar_columns(&mut placed, marks);
+    placed
+}
+
+// Gives each label mark the column nearest the tip names where its bar
+// overlaps no other; smaller clades go first, so they sit nearest.
+fn assign_bar_columns(placed: &mut [CladePlacement], marks: &[CladeMark]) {
+    let mut labels: Vec<usize> = (0..placed.len())
+        .filter(|&i| marks[placed[i].index].is_label())
+        .collect();
+    labels.sort_by(|&a, &b| {
+        let span = |p: &CladePlacement| p.bottom_y - p.top_y;
+        span(&placed[a])
+            .total_cmp(&span(&placed[b]))
+            .then(placed[a].index.cmp(&placed[b].index))
+    });
+    let mut columns: Vec<Vec<(f64, f64)>> = Vec::new();
+    for i in labels {
+        let (top, bottom) = (placed[i].top_y, placed[i].bottom_y);
+        let free = columns
+            .iter()
+            .position(|spans| spans.iter().all(|&(t, b)| bottom < t || top > b));
+        let column = free.unwrap_or_else(|| {
+            columns.push(Vec::new());
+            columns.len() - 1
+        });
+        columns[column].push((top, bottom));
+        placed[i].column = column;
+    }
+}
+
 /// Everything a tree figure draws, in rows down and scale units across.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct TreeScene {
@@ -146,6 +274,9 @@ pub struct TreeScene {
     pub node_labels: Vec<SceneNodeLabel>,
     pub symbols: Vec<SceneSymbol>,
     pub bars: Vec<SceneBar>,
+    pub clade_boxes: Vec<SceneCladeBox>,
+    pub highlights: Vec<SceneHighlight>,
+    pub clade_bars: Vec<SceneCladeBar>,
 }
 
 impl TreeScene {
@@ -206,6 +337,69 @@ impl TreeScene {
         scene
     }
 
+    /// Adds the clades `marks` highlight or label in `view`, drawn on
+    /// `scale`. Marks of clades not shown are left out.
+    pub fn add_clade_marks(&mut self, view: &TreeView, scale: TreeScale, marks: &[CladeMark]) {
+        let placed = place_clade_marks(view, scale, marks);
+        let has_branches = placed
+            .iter()
+            .any(|p| marks[p.index].kind == CladeMarkKind::Branches);
+        let segments = if has_branches {
+            view.segments(0, view.row_count(), scale)
+        } else {
+            Vec::new()
+        };
+        for place in placed {
+            let mark = &marks[place.index];
+            match &mark.kind {
+                CladeMarkKind::Box => self.clade_boxes.push(SceneCladeBox {
+                    x: place.x,
+                    top_y: place.top_y,
+                    bottom_y: place.bottom_y,
+                    color: mark.color,
+                }),
+                CladeMarkKind::Label { text } => self.clade_bars.push(SceneCladeBar {
+                    top_y: place.top_y,
+                    bottom_y: place.bottom_y,
+                    label: text.clone(),
+                    color: mark.color,
+                    column: place.column,
+                }),
+                CladeMarkKind::Branches => {
+                    let nodes: ahash::AHashSet<NodeId> = place.nodes.iter().copied().collect();
+                    let mut highlight = SceneHighlight {
+                        color: mark.color,
+                        branches: Vec::new(),
+                        connectors: Vec::new(),
+                    };
+                    for segment in &segments {
+                        match *segment {
+                            Segment::Branch {
+                                node, y, from, to, ..
+                            } if nodes.contains(&node) => highlight.branches.push(SceneBranch {
+                                y,
+                                from,
+                                to,
+                                color: None,
+                            }),
+                            Segment::Connector {
+                                node,
+                                x,
+                                top_y,
+                                bottom_y,
+                                ..
+                            } if nodes.contains(&node) => highlight
+                                .connectors
+                                .push(SceneConnector { x, top_y, bottom_y }),
+                            _ => {}
+                        }
+                    }
+                    self.highlights.push(highlight);
+                }
+            }
+        }
+    }
+
     /// Whether the scene has nothing to draw.
     pub fn is_empty(&self) -> bool {
         self.row_count == 0 || self.branches.is_empty() && self.tips.is_empty()
@@ -242,11 +436,21 @@ pub enum TreeLegendBackground {
     None,
 }
 
-/// A row of a [`TreeLegend`].
+/// Where legend rows put their names: before or after their keys. Stacked
+/// rows line names and keys up in columns either way.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum TreeLegendNames {
+    #[default]
+    First,
+    Last,
+}
+
+/// A row of a [`TreeLegend`]: a name, such as the support value, and its
+/// key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeLegendEntry {
-    /// Support symbols: filled for `strong`, open for `weak`, then the name
-    /// of the support value.
+    /// Support symbols: filled for `strong`, open for `weak`, named by the
+    /// support value.
     Symbols {
         strong: String,
         weak: String,
@@ -260,7 +464,7 @@ pub enum TreeLegendEntry {
     },
     /// Node bars in the figure's bar color.
     Bars { label: String },
-    /// A name and its value, such as `Collapsed <` and `50`.
+    /// A name and its value, such as `Collapsed` and `< 50`.
     Note { label: String, value: String },
 }
 
@@ -274,6 +478,8 @@ pub struct TreeLegend {
     pub background: TreeLegendBackground,
     /// Rows side by side on one line instead of stacked.
     pub is_row: bool,
+    /// Names before or after their keys.
+    pub names: TreeLegendNames,
     /// Text size in points.
     pub size_pt: f64,
 }
@@ -286,6 +492,7 @@ impl Default for TreeLegend {
             corner: TreeLegendCorner::default(),
             background: TreeLegendBackground::default(),
             is_row: false,
+            names: TreeLegendNames::First,
             size_pt: 7.0,
         }
     }
@@ -545,6 +752,10 @@ struct Layout<'a> {
     per_unit: f64,
     tree_width: f64,
     label_x: f64,
+    // Room for tip names after `label_x`.
+    label_w: f64,
+    // Left edge of each clade bar column.
+    bar_columns: Vec<f64>,
     width: f64,
     height: f64,
 }
@@ -571,8 +782,12 @@ impl<'a> Layout<'a> {
         } else {
             0.0
         };
+        let bar_widths = clade_bar_widths(scene, style);
+        let bars_w: f64 = bar_widths.iter().sum();
         let tree_width = match style.width_pt {
-            Some(total) => (total - 2.0 * margin - LABEL_GAP - label_w).max(MIN_TREE_WIDTH),
+            Some(total) => {
+                (total - 2.0 * margin - LABEL_GAP - label_w - bars_w).max(MIN_TREE_WIDTH)
+            }
             None => style.tree_width_pt,
         };
         let (x_min, x_max) = scene.x_range;
@@ -592,7 +807,13 @@ impl<'a> Layout<'a> {
                     }
             }
         };
-        let width = label_x + label_w + margin;
+        let mut bar_columns = Vec::with_capacity(bar_widths.len());
+        let mut bar_x = label_x + label_w;
+        for w in &bar_widths {
+            bar_columns.push(bar_x + CLADE_BAR_GAP);
+            bar_x += w;
+        }
+        let width = bar_x + margin;
         let height =
             top + scene.row_count as f64 * style.row_pt - style.row_pt * 0.5 + axis_h + margin;
         Self {
@@ -606,6 +827,8 @@ impl<'a> Layout<'a> {
             per_unit,
             tree_width,
             label_x,
+            label_w,
+            bar_columns,
             width,
             height,
         }
@@ -626,11 +849,14 @@ impl<'a> Layout<'a> {
         if self.style.grid && self.style.axis == TreeAxisKind::Ruler {
             self.emit_grid(&mut out);
         }
+        self.emit_clade_boxes(&mut out);
         self.emit_bars(&mut out);
         self.emit_branches(&mut out);
+        self.emit_highlights(&mut out);
         self.emit_symbols(&mut out);
         self.emit_node_labels(&mut out);
         self.emit_tips(&mut out);
+        self.emit_clade_bars(&mut out);
         self.emit_axis(&mut out);
         self.emit_legend(&mut out);
         out.push_str("]\n");
@@ -684,6 +910,99 @@ impl<'a> Layout<'a> {
                 markup::num((b - a).abs()),
                 markup::num(h),
                 markup::rgba(color, self.style.bar_opacity)
+            );
+        }
+    }
+
+    fn emit_clade_boxes(&self, out: &mut String) {
+        let row = self.style.row_pt;
+        let right = self.label_x + self.label_w;
+        for clade in &self.scene.clade_boxes {
+            // Starts a little before the node so it sits inside the box.
+            let x = self.px(clade.x) - row * 0.35;
+            let y = self.py(clade.top_y) - row * 0.5;
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, radius: 2pt, fill: {}, stroke: none))",
+                markup::num(x),
+                markup::num(y),
+                markup::num((right - x).max(0.0)),
+                markup::num((clade.bottom_y - clade.top_y) * row + row),
+                markup::rgba(clade.color, CLADE_BOX_OPACITY)
+            );
+        }
+    }
+
+    fn highlight_width(&self) -> f64 {
+        (self.style.branch_width_pt * 2.0).max(self.style.branch_width_pt + 0.75)
+    }
+
+    fn emit_highlights(&self, out: &mut String) {
+        let width = self.highlight_width();
+        let cap = width / 2.0;
+        for highlight in &self.scene.highlights {
+            for c in &highlight.connectors {
+                markup::vline(
+                    out,
+                    self.px(c.x),
+                    self.py(c.top_y) - cap,
+                    self.py(c.bottom_y) + cap,
+                    width,
+                    highlight.color,
+                );
+            }
+            for b in &highlight.branches {
+                markup::hline(
+                    out,
+                    self.px(b.from),
+                    self.px(b.to),
+                    self.py(b.y),
+                    width,
+                    highlight.color,
+                );
+            }
+        }
+    }
+
+    fn emit_clade_bars(&self, out: &mut String) {
+        let row = self.style.row_pt;
+        let stroke = clade_bar_stroke(self.style);
+        let size = self.style.tip_size_pt;
+        let shows_text = self.shows_text(size);
+        for bar in &self.scene.clade_bars {
+            let Some(&x) = self.bar_columns.get(bar.column) else {
+                continue;
+            };
+            // Inset from the row edges so bars of adjacent clades stay apart.
+            let top = self.py(bar.top_y) - row * 0.4;
+            let bottom = self.py(bar.bottom_y) + row * 0.4;
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+                markup::num(x),
+                markup::num(top),
+                markup::num(stroke),
+                markup::num(bottom - top),
+                markup::rgb(bar.color)
+            );
+            if !shows_text || bar.label.is_empty() {
+                continue;
+            }
+            let h = row.max(size * 1.2);
+            markup::text_box(
+                out,
+                x + stroke + LABEL_GAP,
+                (top + bottom) * 0.5 - h * 0.5,
+                text_width(&bar.label, size) + 2.0,
+                h,
+                &bar.label,
+                TextStyle {
+                    size_pt: size,
+                    color: self.tokens.text,
+                    bold: false,
+                    italic: false,
+                    align: TextAlign::Left,
+                },
             );
         }
     }
@@ -812,7 +1131,21 @@ impl<'a> Layout<'a> {
         } else {
             0
         };
-        lines + self.scene.bars.len() + symbols + node_labels + folded + names
+        let highlights: usize = self
+            .scene
+            .highlights
+            .iter()
+            .map(|h| h.branches.len() + h.connectors.len())
+            .sum();
+        let clade_marks = self.scene.clade_boxes.len() + self.scene.clade_bars.len() * 2;
+        lines
+            + self.scene.bars.len()
+            + symbols
+            + node_labels
+            + folded
+            + names
+            + highlights
+            + clade_marks
     }
 
     fn is_shrunk(&self) -> bool {
@@ -972,34 +1305,64 @@ impl<'a> Layout<'a> {
             return;
         }
         let gap = markup::num(size * 0.4);
-        let mut rows: Vec<String> = legend
+        let is_last = legend.names == TreeLegendNames::Last;
+        // Each row as its name and its keys, in the order shown.
+        let pairs: Vec<[String; 2]> = legend
             .entries
             .iter()
             .map(|entry| {
-                let cells = self.legend_cells(entry, size);
-                format!(
+                let (name, keys) = self.legend_cells(entry, size);
+                let keys = format!(
                     "grid(columns: {}, column-gutter: {}pt, align: horizon, {})",
-                    cells.len(),
+                    keys.len(),
                     gap,
-                    cells.join(", ")
-                )
+                    keys.join(", ")
+                );
+                if is_last { [keys, name] } else { [name, keys] }
             })
             .collect();
-        if let Some(title) = legend.title.as_deref().filter(|t| !t.trim().is_empty()) {
-            rows.insert(
-                0,
+        let title = legend
+            .title
+            .as_deref()
+            .filter(|t| !t.trim().is_empty())
+            .map(|title| {
                 format!(
                     "text(size: {}pt, weight: \"bold\", fill: {}, {})",
                     markup::num(size),
                     markup::rgb(self.tokens.text),
                     markup::string(title.trim())
-                ),
-            );
-        }
-        let (dir, spacing) = if legend.is_row {
-            ("ltr", size * 1.2)
+                )
+            });
+        let content = if legend.is_row {
+            let mut rows: Vec<String> = pairs
+                .iter()
+                .map(|pair| {
+                    format!(
+                        "grid(columns: 2, column-gutter: {}pt, align: horizon, {})",
+                        gap,
+                        pair.join(", ")
+                    )
+                })
+                .collect();
+            rows.splice(0..0, title);
+            format!(
+                "stack(dir: ltr, spacing: {}pt, {})",
+                markup::num(size * 1.2),
+                rows.join(", ")
+            )
         } else {
-            ("ttb", size * 0.4)
+            // One grid, so names and keys line up in columns.
+            let mut cells: Vec<String> = title
+                .map(|t| format!("grid.cell(colspan: 2, {t})"))
+                .into_iter()
+                .collect();
+            cells.extend(pairs.into_iter().flatten());
+            format!(
+                "grid(columns: 2, column-gutter: {}pt, row-gutter: {}pt, align: left + horizon, {})",
+                markup::num(size * 0.8),
+                markup::num(size * 0.4),
+                cells.join(", ")
+            )
         };
         let (fill, stroke) = match legend.background {
             TreeLegendBackground::Card => (
@@ -1025,7 +1388,7 @@ impl<'a> Layout<'a> {
         let _ = writeln!(
             out,
             "#place({}, dx: {}pt, dy: {}pt, block(inset: (x: {}pt, y: {}pt), radius: 2pt, \
-             fill: {}, stroke: {}, stack(dir: {}, spacing: {}pt, {})))",
+             fill: {}, stroke: {}, {}))",
             align,
             markup::num(dx),
             markup::num(dy),
@@ -1033,14 +1396,12 @@ impl<'a> Layout<'a> {
             markup::num(size * 0.4),
             fill,
             stroke,
-            dir,
-            markup::num(spacing),
-            rows.join(", ")
+            content
         );
     }
 
-    // Typst cells of one legend row, side by side.
-    fn legend_cells(&self, entry: &TreeLegendEntry, size: f64) -> Vec<String> {
+    // Typst name and key cells of one legend row.
+    fn legend_cells(&self, entry: &TreeLegendEntry, size: f64) -> (String, Vec<String>) {
         let text = |value: &str, color: Rgb| {
             format!(
                 "text(size: {}pt, fill: {}, {})",
@@ -1056,52 +1417,56 @@ impl<'a> Layout<'a> {
                 strong,
                 weak,
                 label,
-            } => vec![
-                format!(
-                    "circle(radius: {}pt, fill: {}, stroke: none)",
-                    r,
-                    markup::rgb(self.line)
-                ),
-                text(strong, value),
-                format!(
-                    "circle(radius: {}pt, fill: {}, stroke: 0.6pt + {})",
-                    r,
-                    markup::rgb(self.tokens.background),
-                    markup::rgb(self.line)
-                ),
-                text(weak, value),
+            } => (
                 text(label, dim),
-            ],
+                vec![
+                    format!(
+                        "circle(radius: {}pt, fill: {}, stroke: none)",
+                        r,
+                        markup::rgb(self.line)
+                    ),
+                    text(strong, value),
+                    format!(
+                        "circle(radius: {}pt, fill: {}, stroke: 0.6pt + {})",
+                        r,
+                        markup::rgb(self.tokens.background),
+                        markup::rgb(self.line)
+                    ),
+                    text(weak, value),
+                ],
+            ),
             TreeLegendEntry::Colors { label, min, max } => {
                 let stops: Vec<String> = (0..=4)
                     .map(|i| markup::rgb(self.style.colormap.at(f64::from(i) / 4.0)))
                     .collect();
-                vec![
+                (
                     text(label, dim),
-                    text(min, value),
-                    format!(
-                        "box(width: {}pt, height: {}pt, fill: gradient.linear({}))",
-                        markup::num(size * 5.0),
-                        markup::num(size * 0.4),
-                        stops.join(", ")
-                    ),
-                    text(max, value),
-                ]
+                    vec![
+                        text(min, value),
+                        format!(
+                            "box(width: {}pt, height: {}pt, fill: gradient.linear({}))",
+                            markup::num(size * 5.0),
+                            markup::num(size * 0.4),
+                            stops.join(", ")
+                        ),
+                        text(max, value),
+                    ],
+                )
             }
             TreeLegendEntry::Bars { label } => {
                 let color = self.bar_color();
-                vec![
-                    format!(
+                (
+                    text(label, dim),
+                    vec![format!(
                         "rect(width: {}pt, height: {}pt, fill: {}, stroke: none)",
                         markup::num(size * 1.4),
                         markup::num(size * 0.5),
                         markup::rgba(color, self.style.bar_opacity)
-                    ),
-                    text(label, value),
-                ]
+                    )],
+                )
             }
             TreeLegendEntry::Note { label, value: note } => {
-                vec![text(label, dim), text(note, value)]
+                (text(label, dim), vec![text(note, value)])
             }
         }
     }
@@ -1267,6 +1632,40 @@ fn tip_display(tip: &SceneTip) -> String {
 }
 
 /// Round step near `raw`: 1, 2, or 5 times a power of ten.
+/// Width of `text` set at `size_pt`, estimated from its characters.
+fn text_width(text: &str, size_pt: f64) -> f64 {
+    text.chars().count() as f64 * size_pt * CHAR_SHARE
+}
+
+/// Line width of clade bars.
+fn clade_bar_stroke(style: &TreeFigureStyle) -> f64 {
+    (style.branch_width_pt * 2.0).max(1.5)
+}
+
+/// Width of each clade bar column, with the gap before it and its widest
+/// label.
+fn clade_bar_widths(scene: &TreeScene, style: &TreeFigureStyle) -> Vec<f64> {
+    let mut widths: Vec<f64> = Vec::new();
+    let stroke = clade_bar_stroke(style);
+    for bar in &scene.clade_bars {
+        if widths.len() <= bar.column {
+            widths.resize(bar.column + 1, 0.0);
+        }
+        let label = if bar.label.is_empty() {
+            0.0
+        } else {
+            LABEL_GAP + text_width(&bar.label, style.tip_size_pt) + 2.0
+        };
+        let w = CLADE_BAR_GAP + stroke + label;
+        widths[bar.column] = widths[bar.column].max(w);
+    }
+    // Empty columns, if any, still keep the gap.
+    for w in &mut widths {
+        *w = w.max(CLADE_BAR_GAP + stroke);
+    }
+    widths
+}
+
 fn nice_step(raw: f64) -> f64 {
     if !(raw.is_finite() && raw > 0.0) {
         return 1.0;
@@ -1477,12 +1876,156 @@ mod test {
                     label: "height_95%_HPD".to_string(),
                 },
                 TreeLegendEntry::Note {
-                    label: "Collapsed <".to_string(),
-                    value: "50".to_string(),
+                    label: "Collapsed".to_string(),
+                    value: "< 50".to_string(),
                 },
             ],
             ..TreeLegend::default()
         }
+    }
+
+    #[test]
+    fn test_legend_names_first_or_last() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let source = |legend: TreeLegend| {
+            let style = TreeFigureStyle {
+                legend: Some(legend),
+                ..TreeFigureStyle::default()
+            };
+            TreeFigure::new(&scene, &style).to_typst()
+        };
+        let at = |source: &str, text: &str| source.find(text).unwrap();
+        // Stacked rows share one two-column grid with the title across it.
+        let first = source(legend());
+        assert!(first.contains("grid(columns: 2, column-gutter"));
+        assert!(first.contains("grid.cell(colspan: 2, text("));
+        for (name, key) in [
+            ("\"UFboot\"", "\"≥95\""),
+            ("\"rate\"", "\"0.1\""),
+            ("\"Collapsed\"", "\"< 50\""),
+        ] {
+            assert!(at(&first, name) < at(&first, key), "{name} not first");
+        }
+        let bar_name = at(&first, "\"height_95%_HPD\"");
+        assert!(bar_name < first[bar_name..].find("rect(").unwrap() + bar_name);
+
+        let last = source(TreeLegend {
+            names: TreeLegendNames::Last,
+            ..legend()
+        });
+        for (name, key) in [
+            ("\"UFboot\"", "\"70–95\""),
+            ("\"rate\"", "\"2.5\""),
+            ("\"Collapsed\"", "\"< 50\""),
+        ] {
+            assert!(at(&last, name) > at(&last, key), "{name} not last");
+        }
+
+        let row = source(TreeLegend {
+            is_row: true,
+            ..legend()
+        });
+        assert!(row.contains("stack(dir: ltr"));
+        assert!(at(&row, "\"UFboot\"") < at(&row, "\"≥95\""));
+    }
+
+    fn marked(marks: &[CladeMark]) -> TreeScene {
+        let view = TreeView::new(parse_tree_str("(((A:1,B:1):1,C:2):1,(D:1,E:1):2);").unwrap());
+        let mut scene = TreeScene::from_view(&view, TreeScale::Length);
+        scene.add_clade_marks(&view, TreeScale::Length, marks);
+        scene
+    }
+
+    fn mark(tips: &[&str], kind: CladeMarkKind) -> CladeMark {
+        CladeMark {
+            tips: tips.iter().map(|t| t.to_string()).collect(),
+            kind,
+            color: Rgb::new(0xD9, 0x5F, 0x02),
+        }
+    }
+
+    fn label(text: &str) -> CladeMarkKind {
+        CladeMarkKind::Label {
+            text: text.to_string(),
+        }
+    }
+
+    #[test]
+    fn test_clade_marks_in_scene() {
+        let scene = marked(&[
+            mark(&["A", "B"], CladeMarkKind::Branches),
+            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["A", "B", "C"], label("Clade X")),
+            mark(&["A", "Z"], CladeMarkKind::Box),
+        ]);
+        // A, B, and their stem; one connector joining them.
+        assert_eq!(scene.highlights.len(), 1);
+        assert_eq!(scene.highlights[0].branches.len(), 3);
+        assert_eq!(scene.highlights[0].connectors.len(), 1);
+        // Tips not in the tree leave the mark out.
+        assert_eq!(scene.clade_boxes.len(), 1);
+        assert_eq!(
+            (scene.clade_boxes[0].top_y, scene.clade_boxes[0].bottom_y),
+            (3.0, 4.0)
+        );
+        assert_eq!(scene.clade_bars.len(), 1);
+        let bar = &scene.clade_bars[0];
+        assert_eq!((bar.top_y, bar.bottom_y, bar.column), (0.0, 2.0, 0));
+    }
+
+    #[test]
+    fn test_clade_bar_columns() {
+        let scene = marked(&[
+            mark(&["A", "B", "C"], label("Outer")),
+            mark(&["A", "B"], label("Inner")),
+            mark(&["D", "E"], label("Other")),
+        ]);
+        let column = |text: &str| {
+            scene
+                .clade_bars
+                .iter()
+                .find(|b| b.label == text)
+                .unwrap()
+                .column
+        };
+        assert_eq!(column("Inner"), 0);
+        assert_eq!(column("Outer"), 1);
+        assert_eq!(column("Other"), 0);
+    }
+
+    #[test]
+    fn test_clade_marks_drawn() {
+        let plain = marked(&[]);
+        let scene = marked(&[
+            mark(&["A", "B"], CladeMarkKind::Branches),
+            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["A", "B", "C"], label("Clade X")),
+        ]);
+        let style = TreeFigureStyle::default();
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        assert!(source.contains("\"Clade X\""));
+        let color = Rgb::new(0xD9, 0x5F, 0x02);
+        // Highlighted lines and the bar in the mark color, the box shaded.
+        assert!(source.contains(&markup::rgb(color)));
+        assert!(source.contains(&format!(
+            "radius: 2pt, fill: {}",
+            markup::rgba(color, CLADE_BOX_OPACITY)
+        )));
+        let (w, h) = TreeFigure::new(&scene, &style).size_pt();
+        let (plain_w, plain_h) = TreeFigure::new(&plain, &style).size_pt();
+        // Bars and their labels widen the figure, past the tip names.
+        assert!(w > plain_w + text_width("Clade X", style.tip_size_pt));
+        assert_eq!(h, plain_h);
+        assert!(
+            TreeFigure::new(&scene, &style).drawn_items()
+                > TreeFigure::new(&plain, &style).drawn_items()
+        );
+        // A set width keeps its size, giving the tree less room.
+        let fit = TreeFigureStyle {
+            width_pt: Some(300.0),
+            ..TreeFigureStyle::default()
+        };
+        assert!((TreeFigure::new(&scene, &fit).size_pt().0 - 300.0).abs() < 1e-6);
     }
 
     #[test]
@@ -1505,7 +2048,7 @@ mod test {
             "\"rate\"",
             "gradient.linear(",
             "\"height_95%_HPD\"",
-            "\"Collapsed <\"",
+            "\"Collapsed\"",
             "#place(bottom + left",
         ] {
             assert!(source.contains(text), "missing {text}");
@@ -1554,6 +2097,30 @@ mod test {
 
     #[cfg(feature = "typst")]
     #[test]
+    fn test_render_clade_marks() {
+        let scene = marked(&[
+            mark(&["A", "B"], CladeMarkKind::Branches),
+            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["A", "B", "C"], label("Clade X")),
+            mark(&["A", "B"], label("")),
+        ]);
+        let mut fonts = PlotFonts::new();
+        fonts.add_system_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let style = TreeFigureStyle::default();
+        let figure = TreeFigure::new(&scene, &style);
+        for format in [PlotFormat::Pdf, PlotFormat::Svg] {
+            let bytes = figure
+                .render_bytes(&format, &fonts, TypstPdfStandard::Default, 2.0)
+                .unwrap();
+            assert!(!bytes.is_empty());
+        }
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
     fn test_render_legend() {
         let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
         let mut fonts = PlotFonts::new();
@@ -1564,16 +2131,17 @@ mod test {
         let plain = TreeFigure::new(&scene, &TreeFigureStyle::default())
             .render_bytes(&PlotFormat::Svg, &fonts, TypstPdfStandard::Default, 2.0)
             .unwrap();
-        for (is_row, background) in [
-            (false, TreeLegendBackground::Card),
-            (true, TreeLegendBackground::Outline),
-            (false, TreeLegendBackground::None),
+        for (is_row, background, names) in [
+            (false, TreeLegendBackground::Card, TreeLegendNames::First),
+            (true, TreeLegendBackground::Outline, TreeLegendNames::Last),
+            (false, TreeLegendBackground::None, TreeLegendNames::Last),
         ] {
             let style = TreeFigureStyle {
                 theme: Theme::Dark,
                 legend: Some(TreeLegend {
                     is_row,
                     background,
+                    names,
                     ..legend()
                 }),
                 ..TreeFigureStyle::default()
