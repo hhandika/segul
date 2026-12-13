@@ -83,6 +83,7 @@ Bug Fixes:
 - Automatic reading frame detection accepts the stop codon at the end of a complete coding sequence, including before a partial codon, gaps, or missing data, instead of picking another frame or failing.
 - `segul align split` now extracts merged and strided partitions in ascending alignment column order and validates site bounds against alignment length before writing output files.
 - Tree figures that would draw more than 250,000 lines, labels, and symbols, such as full figures of trees with hundreds of thousands of tips, now stop at once with an error that says how many tips of the tree fit, instead of running out of memory. Shrunken panels in composed figures merge lines first, so large trees still fit there, and the trees still open in viewers.
+- Tree figures draw square branch corners. Vertical lines used to stop at the middle of the branches they join, which left a small notch at each corner.
 - PNG figure exports too large to hold in memory, such as large trees at high resolution, now stop at once with an error that suggests PDF, SVG, or a lower resolution, instead of using many gigabytes of memory or crashing. Images are capped at 100 million pixels and 32,767 pixels per side.
 
 Performance:

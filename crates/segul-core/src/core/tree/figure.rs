@@ -694,12 +694,15 @@ impl<'a> Layout<'a> {
             return;
         }
         let width = self.style.branch_width_pt;
+        // Connectors reach half a line past their ends to fill the outer
+        // corner where they meet the flat-ended branches.
+        let cap = width / 2.0;
         for c in &self.scene.connectors {
             markup::vline(
                 out,
                 self.px(c.x),
-                self.py(c.top_y),
-                self.py(c.bottom_y),
+                self.py(c.top_y) - cap,
+                self.py(c.bottom_y) + cap,
                 width,
                 self.line,
             );
@@ -722,9 +725,10 @@ impl<'a> Layout<'a> {
     // instead of tens of thousands.
     fn emit_merged_branches(&self, out: &mut String) {
         let width = self.style.branch_width_pt;
+        let cap = width / 2.0;
         let (vertical, horizontal) = self.merged_lines();
         for (x, top, bottom) in vertical {
-            markup::vline(out, x, top, bottom, width, self.line);
+            markup::vline(out, x, top - cap, bottom + cap, width, self.line);
         }
         for (y, from, to, color) in horizontal {
             markup::hline(out, from, to, y, width, color);
@@ -1646,6 +1650,38 @@ mod test {
             TreeFigure::new(&scene, &full).size_pt(),
             TreeFigure::new(&scene, &shrunk).size_pt()
         );
+    }
+
+    #[test]
+    fn test_connectors_close_branch_corners() {
+        let scene = scene("(A:1,B:1);", TreeScale::Length);
+        let style = TreeFigureStyle {
+            branch_width_pt: 2.0,
+            ..TreeFigureStyle::default()
+        };
+        let source = TreeFigure::new(&scene, &style).to_typst_block();
+        // (dy, length) of each vertical line, and dy of each horizontal one.
+        let number = |line: &str, key: &str| -> f64 {
+            let start = line.find(key).unwrap() + key.len();
+            let end = start + line[start..].find("pt").unwrap();
+            line[start..end].parse().unwrap()
+        };
+        let vertical: Vec<(f64, f64)> = source
+            .lines()
+            .filter(|l| l.contains("angle: 90deg"))
+            .map(|l| (number(l, "dy: "), number(l, "length: ")))
+            .collect();
+        let branch_ys: Vec<f64> = source
+            .lines()
+            .filter(|l| l.contains("line(length:") && l.contains("stroke: 2.00pt"))
+            .map(|l| number(l, "dy: "))
+            .collect();
+        assert_eq!(vertical.len(), 1);
+        let (top, length) = vertical[0];
+        let first = branch_ys.iter().cloned().fold(f64::INFINITY, f64::min);
+        let last = branch_ys.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
+        assert!((top - (first - 1.0)).abs() < 1e-6);
+        assert!((top + length - (last + 1.0)).abs() < 1e-6);
     }
 
     #[test]
