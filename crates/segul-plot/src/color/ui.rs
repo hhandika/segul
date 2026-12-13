@@ -6,7 +6,7 @@
 //! SC 1.4.11 does not cover them because the axes carry the scale.
 use serde::{Deserialize, Serialize};
 
-use super::{NON_TEXT, Rgb, Theme, ensure_contrast};
+use super::{AA_TEXT, NON_TEXT, Rgb, Theme, ensure_contrast};
 
 /// Pass, warn, and fail colors for quality summaries, plus highlights.
 ///
@@ -67,6 +67,23 @@ impl ChartTokens {
         }
     }
 
+    /// Tokens on `background`, with text and lines from the theme that
+    /// reads on it, adjusted to keep their contrast. None keeps the
+    /// `theme` background.
+    pub fn with_background(theme: &Theme, background: Option<Rgb>) -> Self {
+        let Some(background) = background else {
+            return Self::new(theme);
+        };
+        let base = Self::new(&Theme::for_background(background));
+        Self {
+            background,
+            text: ensure_contrast(base.text, background, AA_TEXT),
+            axis: ensure_contrast(base.axis, background, NON_TEXT),
+            legend_background: background,
+            ..base
+        }
+    }
+
     /// `color` adjusted to reach 3:1 against the background, for lines,
     /// points, and outlines. Fills can keep the original color.
     pub fn line(&self, color: Rgb) -> Rgb {
@@ -94,6 +111,25 @@ mod test {
             assert!(contrast_ratio(tokens.axis, tokens.background) >= NON_TEXT);
             assert!(contrast_ratio(tokens.axis, tokens.missing) >= NON_TEXT);
         }
+    }
+
+    #[test]
+    fn test_custom_background_tokens() {
+        let cream = Rgb::new(0xF5, 0xEF, 0xE0);
+        let navy = Rgb::new(0x10, 0x20, 0x40);
+        let gray = Rgb::new(0x80, 0x80, 0x80);
+        for background in [cream, navy, gray] {
+            let tokens = ChartTokens::with_background(&Theme::Light, Some(background));
+            assert_eq!(tokens.background, background);
+            assert!(contrast_ratio(tokens.text, background) >= AA_TEXT);
+            assert!(contrast_ratio(tokens.axis, background) >= NON_TEXT);
+        }
+        let navy = ChartTokens::with_background(&Theme::Light, Some(navy));
+        assert_eq!(navy.grid, ChartTokens::new(&Theme::Dark).grid);
+        assert_eq!(
+            ChartTokens::with_background(&Theme::Dark, None),
+            ChartTokens::new(&Theme::Dark)
+        );
     }
 
     #[test]

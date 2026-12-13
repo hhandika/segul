@@ -552,6 +552,9 @@ impl Default for TreeLegend {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeFigureStyle {
     pub theme: Theme,
+    /// Figure background; none uses the theme's. Text and lines follow it
+    /// to stay readable.
+    pub background: Option<Rgb>,
     /// Font family; none uses common system fonts.
     pub font_family: Option<String>,
     pub title: Option<String>,
@@ -605,6 +608,7 @@ impl Default for TreeFigureStyle {
     fn default() -> Self {
         Self {
             theme: Theme::Light,
+            background: None,
             font_family: None,
             title: None,
             tree_width_pt: 360.0,
@@ -650,7 +654,7 @@ impl<'a> TreeFigure<'a> {
 
     /// Self-contained Typst source on a page that fits the figure.
     pub fn to_typst(&self) -> String {
-        let tokens = ChartTokens::new(&self.style.theme);
+        let tokens = ChartTokens::with_background(&self.style.theme, self.style.background);
         let mut out = String::with_capacity(256 + self.scene.row_count * 400);
         markup::auto_page_rule(&mut out, 0.0, tokens.background);
         markup::text_rule(
@@ -741,6 +745,7 @@ impl<'a> TreeFigure<'a> {
         let options = TypstOptions {
             mode: TypstDocumentMode::Standalone,
             theme: self.style.theme,
+            background: self.style.background,
             font_family: self
                 .style
                 .font_family
@@ -815,7 +820,7 @@ struct Layout<'a> {
 
 impl<'a> Layout<'a> {
     fn new(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
-        let tokens = ChartTokens::new(&style.theme);
+        let tokens = ChartTokens::with_background(&style.theme, style.background);
         let line = style.branch_color.unwrap_or(tokens.text);
         let margin = style.margin_pt.max(0.0);
         let title_h = match &style.title {
@@ -2372,6 +2377,22 @@ mod test {
             line[start..end].parse::<f64>().unwrap()
         };
         assert!(boxed(CladeMarkAlign::Clade) < boxed(CladeMarkAlign::Tree));
+    }
+
+    #[test]
+    fn test_custom_background() {
+        let scene = marked(&[]);
+        let navy = Rgb::new(0x10, 0x20, 0x40);
+        let style = TreeFigureStyle {
+            background: Some(navy),
+            ..TreeFigureStyle::default()
+        };
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        // The page and block take the color; text turns light to read on it.
+        assert!(source.contains(&format!("fill: {}", markup::rgb(navy))));
+        let dark = ChartTokens::with_background(&Theme::Light, Some(navy));
+        assert!(source.contains(&markup::rgb(dark.text)));
+        assert!(!source.contains(&markup::rgb(ChartTokens::new(&Theme::Light).background)));
     }
 
     #[test]

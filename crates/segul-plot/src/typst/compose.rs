@@ -25,8 +25,8 @@ use std::path::{Path, PathBuf};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::color::Theme;
 use crate::color::ui::ChartTokens;
+use crate::color::{Rgb, Theme};
 #[cfg(feature = "typst")]
 use crate::fonts::PlotFonts;
 #[cfg(feature = "typst")]
@@ -132,6 +132,9 @@ pub struct CompositionLayout {
     pub label_size_pt: f64,
     pub caption_size_pt: f64,
     pub theme: Theme,
+    /// Page background; none uses the theme's. Text and lines follow it to
+    /// stay readable.
+    pub background: Option<Rgb>,
     /// Font family; none uses the fonts the compiler is given.
     pub font_family: Option<String>,
 }
@@ -149,6 +152,7 @@ impl Default for CompositionLayout {
             label_size_pt: 10.0,
             caption_size_pt: 8.0,
             theme: Theme::Light,
+            background: None,
             font_family: None,
         }
     }
@@ -553,6 +557,7 @@ impl Composition {
         let options = TypstOptions {
             mode: TypstDocumentMode::Standalone,
             theme: self.layout.theme,
+            background: self.layout.background,
             font_family: family,
             pdf_standard,
             ..TypstOptions::default()
@@ -564,7 +569,7 @@ impl Composition {
         self.validate()?;
         let boxes = self.panel_boxes()?;
         let layout = &self.layout;
-        let tokens = ChartTokens::new(&layout.theme);
+        let tokens = ChartTokens::with_background(&layout.theme, layout.background);
         let (page_w, page_h) = layout.page_size_pt();
         let margin = layout.margin_mm.max(0.0) * PT_PER_MM;
         let mut out = String::with_capacity(8192);
@@ -577,6 +582,7 @@ impl Composition {
         );
         let options = TypstOptions {
             theme: layout.theme,
+            background: layout.background,
             font_family: family.map(str::to_string),
             ..TypstOptions::default()
         };

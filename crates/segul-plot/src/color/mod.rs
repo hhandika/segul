@@ -153,6 +153,18 @@ impl Theme {
         &[Self::Light, Self::Dark]
     }
 
+    /// The theme whose text reads best on `background`: light for pale
+    /// backgrounds, dark for deep ones.
+    pub fn for_background(background: Rgb) -> Self {
+        let black = contrast_ratio(background, Rgb::new(0, 0, 0));
+        let white = contrast_ratio(background, Rgb::new(0xFF, 0xFF, 0xFF));
+        if black >= white {
+            Self::Light
+        } else {
+            Self::Dark
+        }
+    }
+
     /// Pick the light or dark color from a `[light, dark]` `0xRRGGBB` pair.
     pub fn pick(&self, pair: [u32; 2]) -> Rgb {
         match self {

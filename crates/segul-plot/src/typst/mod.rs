@@ -17,7 +17,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::color::Theme;
+use crate::color::{Rgb, Theme};
 #[cfg(feature = "typst")]
 use crate::fonts::PlotFonts;
 #[cfg(feature = "typst")]
@@ -54,6 +54,10 @@ pub enum TypstPdfStandard {
 pub struct TypstOptions {
     pub mode: TypstDocumentMode,
     pub theme: Theme,
+    /// Page and chart background; none uses the theme's. Text and lines
+    /// follow it to stay readable.
+    #[serde(default)]
+    pub background: Option<Rgb>,
     /// Explicit font family name to emit in `#set text(font: ...)`.
     pub font_family: Option<String>,
     /// Override chart width in Typst points (`pt`). Defaults to `style.width * 0.75`.
@@ -73,6 +77,7 @@ impl Default for TypstOptions {
         Self {
             mode: TypstDocumentMode::Standalone,
             theme: Theme::Light,
+            background: None,
             font_family: None,
             width_pt: None,
             height_pt: None,

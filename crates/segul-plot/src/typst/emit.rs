@@ -19,7 +19,7 @@ use crate::typst::{TypstDocumentMode, TypstFigure, TypstOptions, TypstPageLayout
 
 /// Emit Typst source for a single chart.
 pub(crate) fn emit_chart(spec: &PlotSpec, options: &TypstOptions) -> String {
-    let tokens = ChartTokens::new(&options.theme);
+    let tokens = ChartTokens::with_background(&options.theme, options.background);
     let width_pt = options
         .width_pt
         .unwrap_or(f64::from(spec.style.width) * PX_TO_PT)
@@ -59,7 +59,7 @@ pub(crate) fn emit_document(
     options: &TypstOptions,
     layout: &TypstPageLayout,
 ) -> String {
-    let tokens = ChartTokens::new(&options.theme);
+    let tokens = ChartTokens::with_background(&options.theme, options.background);
     let cols = layout.columns.max(1);
     let mut out = String::with_capacity(8192);
 
