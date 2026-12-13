@@ -382,6 +382,49 @@ impl<'a> TypstDocument<'a> {
     }
 }
 
+/// Most pixels a PNG export may hold, about 400 MB in memory.
+pub const MAX_PNG_PIXELS: u64 = 100_000_000;
+/// Longest side of a PNG export in pixels; the rasterizer draws larger
+/// images incorrectly.
+pub const MAX_PNG_SIDE: u64 = 32_767;
+
+/// Pixel width and height of a PNG of a `width_pt` by `height_pt` page at
+/// `png_scale`, as the Typst compiler renders it.
+pub fn png_size(width_pt: f64, height_pt: f64, png_scale: f32) -> (u64, u64) {
+    let pixel_per_pt = png_pixel_per_pt(png_scale);
+    let side = |pt: f64| (pt.max(0.0) * pixel_per_pt).round().max(1.0) as u64;
+    (side(width_pt), side(height_pt))
+}
+
+/// Fails when a `width_px` by `height_px` PNG is over [`MAX_PNG_PIXELS`] or
+/// [`MAX_PNG_SIDE`], before any memory is used for it.
+pub fn check_png_size(width_px: u64, height_px: u64) -> Result<()> {
+    let too_many = width_px.saturating_mul(height_px) > MAX_PNG_PIXELS;
+    if too_many || width_px.max(height_px) > MAX_PNG_SIDE {
+        bail!(
+            "Figure too large for PNG at this resolution ({width_px} × {height_px} px). \
+             Use PDF or SVG, or a lower resolution"
+        );
+    }
+    Ok(())
+}
+
+/// Fails when a PNG of a `width_pt` by `height_pt` page at `png_scale` is
+/// too large. See [`check_png_size`].
+pub fn check_png_page(width_pt: f64, height_pt: f64, png_scale: f32) -> Result<()> {
+    let (width_px, height_px) = png_size(width_pt, height_pt, png_scale);
+    check_png_size(width_px, height_px)
+}
+
+pub(crate) fn png_pixel_per_pt(png_scale: f32) -> f64 {
+    let scale = if png_scale.is_finite() && png_scale > 0.0 {
+        png_scale
+    } else {
+        1.0
+    };
+    f64::from(scale) / crate::layout::PX_TO_PT
+}
+
 /// Compile arbitrary Typst source to PDF using `fonts` and PDF options from `options`.
 #[cfg(feature = "typst")]
 pub fn compile_to_pdf(source: &str, fonts: &PlotFonts, options: &TypstOptions) -> Result<Vec<u8>> {

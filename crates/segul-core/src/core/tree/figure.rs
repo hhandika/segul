@@ -362,6 +362,11 @@ impl<'a> TreeFigure<'a> {
         if *format == PlotFormat::Typst {
             return Ok(self.to_typst().into_bytes());
         }
+        if *format == PlotFormat::Png {
+            // Fail before compiling, which takes long for large trees.
+            let (width_pt, height_pt) = self.size_pt();
+            segul_plot::typst::check_png_page(width_pt, height_pt, png_scale)?;
+        }
         let options = TypstOptions {
             mode: TypstDocumentMode::Standalone,
             theme: self.style.theme,
@@ -496,19 +501,7 @@ impl<'a> Layout<'a> {
     }
 
     fn emit(&self) -> String {
-        let mut body = String::with_capacity(self.scene.row_count * 400);
-        self.emit_title(&mut body);
-        if self.style.grid && self.style.axis == TreeAxisKind::Ruler {
-            self.emit_grid(&mut body);
-        }
-        self.emit_bars(&mut body);
-        self.emit_branches(&mut body);
-        self.emit_symbols(&mut body);
-        self.emit_node_labels(&mut body);
-        self.emit_tips(&mut body);
-        self.emit_axis(&mut body);
-
-        let mut out = String::with_capacity(body.len() + 128);
+        let mut out = String::with_capacity(128 + self.scene.row_count * 400);
         let _ = writeln!(
             out,
             "#block(width: {}pt, height: {}pt, fill: {}, breakable: false)[",
@@ -516,9 +509,18 @@ impl<'a> Layout<'a> {
             markup::num(self.height),
             markup::rgb(self.tokens.background)
         );
-        for line in body.lines() {
-            let _ = writeln!(out, "  {}", line);
+        // Written straight into the block, unindented, so large trees keep
+        // one copy of the source.
+        self.emit_title(&mut out);
+        if self.style.grid && self.style.axis == TreeAxisKind::Ruler {
+            self.emit_grid(&mut out);
         }
+        self.emit_bars(&mut out);
+        self.emit_branches(&mut out);
+        self.emit_symbols(&mut out);
+        self.emit_node_labels(&mut out);
+        self.emit_tips(&mut out);
+        self.emit_axis(&mut out);
         out.push_str("]\n");
         out
     }
@@ -1059,6 +1061,21 @@ mod test {
             .render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 2.0)
             .unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_render_png_too_large_fails_before_compiling() {
+        let tips: Vec<String> = (0..3000).map(|i| format!("t{i}:1")).collect();
+        let newick = format!("({});", tips.join(","));
+        let scene = scene(&newick, TreeScale::Length);
+        let style = TreeFigureStyle::default();
+        // Without fonts, compiling would fail with a different error.
+        let fonts = PlotFonts::new();
+        let err = TreeFigure::new(&scene, &style)
+            .render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 8.0)
+            .unwrap_err();
+        assert!(err.to_string().contains("too large for PNG"));
     }
 
     #[test]

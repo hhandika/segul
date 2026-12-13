@@ -16,8 +16,9 @@ use typst_render::RenderOptions;
 use typst_svg::SvgOptions;
 
 use crate::fonts::{PlotFonts, TypstFontSet};
-use crate::layout::PX_TO_PT;
-use crate::typst::{TypstOptions, TypstPdfStandard};
+use crate::typst::{
+    TypstOptions, TypstPdfStandard, check_png_page, check_png_size, png_pixel_per_pt, png_size,
+};
 
 static LIBRARY: LazyLock<LazyHash<Library>> =
     LazyLock::new(|| LazyHash::new(<Library as LibraryExt>::default()));
@@ -87,6 +88,9 @@ pub(crate) fn compile_document(
     let font_set = fonts.typst_fonts(requested_family)?;
     let world = PlotWorld::new(source, font_set);
     let warned = typst::compile::<PagedDocument>(&world);
+    // Drop memoized results so memory from large figures does not stay in
+    // long-running apps.
+    typst::comemo::evict(0);
     for warning in &warned.warnings {
         log::warn!("Typst warning: {}", format_diagnostic(&world, warning));
     }
@@ -168,6 +172,8 @@ pub(crate) fn export_svg_merged(doc: &PagedDocument, gap_pt: f64) -> String {
 }
 
 pub(crate) fn export_png_page(page: &Page, png_scale: f32) -> Result<Vec<u8>> {
+    let size = page.frame.size();
+    check_png_page(size.x.to_pt(), size.y.to_pt(), png_scale)?;
     let opts = render_options(png_scale);
     let pixmap = typst_render::render(page, &opts);
     pixmap.encode_png().context("Failed encoding PNG")
@@ -185,20 +191,34 @@ pub(crate) fn export_png_merged(
             .context("Typst compilation produced no pages")?;
         return export_png_page(page, png_scale);
     }
+    let (width_px, height_px) = merged_png_size(doc, png_scale, gap_pt);
+    // Page images stay in memory beside the merged one, so count both.
+    check_png_size(width_px, height_px.saturating_mul(2))?;
     let opts = render_options(png_scale);
     let pixmap = typst_render::render_merged(doc, &opts, Abs::pt(gap_pt.max(0.0)), None);
     pixmap.encode_png().context("Failed encoding PNG")
 }
 
+// Size of the image `typst_render::render_merged` draws.
+fn merged_png_size(doc: &PagedDocument, png_scale: f32, gap_pt: f64) -> (u64, u64) {
+    let pages: Vec<(u64, u64)> = doc
+        .pages()
+        .iter()
+        .map(|page| {
+            let size = page.frame.size();
+            png_size(size.x.to_pt(), size.y.to_pt(), png_scale)
+        })
+        .collect();
+    let gap = (gap_pt.max(0.0) * png_pixel_per_pt(png_scale)).round() as u64;
+    let width = pages.iter().map(|p| p.0).max().unwrap_or(0);
+    let height =
+        pages.iter().map(|p| p.1).sum::<u64>() + gap * pages.len().saturating_sub(1) as u64;
+    (width, height)
+}
+
 fn render_options(png_scale: f32) -> RenderOptions {
-    let scale = if png_scale.is_finite() && png_scale > 0.0 {
-        png_scale
-    } else {
-        1.0
-    };
-    let pixel_per_pt = f64::from(scale) / PX_TO_PT;
     RenderOptions {
-        pixel_per_pt: Scalar::new(pixel_per_pt),
+        pixel_per_pt: Scalar::new(png_pixel_per_pt(png_scale)),
         render_bleed: false,
     }
 }
@@ -219,7 +239,7 @@ mod test {
     use crate::spec::{BoxStats, ChartKind, HeatmapData, PlotFormat, PlotSpec, Series};
     use crate::typst::{
         TypstDocument, TypstDocumentMode, TypstExporter, TypstFigure, TypstPageLayout,
-        TypstPageSize,
+        TypstPageSize, compile_to_png,
     };
 
     fn test_fonts() -> PlotFonts {
@@ -390,6 +410,27 @@ mod test {
         let out_pdf = dir.path().join("report.pdf");
         doc.render(&out_pdf, &PlotFormat::Pdf, &fonts).unwrap();
         assert!(out_pdf.is_file());
+    }
+
+    #[test]
+    fn test_png_size_limits() {
+        // 0.75 pt per pixel at scale 1.
+        assert_eq!(png_size(75.0, 150.0, 1.0), (100, 200));
+        assert_eq!(png_size(75.0, 150.0, 4.0), (400, 800));
+        assert!(check_png_size(10_000, 10_000).is_ok());
+        assert!(check_png_size(10_000, 10_001).is_err());
+        assert!(check_png_size(100, 40_000).is_err());
+    }
+
+    #[test]
+    fn test_png_too_large_fails_without_rendering() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let source = "#set page(width: 400pt, height: 100000pt)\nTall";
+        let err = compile_to_png(source, &fonts, &TypstOptions::default(), 4.0).unwrap_err();
+        assert!(err.to_string().contains("too large for PNG"));
     }
 
     #[test]

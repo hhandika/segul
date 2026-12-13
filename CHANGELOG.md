@@ -82,14 +82,17 @@ Bug Fixes:
 - Long contig charts are labeled ">750 bp" and so on, matching the counts of contigs longer than each length.
 - Automatic reading frame detection accepts the stop codon at the end of a complete coding sequence, including before a partial codon, gaps, or missing data, instead of picking another frame or failing.
 - `segul align split` now extracts merged and strided partitions in ascending alignment column order and validates site bounds against alignment length before writing output files.
+- PNG figure exports too large to hold in memory, such as large trees at high resolution, now stop at once with an error that suggests PDF, SVG, or a lower resolution, instead of using many gigabytes of memory or crashing. Images are capped at 100 million pixels and 32,767 pixels per side.
 
 Performance:
 
 - Sequence parsing, writing, concatenation, splitting, trimming, translation, and alignment/contig summaries now operate on contiguous raw bytes instead of per-sequence `String`s, reducing memory usage and speeding up large and multi-locus runs.
 - `segul sequence id --map` reads only taxon IDs instead of loading full sequence data.
+- Typst figure exports release the compiler's cached results after each figure, so apps that export many figures, such as SEGUI, no longer keep growing in memory. Tree figures also keep one copy of their Typst source while drawing.
 
 Library Changes:
 
+- `segul_plot::typst` adds `png_size`, `check_png_size`, `check_png_page`, `MAX_PNG_PIXELS`, and `MAX_PNG_SIDE` to estimate a PNG's pixel size and check it before rendering.
 - New `segul_core::core::tree::figure` draws trees as publication figures. Fill a `TreeScene` with what to draw, or build one from a `TreeView` with `TreeScene::from_view`, then write Typst source with `TreeFigure`, or compile it to PDF, SVG, or PNG with the new `typst` feature.
 - New `typst` feature in `segul-core` compiles charts and tree figures with the embedded Typst compiler without the `plotters` renderer, and makes the chart presets and `plot::typst` available on their own.
 - New `segul_plot::typst::compose` lays out charts and other Typst blocks over one or more pages. Each page is a grid; panels can span columns and rows, get `(a)`, `(b)`, ... labels that count across pages, and an optional caption. `Composition` writes Typst source or compiles to a multi-page PDF, or one SVG or PNG per page, and `panel_boxes` gives each panel's position on its page.
