@@ -172,20 +172,37 @@ pub enum CladeMarkKind {
     /// Branches of the clade in the mark color.
     Branches,
     /// A shaded box behind the clade, from its node to `reach`, with
-    /// corners rounded by `radius` percent of half its shorter side.
+    /// corners rounded by `radius` percent of half its shorter side. A box
+    /// past the names ends where `align_to` says.
     Box {
         #[serde(default)]
         reach: CladeBoxReach,
         #[serde(default)]
         radius: u8,
+        #[serde(default)]
+        align_to: CladeMarkAlign,
     },
     /// One vertical bar beside the tip names, from the first to the last
-    /// row of the marked tips, with `text` placed by `align`.
+    /// row of the marked tips, with `text` placed by `align`. The bar sits
+    /// past the names `align_to` says.
     Label {
         text: String,
         #[serde(default)]
         align: CladeLabelAlign,
+        #[serde(default)]
+        align_to: CladeMarkAlign,
     },
+}
+
+/// Which tip names a clade bar, or a box past the names, lines up after.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CladeMarkAlign {
+    /// The longest tip name of the whole tree, so marks line up.
+    Tree,
+    /// The longest tip name of the marked rows.
+    #[default]
+    Clade,
 }
 
 /// How far right a clade box reaches.
@@ -237,6 +254,7 @@ impl CladeMark {
         ids: &[NodeId],
         text: String,
         align: CladeLabelAlign,
+        align_to: CladeMarkAlign,
         color: Rgb,
     ) -> Self {
         let mut seen = ahash::AHashSet::new();
@@ -247,7 +265,11 @@ impl CladeMark {
             .collect();
         Self {
             tips,
-            kind: CladeMarkKind::Label { text, align },
+            kind: CladeMarkKind::Label {
+                text,
+                align,
+                align_to,
+            },
             color,
         }
     }
@@ -486,6 +508,7 @@ mod test {
             CladeMarkKind::Box {
                 reach: CladeBoxReach::Tips,
                 radius: 30,
+                align_to: CladeMarkAlign::Clade,
             },
             Rgb::new(1, 2, 3),
         );
@@ -506,12 +529,14 @@ mod test {
             kind: CladeMarkKind::Label {
                 text: "Clade A".to_string(),
                 align: CladeLabelAlign::Top,
+                align_to: CladeMarkAlign::Tree,
             },
             color: Rgb::new(0, 0, 0),
         };
         let json = serde_json::to_string(&mark).unwrap();
         assert!(json.contains("\"kind\":\"label\""));
         assert!(json.contains("\"align\":\"top\""));
+        assert!(json.contains("\"align_to\":\"tree\""));
         assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), mark);
         assert!(mark.is_label());
         // Settings without the newer fields read as before.
@@ -524,6 +549,7 @@ mod test {
             CladeMarkKind::Label {
                 text: "X".to_string(),
                 align: CladeLabelAlign::Center,
+                align_to: CladeMarkAlign::Clade,
             }
         );
         let old: CladeMark =
@@ -534,6 +560,7 @@ mod test {
             CladeMarkKind::Box {
                 reach: CladeBoxReach::Names,
                 radius: 0,
+                align_to: CladeMarkAlign::Clade,
             }
         );
     }
@@ -547,6 +574,7 @@ mod test {
             &ids,
             "Both".to_string(),
             CladeLabelAlign::Bottom,
+            CladeMarkAlign::Clade,
             Rgb::new(0, 0, 0),
         );
         assert_eq!(mark.tips, ["C", "D", "E", "F"]);

@@ -42,7 +42,9 @@ use segul_plot::{
     typst::{TypstDocumentMode, TypstOptions, TypstPdfStandard},
 };
 
-use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMark, CladeMarkKind};
+use crate::core::tree::recipe::{
+    CladeBoxReach, CladeLabelAlign, CladeMark, CladeMarkAlign, CladeMarkKind,
+};
 use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
 use crate::parser::tree::NodeId;
 
@@ -152,6 +154,8 @@ pub struct SceneCladeBox {
     pub reach: CladeBoxReach,
     /// Corner rounding, in percent of half the box's shorter side.
     pub radius: u8,
+    /// Which names a box past the names ends after.
+    pub align_to: CladeMarkAlign,
 }
 
 /// Branches and connectors of a clade drawn again over the tree in `color`.
@@ -169,6 +173,8 @@ pub struct SceneCladeBar {
     pub bottom_y: f64,
     pub label: String,
     pub align: CladeLabelAlign,
+    /// Which names the bar lines up after.
+    pub align_to: CladeMarkAlign,
     pub color: Rgb,
     /// Column counted outward from the tip names, so nested or overlapping
     /// clades get bars side by side.
@@ -373,7 +379,11 @@ impl TreeScene {
         for place in placed {
             let mark = &marks[place.index];
             match &mark.kind {
-                CladeMarkKind::Box { reach, radius } => self.clade_boxes.push(SceneCladeBox {
+                CladeMarkKind::Box {
+                    reach,
+                    radius,
+                    align_to,
+                } => self.clade_boxes.push(SceneCladeBox {
                     x: place.x,
                     tips_x: place.tips_x,
                     top_y: place.top_y,
@@ -381,12 +391,18 @@ impl TreeScene {
                     color: mark.color,
                     reach: *reach,
                     radius: *radius,
+                    align_to: *align_to,
                 }),
-                CladeMarkKind::Label { text, align } => self.clade_bars.push(SceneCladeBar {
+                CladeMarkKind::Label {
+                    text,
+                    align,
+                    align_to,
+                } => self.clade_bars.push(SceneCladeBar {
                     top_y: place.top_y,
                     bottom_y: place.bottom_y,
                     label: text.clone(),
                     align: *align,
+                    align_to: *align_to,
                     color: mark.color,
                     column: place.column,
                 }),
@@ -789,10 +805,10 @@ struct Layout<'a> {
     per_unit: f64,
     tree_width: f64,
     label_x: f64,
-    // Room for tip names after `label_x`.
-    label_w: f64,
-    // Left edge of each clade bar column.
-    bar_columns: Vec<f64>,
+    // Right end of the tip names of the whole tree, as drawn.
+    names_end: f64,
+    // Left edge of each clade bar, in the order of `scene.clade_bars`.
+    bar_xs: Vec<f64>,
     width: f64,
     height: f64,
 }
@@ -844,16 +860,9 @@ impl<'a> Layout<'a> {
                     }
             }
         };
-        let mut bar_columns = Vec::with_capacity(bar_widths.len());
-        let mut bar_x = label_x + label_w;
-        for w in &bar_widths {
-            bar_columns.push(bar_x + CLADE_BAR_GAP);
-            bar_x += w;
-        }
-        let width = bar_x + margin;
         let height =
             top + scene.row_count as f64 * style.row_pt - style.row_pt * 0.5 + axis_h + margin;
-        Self {
+        let mut layout = Self {
             scene,
             style,
             tokens,
@@ -864,11 +873,112 @@ impl<'a> Layout<'a> {
             per_unit,
             tree_width,
             label_x,
-            label_w,
-            bar_columns,
-            width,
+            names_end: left + tree_width,
+            bar_xs: Vec::new(),
+            width: 0.0,
             height,
+        };
+        layout.names_end = layout.name_end(f64::NEG_INFINITY, f64::INFINITY);
+        layout.bar_xs = layout.place_bars(&bar_widths);
+        let stroke = clade_bar_stroke(style);
+        let bars_right = scene
+            .clade_bars
+            .iter()
+            .zip(&layout.bar_xs)
+            .map(|(bar, x)| {
+                let label = if bar.label.is_empty() {
+                    0.0
+                } else {
+                    LABEL_GAP + text_width(&bar.label, style.tip_size_pt) + 2.0
+                };
+                x + stroke + label
+            })
+            .fold(f64::NEG_INFINITY, f64::max);
+        // Fitted figures end at the content; set widths never shrink.
+        let content = layout
+            .names_end
+            .max(bars_right)
+            .max(left + tree_width + LABEL_GAP)
+            + margin;
+        layout.width = match style.width_pt {
+            Some(total) => total.max(content),
+            None => content,
+        };
+        layout
+    }
+
+    // Right end of the drawn tip names on rows `top_y` to `bottom_y`, or of
+    // the tips without names. Text widths are estimated, so a little room
+    // is left after them.
+    fn name_end(&self, top_y: f64, bottom_y: f64) -> f64 {
+        let row = self.style.row_pt;
+        // Names hidden in a shrunk figure keep their room, so the size does
+        // not depend on the scale it is shown at.
+        let shows_names = self.style.show_tip_names;
+        let size = self.style.tip_size_pt;
+        let mut end = f64::NEG_INFINITY;
+        for tip in &self.scene.tips {
+            if tip.y < top_y || tip.y > bottom_y {
+                continue;
+            }
+            let x = self.px(tip.x);
+            let tip_end = if tip.folded_tips.is_some() {
+                let wedge = x + row / 3.0 * 1.5;
+                if shows_names {
+                    wedge + LABEL_GAP + text_width(&tip_display(tip), size)
+                } else {
+                    wedge
+                }
+            } else if !shows_names {
+                x
+            } else {
+                let start = if self.style.align_tips {
+                    self.label_x
+                } else {
+                    x + LABEL_GAP
+                };
+                start + text_width(&tip_display(tip), size)
+            };
+            end = end.max(tip_end);
         }
+        if end.is_finite() {
+            end + row * 0.25
+        } else {
+            self.left + self.tree_width
+        }
+    }
+
+    // Left edge of each clade bar: after the names its alignment names,
+    // pushed out past bars of lower columns on overlapping rows so bars
+    // never cross, then past the lower columns themselves.
+    fn place_bars(&self, widths: &[f64]) -> Vec<f64> {
+        let bars = &self.scene.clade_bars;
+        let mut order: Vec<usize> = (0..bars.len()).collect();
+        order.sort_by_key(|&i| bars[i].column);
+        let mut anchors = vec![0.0; bars.len()];
+        for (n, &i) in order.iter().enumerate() {
+            let bar = &bars[i];
+            let mut anchor = match bar.align_to {
+                CladeMarkAlign::Tree => self.names_end,
+                CladeMarkAlign::Clade => self.name_end(bar.top_y, bar.bottom_y),
+            };
+            for &j in &order[..n] {
+                let lower = &bars[j];
+                let overlaps = lower.column < bar.column
+                    && !(lower.bottom_y < bar.top_y || lower.top_y > bar.bottom_y);
+                if overlaps {
+                    anchor = anchor.max(anchors[j]);
+                }
+            }
+            anchors[i] = anchor;
+        }
+        bars.iter()
+            .zip(anchors)
+            .map(|(bar, anchor)| {
+                let below: f64 = widths.iter().take(bar.column).sum();
+                anchor + below + CLADE_BAR_GAP
+            })
+            .collect()
     }
 
     fn emit(&self) -> String {
@@ -953,14 +1063,16 @@ impl<'a> Layout<'a> {
 
     fn emit_clade_boxes(&self, out: &mut String) {
         let row = self.style.row_pt;
-        let names_right = self.label_x + self.label_w;
         // Padding around the node and the tips, so both sit inside.
         let pad = row * 0.35;
         for clade in &self.scene.clade_boxes {
             let x = self.px(clade.x) - pad;
-            let right = match clade.reach {
-                CladeBoxReach::Tips => self.px(clade.tips_x) + pad,
-                CladeBoxReach::Names => names_right,
+            let right = match (clade.reach, clade.align_to) {
+                (CladeBoxReach::Tips, _) => self.px(clade.tips_x) + pad,
+                (CladeBoxReach::Names, CladeMarkAlign::Tree) => self.names_end,
+                (CladeBoxReach::Names, CladeMarkAlign::Clade) => {
+                    self.name_end(clade.top_y, clade.bottom_y)
+                }
             };
             let y = self.py(clade.top_y) - row * 0.5;
             let width = (right - x).max(0.0);
@@ -1014,10 +1126,7 @@ impl<'a> Layout<'a> {
         let stroke = clade_bar_stroke(self.style);
         let size = self.style.tip_size_pt;
         let shows_text = self.shows_text(size);
-        for bar in &self.scene.clade_bars {
-            let Some(&x) = self.bar_columns.get(bar.column) else {
-                continue;
-            };
+        for (bar, &x) in self.scene.clade_bars.iter().zip(&self.bar_xs) {
             // Inset from the row edges so bars of adjacent clades stay apart.
             let top = self.py(bar.top_y) - row * 0.4;
             let bottom = self.py(bar.bottom_y) + row * 0.4;
@@ -2047,6 +2156,7 @@ mod test {
         CladeMarkKind::Label {
             text: text.to_string(),
             align: CladeLabelAlign::Center,
+            align_to: CladeMarkAlign::Clade,
         }
     }
 
@@ -2054,6 +2164,7 @@ mod test {
         CladeMarkKind::Box {
             reach: CladeBoxReach::Names,
             radius: 0,
+            align_to: CladeMarkAlign::Clade,
         }
     }
 
@@ -2087,6 +2198,7 @@ mod test {
             CladeMarkKind::Box {
                 reach: CladeBoxReach::Tips,
                 radius: 50,
+                align_to: CladeMarkAlign::Clade,
             },
         )]);
         let clade = &scene.clade_boxes[0];
@@ -2141,6 +2253,7 @@ mod test {
                 CladeMarkKind::Label {
                     text: "Clade X".to_string(),
                     align,
+                    align_to: CladeMarkAlign::Clade,
                 },
             )]);
             let source = TreeFigure::new(&scene, &style).to_typst();
@@ -2159,6 +2272,106 @@ mod test {
             label_y(CladeLabelAlign::Bottom),
         );
         assert!(top < center && center < bottom);
+    }
+
+    // Tips at unequal depths: the short-branch tip has the longest name.
+    fn uneven(marks: &[CladeMark]) -> TreeScene {
+        let view = TreeView::new(
+            parse_tree_str("((A:5,B:5):1,(A_much_longer_tip_name_here_x:3,D:3):1);").unwrap(),
+        );
+        let mut scene = TreeScene::from_view(&view, TreeScale::Length);
+        scene.add_clade_marks(&view, TreeScale::Length, marks);
+        scene
+    }
+
+    fn bar_x(scene: &TreeScene, text: &str) -> f64 {
+        let style = TreeFigureStyle::default();
+        let layout = Layout::new(scene, &style);
+        let i = scene
+            .clade_bars
+            .iter()
+            .position(|b| b.label == text)
+            .unwrap();
+        layout.bar_xs[i]
+    }
+
+    fn label_to(text: &str, align_to: CladeMarkAlign) -> CladeMarkKind {
+        CladeMarkKind::Label {
+            text: text.to_string(),
+            align: CladeLabelAlign::Center,
+            align_to,
+        }
+    }
+
+    #[test]
+    fn test_clade_bar_align_to() {
+        let clade = uneven(&[mark(&["A", "B"], label_to("AB", CladeMarkAlign::Clade))]);
+        let tree = uneven(&[mark(&["A", "B"], label_to("AB", CladeMarkAlign::Tree))]);
+        // The clade's own short names end left of the long name below.
+        assert!(bar_x(&clade, "AB") < bar_x(&tree, "AB"));
+        let style = TreeFigureStyle::default();
+        let layout = Layout::new(&clade, &style);
+        assert!(bar_x(&clade, "AB") > layout.px(6.0));
+        // A bar on the long-named clade sits past that name either way.
+        let other = uneven(&[mark(
+            &["A_much_longer_tip_name_here_x", "D"],
+            label_to("CD", CladeMarkAlign::Clade),
+        )]);
+        let layout = Layout::new(&other, &style);
+        assert!((bar_x(&other, "CD") - layout.names_end - CLADE_BAR_GAP).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_overlapping_bars_never_cross() {
+        // The outer bar's clade names end left of the inner's, yet it sits
+        // past the inner bar.
+        let scene = marked(&[
+            mark(&["A", "B"], label_to("Inner", CladeMarkAlign::Tree)),
+            mark(&["A", "B", "C"], label_to("Outer", CladeMarkAlign::Clade)),
+        ]);
+        assert!(bar_x(&scene, "Outer") > bar_x(&scene, "Inner"));
+    }
+
+    #[test]
+    fn test_fitted_width_ends_at_content() {
+        let style = TreeFigureStyle::default();
+        let scene = uneven(&[mark(&["A", "B"], label_to("", CladeMarkAlign::Clade))]);
+        let layout = Layout::new(&scene, &style);
+        let margin = style.margin_pt;
+        // The bar ends before the long name, so the names set the width.
+        assert!((layout.width - layout.names_end - margin).abs() < 1e-9);
+        // A set width is kept.
+        let wide = TreeFigureStyle {
+            width_pt: Some(layout.width + 100.0),
+            ..TreeFigureStyle::default()
+        };
+        let set = Layout::new(&scene, &wide);
+        assert!((set.width - (layout.width + 100.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn test_clade_box_align_to() {
+        let style = TreeFigureStyle::default();
+        let boxed = |align_to| {
+            let scene = uneven(&[mark(
+                &["A", "B"],
+                CladeMarkKind::Box {
+                    reach: CladeBoxReach::Names,
+                    radius: 0,
+                    align_to,
+                },
+            )]);
+            let source = TreeFigure::new(&scene, &style).to_typst();
+            let line = source
+                .lines()
+                .find(|l| l.contains(&format!("radius: {}pt, fill", markup::num(0.0))))
+                .unwrap()
+                .to_string();
+            let start = line.find("width: ").unwrap() + 7;
+            let end = start + line[start..].find("pt").unwrap();
+            line[start..end].parse::<f64>().unwrap()
+        };
+        assert!(boxed(CladeMarkAlign::Clade) < boxed(CladeMarkAlign::Tree));
     }
 
     #[test]
