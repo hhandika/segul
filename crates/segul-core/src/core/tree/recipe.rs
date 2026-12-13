@@ -1,0 +1,355 @@
+//! Tree view state recorded by tip names, so a tree figure can be drawn again
+//! from its file, such as from a figure recipe.
+//!
+//! Node ids change whenever a tree is read or rerooted, so the state names
+//! clades by the tips below them: the outgroup of a rerooted tree, folded
+//! clades, and the order of tips down the rows.
+//!
+//! ```rust
+//! use segul_core::core::tree::recipe::TreeViewState;
+//! use segul_core::core::tree::view::TreeView;
+//! use segul_core::parser::tree::parse_tree_str;
+//!
+//! let tree = || parse_tree_str("((A:1,B:2):1,(C:1,D:1):2);").unwrap();
+//! let mut view = TreeView::new(tree());
+//! view.root_at_midpoint().unwrap();
+//! let state = TreeViewState::capture(&view);
+//!
+//! let mut again = TreeView::new(tree());
+//! state.apply(&mut again).unwrap();
+//! assert_eq!(TreeViewState::capture(&again), state);
+//! ```
+use ahash::AHashMap;
+use anyhow::{Result, bail};
+use serde::{Deserialize, Serialize};
+
+use crate::core::tree::collapse::CollapseRule;
+use crate::core::tree::view::{Ladder, TreeView};
+use crate::parser::tree::{NodeId, SupportSource, Tree};
+
+/// Where the tree is rooted.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "kebab-case")]
+pub enum TreeRooting {
+    /// As in the file.
+    #[default]
+    File,
+    /// At the middle of the longest tip-to-tip path.
+    Midpoint,
+    /// On the middle of the branch between these tips and the rest.
+    Outgroup { tips: Vec<String> },
+}
+
+/// Weak branches collapsed into polytomies.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeCollapse {
+    pub cutoff: f64,
+    /// Name of the compared support value, such as `SH-aLRT`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_name: Option<String>,
+    /// Index of the compared support value.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part_index: Option<usize>,
+}
+
+impl TreeCollapse {
+    fn from_rule(rule: &CollapseRule) -> Self {
+        Self {
+            cutoff: rule.cutoff(),
+            part_name: rule.part_name().map(str::to_string),
+            part_index: rule.part_index(),
+        }
+    }
+
+    fn rule(&self) -> CollapseRule {
+        let rule = CollapseRule::new(self.cutoff);
+        match (&self.part_name, self.part_index) {
+            (Some(name), _) => rule.with_part_name(name),
+            (None, Some(index)) => rule.with_part_index(index),
+            (None, None) => rule,
+        }
+    }
+}
+
+/// How a [`TreeView`] is rooted, collapsed, ordered, and folded.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TreeViewState {
+    pub rooting: TreeRooting,
+    /// Support source, such as `auto`, `node-label`, or an annotation key.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub support_source: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub collapse: Option<TreeCollapse>,
+    pub ladder: Ladder,
+    /// Tip names from the top row down.
+    pub tip_order: Vec<String>,
+    /// Tips of each folded clade.
+    pub folded: Vec<Vec<String>>,
+}
+
+impl TreeViewState {
+    /// Records the state of `view`.
+    pub fn capture(view: &TreeView) -> Self {
+        let rooting = if !view.is_rerooted() {
+            TreeRooting::File
+        } else if view.is_midpoint_rooted() {
+            TreeRooting::Midpoint
+        } else {
+            let tree = view.source_tree();
+            match tree.children(tree.root()).next() {
+                Some(child) => TreeRooting::Outgroup {
+                    tips: tip_names(tree, child),
+                },
+                None => TreeRooting::File,
+            }
+        };
+        let support_source = match view.support_source() {
+            SupportSource::Auto => None,
+            source => Some(source.to_string()),
+        };
+        let tree = view.tree();
+        let folded = tree
+            .preorder()
+            .filter(|&id| view.is_folded(id))
+            .map(|id| tip_names(tree, id))
+            .collect();
+        Self {
+            rooting,
+            support_source,
+            collapse: view.collapse_rule().map(TreeCollapse::from_rule),
+            ladder: view.ladder(),
+            tip_order: tip_names(tree, tree.root()),
+            folded,
+        }
+    }
+
+    /// Applies the state to `view`, a fresh view of the same tree.
+    pub fn apply(&self, view: &mut TreeView) -> Result<()> {
+        if let Some(source) = &self.support_source {
+            let source: SupportSource = source.parse().unwrap_or_default();
+            view.set_support_source(source)?;
+        }
+        match &self.rooting {
+            TreeRooting::File => {
+                view.restore_root();
+            }
+            TreeRooting::Midpoint => {
+                view.root_at_midpoint()?;
+            }
+            TreeRooting::Outgroup { tips } => {
+                let Some(node) = find_split(view.tree(), tips) else {
+                    bail!("Failed finding the outgroup in the tree");
+                };
+                view.root_on(node)?;
+            }
+        }
+        if let Some(collapse) = &self.collapse {
+            view.set_collapse(Some(collapse.rule()))?;
+        }
+        view.ladderize(self.ladder);
+        if !self.tip_order.is_empty() {
+            let orders = child_orders(view.tree(), &self.tip_order);
+            view.reorder_children(&orders);
+        }
+        view.unfold_all();
+        for tips in &self.folded {
+            if let Some(node) = find_clade(view.tree(), tips)
+                && !view.is_folded(node)
+            {
+                view.toggle_fold(node);
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Tip names below `id`, from the top row down.
+fn tip_names(tree: &Tree, id: NodeId) -> Vec<String> {
+    let mut names = Vec::new();
+    let mut stack = vec![id];
+    while let Some(node) = stack.pop() {
+        if tree.is_leaf(node) {
+            names.push(tree.label(node).unwrap_or_default().to_string());
+        } else {
+            let children: Vec<NodeId> = tree.children(node).collect();
+            stack.extend(children.into_iter().rev());
+        }
+    }
+    names
+}
+
+fn tip_ids(tree: &Tree) -> AHashMap<&str, NodeId> {
+    let mut ids = AHashMap::new();
+    for id in tree.preorder() {
+        if tree.is_leaf(id)
+            && let Some(name) = tree.label(id)
+        {
+            ids.entry(name).or_insert(id);
+        }
+    }
+    ids
+}
+
+fn leaf_count(tree: &Tree, id: NodeId) -> usize {
+    let mut count = 0;
+    let mut stack = vec![id];
+    while let Some(node) = stack.pop() {
+        if tree.is_leaf(node) {
+            count += 1;
+        } else {
+            stack.extend(tree.children(node));
+        }
+    }
+    count
+}
+
+/// The node whose tips are exactly `names`, if any.
+fn find_clade(tree: &Tree, names: &[String]) -> Option<NodeId> {
+    let ids = tip_ids(tree);
+    let tips: Option<Vec<NodeId>> = names.iter().map(|n| ids.get(n.as_str()).copied()).collect();
+    let tips = tips?;
+    let node = mrca(tree, &tips)?;
+    (leaf_count(tree, node) == tips.len()).then_some(node)
+}
+
+/// A node whose branch splits `names` from the other tips.
+fn find_split(tree: &Tree, names: &[String]) -> Option<NodeId> {
+    if let Some(node) = find_clade(tree, names) {
+        return Some(node);
+    }
+    let inside: ahash::AHashSet<&str> = names.iter().map(String::as_str).collect();
+    let rest: Vec<String> = tip_names(tree, tree.root())
+        .into_iter()
+        .filter(|n| !inside.contains(n.as_str()))
+        .collect();
+    find_clade(tree, &rest)
+}
+
+fn mrca(tree: &Tree, tips: &[NodeId]) -> Option<NodeId> {
+    let (first, rest) = tips.split_first()?;
+    let mut path = ancestors(tree, *first);
+    for &tip in rest {
+        let other = ancestors(tree, tip);
+        let shared = path.iter().zip(&other).take_while(|(a, b)| a == b).count();
+        path.truncate(shared);
+    }
+    path.last().copied()
+}
+
+// Path from the root down to `id`.
+fn ancestors(tree: &Tree, id: NodeId) -> Vec<NodeId> {
+    let mut path = vec![id];
+    let mut current = tree.parent(id);
+    while let Some(node) = current {
+        path.push(node);
+        current = tree.parent(node);
+    }
+    path.reverse();
+    path
+}
+
+/// Child orders that put tips in `order`, for nodes whose order differs.
+fn child_orders(tree: &Tree, order: &[String]) -> Vec<(NodeId, Vec<NodeId>)> {
+    let rank: AHashMap<&str, usize> = order
+        .iter()
+        .enumerate()
+        .map(|(i, n)| (n.as_str(), i))
+        .collect();
+    // Lowest rank of the tips below each node; children come after parents
+    // in preorder, so walking it backwards fills children first.
+    let preorder: Vec<NodeId> = tree.preorder().collect();
+    let mut first = vec![usize::MAX; tree.len()];
+    for &id in preorder.iter().rev() {
+        if tree.is_leaf(id) {
+            first[id.index()] = tree
+                .label(id)
+                .and_then(|n| rank.get(n).copied())
+                .unwrap_or(usize::MAX);
+        }
+        if let Some(parent) = tree.parent(id) {
+            first[parent.index()] = first[parent.index()].min(first[id.index()]);
+        }
+    }
+    preorder
+        .into_iter()
+        .filter(|&id| tree.child_count(id) > 1)
+        .filter_map(|id| {
+            let current: Vec<NodeId> = tree.children(id).collect();
+            let mut sorted = current.clone();
+            sorted.sort_by_key(|c| first[c.index()]);
+            (sorted != current).then_some((id, sorted))
+        })
+        .collect()
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use crate::parser::tree::parse_tree_str;
+
+    const NEWICK: &str = "(((A:1,B:2)90:1,(C:1,D:1)40:1):1,(E:2,F:1)80:2);";
+
+    fn view() -> TreeView {
+        TreeView::new(parse_tree_str(NEWICK).unwrap())
+    }
+
+    fn find(view: &TreeView, tips: &[&str]) -> NodeId {
+        let names: Vec<String> = tips.iter().map(|t| t.to_string()).collect();
+        find_clade(view.tree(), &names).unwrap()
+    }
+
+    #[test]
+    fn test_file_state() {
+        let state = TreeViewState::capture(&view());
+        assert_eq!(state.rooting, TreeRooting::File);
+        assert_eq!(state.tip_order, ["A", "B", "C", "D", "E", "F"]);
+        assert!(state.folded.is_empty());
+    }
+
+    #[test]
+    fn test_outgroup_round_trip() {
+        let mut live = view();
+        let node = find(&live, &["E", "F"]);
+        live.root_on(node).unwrap();
+        live.ladderize(Ladder::Increasing);
+        let clade = find(&live, &["A", "B"]);
+        live.rotate(clade);
+        let folded = find(&live, &["C", "D"]);
+        live.toggle_fold(folded);
+        let state = TreeViewState::capture(&live);
+        assert!(matches!(state.rooting, TreeRooting::Outgroup { .. }));
+
+        let mut again = view();
+        state.apply(&mut again).unwrap();
+        assert_eq!(TreeViewState::capture(&again), state);
+        let json = serde_json::to_string(&state).unwrap();
+        assert_eq!(serde_json::from_str::<TreeViewState>(&json).unwrap(), state);
+    }
+
+    #[test]
+    fn test_collapse_round_trip() {
+        let mut live = view();
+        live.set_collapse(Some(CollapseRule::new(50.0))).unwrap();
+        live.root_at_midpoint().unwrap();
+        let state = TreeViewState::capture(&live);
+        assert_eq!(state.rooting, TreeRooting::Midpoint);
+        assert_eq!(state.collapse.as_ref().unwrap().cutoff, 50.0);
+
+        let mut again = view();
+        state.apply(&mut again).unwrap();
+        assert_eq!(again.collapsed_count(), live.collapsed_count());
+        assert_eq!(TreeViewState::capture(&again), state);
+    }
+
+    #[test]
+    fn test_missing_outgroup() {
+        let state = TreeViewState {
+            rooting: TreeRooting::Outgroup {
+                tips: vec!["Z".to_string()],
+            },
+            ..TreeViewState::default()
+        };
+        assert!(state.apply(&mut view()).is_err());
+    }
+}

@@ -179,7 +179,7 @@ fn emit_document_page_rule(out: &mut String, layout: &TypstPageLayout, tokens: &
     }
 }
 
-fn emit_text_rule(out: &mut String, options: &TypstOptions, tokens: &ChartTokens) {
+pub(crate) fn emit_text_rule(out: &mut String, options: &TypstOptions, tokens: &ChartTokens) {
     let font_expr = match &options.font_family {
         Some(family) => typst_str(family),
         None => {
@@ -258,7 +258,7 @@ fn wrap_figure_cell(chart_expr: &str, caption: Option<&str>, label: Option<&str>
     out
 }
 
-fn emit_chart_block(
+pub(crate) fn emit_chart_block(
     spec: &PlotSpec,
     width_pt: f64,
     height_pt: f64,

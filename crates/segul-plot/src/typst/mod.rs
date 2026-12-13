@@ -6,8 +6,10 @@
 //! documents directly to PDF, SVG, and PNG in process.
 #[cfg(feature = "typst")]
 mod compile;
+pub mod compose;
 mod emit;
 pub mod markup;
+pub mod recipe;
 
 use std::fs;
 use std::path::Path;
@@ -413,7 +415,7 @@ pub fn compile_to_png(
         .collect()
 }
 
-fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
+pub(crate) fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
     if let Some(parent) = output.parent()
         && !parent.as_os_str().is_empty()
     {

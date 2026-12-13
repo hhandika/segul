@@ -8,6 +8,7 @@ pub mod distance;
 pub mod estimate;
 pub mod figure;
 pub mod overview;
+pub mod recipe;
 pub mod rename;
 pub mod shape;
 pub(crate) mod splits;

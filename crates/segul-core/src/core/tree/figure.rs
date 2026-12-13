@@ -30,6 +30,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use segul_plot::color::ui::ChartTokens;
 use segul_plot::color::{Colormap, Rgb, Theme};
+use segul_plot::typst::compose::PanelContent;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 #[cfg(feature = "typst")]
 use segul_plot::{
@@ -319,6 +320,24 @@ impl<'a> TreeFigure<'a> {
     /// another document.
     pub fn to_typst_block(&self) -> String {
         Layout::new(self.scene, self.style).emit()
+    }
+
+    /// Width and height of the figure in points.
+    pub fn size_pt(&self) -> (f64, f64) {
+        let layout = Layout::new(self.scene, self.style);
+        (layout.width, layout.height)
+    }
+
+    /// The figure as a panel of a composed figure. Set `width_pt` in the
+    /// style to the panel width so text keeps its size.
+    pub fn to_panel_content(&self) -> Result<PanelContent> {
+        self.check()?;
+        let (width_pt, height_pt) = self.size_pt();
+        Ok(PanelContent::Block {
+            typst: self.to_typst_block(),
+            width_pt,
+            height_pt,
+        })
     }
 
     /// Write the Typst source to `output`.
@@ -1040,5 +1059,29 @@ mod test {
             .render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 2.0)
             .unwrap();
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
+    }
+
+    #[test]
+    fn test_panel_content_size() {
+        let view = TreeView::new(parse_tree_str("((A:1,B:2):1,C:3);").unwrap());
+        let scene = TreeScene::from_view(&view, TreeScale::Length);
+        let style = TreeFigureStyle {
+            width_pt: Some(200.0),
+            ..TreeFigureStyle::default()
+        };
+        let figure = TreeFigure::new(&scene, &style);
+        let (width, height) = figure.size_pt();
+        assert!((width - 200.0).abs() < 1.0);
+        match figure.to_panel_content().unwrap() {
+            PanelContent::Block {
+                typst,
+                width_pt,
+                height_pt,
+            } => {
+                assert_eq!((width_pt, height_pt), (width, height));
+                assert!(typst.starts_with("#block("));
+            }
+            PanelContent::Chart(_) => panic!("Tree panels are blocks"),
+        }
     }
 }

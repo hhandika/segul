@@ -95,6 +95,14 @@ impl CollapseRule {
         }
     }
 
+    /// Index of the compared value, when one was given by index.
+    pub fn part_index(&self) -> Option<usize> {
+        match &self.value {
+            SupportValue::Index(index) => Some(*index),
+            _ => None,
+        }
+    }
+
     /// Index of the compared value in `parts`, and the cutoff on that
     /// value's scale. Fails when a named value is missing.
     pub fn resolve(&self, parts: &SupportParts) -> Result<(usize, f64)> {

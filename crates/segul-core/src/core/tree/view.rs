@@ -38,6 +38,7 @@ use std::sync::OnceLock;
 
 use ahash::AHashSet;
 use anyhow::{Context, Result};
+use serde::{Deserialize, Serialize};
 
 use crate::core::tree::collapse::{CollapseMap, CollapseRule, collapse_mapped};
 use crate::core::tree::estimate::rooting::{reroot_midpoint_mapped, reroot_on_branch_mapped};
@@ -64,7 +65,8 @@ pub enum TreeScale {
 }
 
 /// Order of sister clades.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Ladder {
     /// As in the file.
     #[default]
@@ -132,6 +134,8 @@ pub struct TreeView {
     file_order: Option<Vec<(NodeId, Vec<NodeId>)>>,
     // Whether a clade was rotated since the last ladderize.
     is_rotated: bool,
+    // Whether the root sits at the midpoint rather than on a chosen branch.
+    is_midpoint: bool,
     // Weak branches collapsed into polytomies, with the tree before.
     collapsed: Option<Box<Collapsed>>,
 }
@@ -219,6 +223,7 @@ impl TreeView {
             ladder: Ladder::None,
             file_order: None,
             is_rotated: false,
+            is_midpoint: false,
             collapsed: None,
         };
         view.layout_rows();
@@ -374,6 +379,12 @@ impl TreeView {
         self.original.is_some()
     }
 
+    /// Whether the view is rooted at the midpoint with
+    /// [`TreeView::root_at_midpoint`].
+    pub fn is_midpoint_rooted(&self) -> bool {
+        self.is_midpoint && self.is_rerooted()
+    }
+
     /// Root on the middle of the branch above `id`, keeping support values
     /// and annotations with their branches. Clades are unfolded. Returns the
     /// new id of `id`.
@@ -394,6 +405,7 @@ impl TreeView {
     pub fn root_at_midpoint(&mut self) -> Result<NodeId> {
         let (tree, _) = reroot_midpoint_mapped(self.source_tree())?;
         self.replace_tree(tree)?;
+        self.is_midpoint = true;
         Ok(self.tree.root())
     }
 
@@ -442,9 +454,11 @@ impl TreeView {
             None => None,
         };
         let ladder = self.ladder;
+        let is_midpoint = self.is_midpoint;
         let original = self.original.take();
         let source = self.take_source();
         self.rebuild(source, original, collapse);
+        self.is_midpoint = is_midpoint;
         self.ladderize(ladder);
         Ok(self.collapsed_count())
     }
