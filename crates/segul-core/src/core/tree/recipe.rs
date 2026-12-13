@@ -171,10 +171,42 @@ impl TreeViewState {
 pub enum CladeMarkKind {
     /// Branches of the clade in the mark color.
     Branches,
-    /// A shaded box behind the clade and its tip names.
-    Box,
-    /// A vertical bar beside the clade's tip names, with `text` after it.
-    Label { text: String },
+    /// A shaded box behind the clade, from its node to `reach`, with
+    /// corners rounded by `radius` percent of half its shorter side.
+    Box {
+        #[serde(default)]
+        reach: CladeBoxReach,
+        #[serde(default)]
+        radius: u8,
+    },
+    /// One vertical bar beside the tip names, from the first to the last
+    /// row of the marked tips, with `text` placed by `align`.
+    Label {
+        text: String,
+        #[serde(default)]
+        align: CladeLabelAlign,
+    },
+}
+
+/// How far right a clade box reaches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CladeBoxReach {
+    /// To the farthest tip of the clade, leaving the names outside.
+    Tips,
+    /// Past the tip names.
+    #[default]
+    Names,
+}
+
+/// Where a clade bar's label sits along the bar.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CladeLabelAlign {
+    Top,
+    #[default]
+    Center,
+    Bottom,
 }
 
 /// A clade highlighted or labeled in a tree figure, named by its tips so
@@ -198,10 +230,66 @@ impl CladeMark {
         }
     }
 
+    /// Labels the tips of all `ids` with one bar, from the first to the
+    /// last row they show on.
+    pub fn capture_label(
+        view: &TreeView,
+        ids: &[NodeId],
+        text: String,
+        align: CladeLabelAlign,
+        color: Rgb,
+    ) -> Self {
+        let mut seen = ahash::AHashSet::new();
+        let tips = ids
+            .iter()
+            .flat_map(|&id| tip_names(view.tree(), id))
+            .filter(|name| seen.insert(name.clone()))
+            .collect();
+        Self {
+            tips,
+            kind: CladeMarkKind::Label { text, align },
+            color,
+        }
+    }
+
     /// The node of the marked clade in the tree `view` shows, or none when
     /// its tips no longer form a clade, such as after rerooting inside it.
+    /// A label, which may span several clades, gives the common ancestor
+    /// of its tips.
     pub fn node(&self, view: &TreeView) -> Option<NodeId> {
+        if self.is_label() {
+            let ids = tip_ids(view.tree());
+            let tips: Vec<NodeId> = self
+                .tips
+                .iter()
+                .filter_map(|n| ids.get(n.as_str()).copied())
+                .collect();
+            return mrca(view.tree(), &tips);
+        }
         find_clade(view.tree(), &self.tips)
+    }
+
+    /// Heights in rows of the first and last row the marked tips show on;
+    /// a tip inside a folded clade shows on the clade's row. None when no
+    /// tip is in the tree.
+    pub fn rows(&self, view: &TreeView) -> Option<(f64, f64)> {
+        let tree = view.tree();
+        let ids = tip_ids(tree);
+        let (mut top, mut bottom) = (f64::INFINITY, f64::NEG_INFINITY);
+        for name in &self.tips {
+            let Some(&tip) = ids.get(name.as_str()) else {
+                continue;
+            };
+            let shown = ancestors(tree, tip)
+                .into_iter()
+                .find(|&id| view.is_folded(id))
+                .unwrap_or(tip);
+            if let Some(y) = view.y(shown) {
+                top = top.min(y);
+                bottom = bottom.max(y);
+            }
+        }
+        top.is_finite().then_some((top, bottom))
     }
 
     /// Whether the mark draws a bar with a label.
@@ -392,7 +480,15 @@ mod test {
     fn test_clade_mark_follows_reroot() {
         let mut live = view();
         let node = find(&live, &["C", "D"]);
-        let mark = CladeMark::capture(&live, node, CladeMarkKind::Box, Rgb::new(1, 2, 3));
+        let mark = CladeMark::capture(
+            &live,
+            node,
+            CladeMarkKind::Box {
+                reach: CladeBoxReach::Tips,
+                radius: 30,
+            },
+            Rgb::new(1, 2, 3),
+        );
         assert_eq!(mark.tips, ["C", "D"]);
         let outgroup = find(&live, &["E", "F"]);
         live.root_on(outgroup).unwrap();
@@ -409,18 +505,55 @@ mod test {
             tips: vec!["A".to_string(), "B".to_string()],
             kind: CladeMarkKind::Label {
                 text: "Clade A".to_string(),
+                align: CladeLabelAlign::Top,
             },
             color: Rgb::new(0, 0, 0),
         };
         let json = serde_json::to_string(&mark).unwrap();
         assert!(json.contains("\"kind\":\"label\""));
+        assert!(json.contains("\"align\":\"top\""));
         assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), mark);
         assert!(mark.is_label());
-        let missing = CladeMark {
-            tips: vec!["A".to_string(), "C".to_string()],
-            ..mark
-        };
-        assert!(missing.node(&view()).is_none());
+        // Settings without the newer fields read as before.
+        let old: CladeMark = serde_json::from_str(
+            r#"{"tips":["A"],"kind":"label","text":"X","color":{"r":0,"g":0,"b":0}}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            old.kind,
+            CladeMarkKind::Label {
+                text: "X".to_string(),
+                align: CladeLabelAlign::Center,
+            }
+        );
+        let old: CladeMark =
+            serde_json::from_str(r#"{"tips":["A"],"kind":"box","color":{"r":0,"g":0,"b":0}}"#)
+                .unwrap();
+        assert_eq!(
+            old.kind,
+            CladeMarkKind::Box {
+                reach: CladeBoxReach::Names,
+                radius: 0,
+            }
+        );
+    }
+
+    #[test]
+    fn test_label_capture_spans_clades() {
+        let view = view();
+        let ids = [find(&view, &["C", "D"]), find(&view, &["E", "F"])];
+        let mark = CladeMark::capture_label(
+            &view,
+            &ids,
+            "Both".to_string(),
+            CladeLabelAlign::Bottom,
+            Rgb::new(0, 0, 0),
+        );
+        assert_eq!(mark.tips, ["C", "D", "E", "F"]);
+        // Not one clade, but still placed, at their common ancestor.
+        assert!(find_clade(view.tree(), &mark.tips).is_none());
+        assert!(mark.node(&view).is_some());
+        assert!(mark.rows(&view).is_some());
     }
 
     #[test]

@@ -42,7 +42,7 @@ use segul_plot::{
     typst::{TypstDocumentMode, TypstOptions, TypstPdfStandard},
 };
 
-use crate::core::tree::recipe::{CladeMark, CladeMarkKind};
+use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMark, CladeMarkKind};
 use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
 use crate::parser::tree::NodeId;
 
@@ -140,13 +140,18 @@ pub struct SceneBar {
     pub to: f64,
 }
 
-/// Shaded box behind a clade, from its node at `x` past its tip names.
+/// Shaded box behind a clade, from its node at `x` to its farthest tip at
+/// `tips_x` or past the tip names, as `reach` says.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneCladeBox {
     pub x: f64,
+    pub tips_x: f64,
     pub top_y: f64,
     pub bottom_y: f64,
     pub color: Rgb,
+    pub reach: CladeBoxReach,
+    /// Corner rounding, in percent of half the box's shorter side.
+    pub radius: u8,
 }
 
 /// Branches and connectors of a clade drawn again over the tree in `color`.
@@ -157,12 +162,13 @@ pub struct SceneHighlight {
     pub connectors: Vec<SceneConnector>,
 }
 
-/// Vertical bar beside the tip names of a clade, with its label.
+/// Vertical bar beside the tip names of the marked tips, with its label.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneCladeBar {
     pub top_y: f64,
     pub bottom_y: f64,
     pub label: String,
+    pub align: CladeLabelAlign,
     pub color: Rgb,
     /// Column counted outward from the tip names, so nested or overlapping
     /// clades get bars side by side.
@@ -180,6 +186,8 @@ pub struct CladePlacement {
     pub nodes: Vec<NodeId>,
     /// Position of the marked node across.
     pub x: f64,
+    /// Position of the clade's farthest tip across.
+    pub tips_x: f64,
     /// Heights in rows of the clade's first and last row.
     pub top_y: f64,
     pub bottom_y: f64,
@@ -201,27 +209,40 @@ pub fn place_clade_marks(
         .enumerate()
         .filter_map(|(index, mark)| {
             let node = mark.node(view)?;
-            view.y(node)?;
-            let mut nodes = Vec::new();
-            let (mut top_y, mut bottom_y) = (f64::INFINITY, f64::NEG_INFINITY);
-            let mut stack = vec![node];
-            while let Some(id) = stack.pop() {
-                nodes.push(id);
-                if tree.is_leaf(id) || view.is_folded(id) {
-                    if let Some(y) = view.y(id) {
-                        top_y = top_y.min(y);
-                        bottom_y = bottom_y.max(y);
-                    }
-                } else {
-                    let children: Vec<NodeId> = tree.children(id).collect();
-                    stack.extend(children.into_iter().rev());
-                }
+            let (top_y, bottom_y) = mark.rows(view)?;
+            let x = view.x(node, scale);
+            if mark.is_label() {
+                return Some(CladePlacement {
+                    index,
+                    node,
+                    nodes: vec![node],
+                    x,
+                    tips_x: x,
+                    top_y,
+                    bottom_y,
+                    column: 0,
+                });
             }
-            top_y.is_finite().then(|| CladePlacement {
+            view.y(node)?;
+            // Nodes shown stop at folded clades; the farthest tip counts
+            // every node, as folded clades reach it too.
+            let mut nodes = Vec::new();
+            let mut tips_x = x;
+            let mut stack = vec![(node, true)];
+            while let Some((id, shown)) = stack.pop() {
+                if shown {
+                    nodes.push(id);
+                }
+                tips_x = tips_x.max(view.x(id, scale));
+                let shows_children = shown && !view.is_folded(id);
+                stack.extend(tree.children(id).map(|c| (c, shows_children)));
+            }
+            Some(CladePlacement {
                 index,
                 node,
                 nodes,
-                x: view.x(node, scale),
+                x,
+                tips_x,
                 top_y,
                 bottom_y,
                 column: 0,
@@ -352,16 +373,20 @@ impl TreeScene {
         for place in placed {
             let mark = &marks[place.index];
             match &mark.kind {
-                CladeMarkKind::Box => self.clade_boxes.push(SceneCladeBox {
+                CladeMarkKind::Box { reach, radius } => self.clade_boxes.push(SceneCladeBox {
                     x: place.x,
+                    tips_x: place.tips_x,
                     top_y: place.top_y,
                     bottom_y: place.bottom_y,
                     color: mark.color,
+                    reach: *reach,
+                    radius: *radius,
                 }),
-                CladeMarkKind::Label { text } => self.clade_bars.push(SceneCladeBar {
+                CladeMarkKind::Label { text, align } => self.clade_bars.push(SceneCladeBar {
                     top_y: place.top_y,
                     bottom_y: place.bottom_y,
                     label: text.clone(),
+                    align: *align,
                     color: mark.color,
                     column: place.column,
                 }),
@@ -928,18 +953,26 @@ impl<'a> Layout<'a> {
 
     fn emit_clade_boxes(&self, out: &mut String) {
         let row = self.style.row_pt;
-        let right = self.label_x + self.label_w;
+        let names_right = self.label_x + self.label_w;
+        // Padding around the node and the tips, so both sit inside.
+        let pad = row * 0.35;
         for clade in &self.scene.clade_boxes {
-            // Starts a little before the node so it sits inside the box.
-            let x = self.px(clade.x) - row * 0.35;
+            let x = self.px(clade.x) - pad;
+            let right = match clade.reach {
+                CladeBoxReach::Tips => self.px(clade.tips_x) + pad,
+                CladeBoxReach::Names => names_right,
+            };
             let y = self.py(clade.top_y) - row * 0.5;
+            let width = (right - x).max(0.0);
+            let height = (clade.bottom_y - clade.top_y) * row + row;
             let _ = writeln!(
                 out,
-                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, radius: 2pt, fill: {}, stroke: none))",
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, radius: {}pt, fill: {}, stroke: none))",
                 markup::num(x),
                 markup::num(y),
-                markup::num((right - x).max(0.0)),
-                markup::num((clade.bottom_y - clade.top_y) * row + row),
+                markup::num(width),
+                markup::num(height),
+                markup::num(clade_box_radius(width, height, clade.radius)),
                 markup::rgba(clade.color, CLADE_BOX_OPACITY)
             );
         }
@@ -1001,10 +1034,15 @@ impl<'a> Layout<'a> {
                 continue;
             }
             let h = row.max(size * 1.2);
+            let y = match bar.align {
+                CladeLabelAlign::Top => top,
+                CladeLabelAlign::Center => (top + bottom) * 0.5 - h * 0.5,
+                CladeLabelAlign::Bottom => bottom - h,
+            };
             markup::text_box(
                 out,
                 x + stroke + LABEL_GAP,
-                (top + bottom) * 0.5 - h * 0.5,
+                y,
                 text_width(&bar.label, size) + 2.0,
                 h,
                 &bar.label,
@@ -1663,6 +1701,12 @@ fn text_width(text: &str, size_pt: f64) -> f64 {
 }
 
 /// Line width of clade bars.
+/// Corner radius of a `width` by `height` box rounded by `percent` of half
+/// its shorter side.
+pub fn clade_box_radius(width: f64, height: f64, percent: u8) -> f64 {
+    width.min(height) * 0.5 * f64::from(percent.min(100)) / 100.0
+}
+
 fn clade_bar_stroke(style: &TreeFigureStyle) -> f64 {
     (style.branch_width_pt * 2.0).max(1.5)
 }
@@ -2002,6 +2046,14 @@ mod test {
     fn label(text: &str) -> CladeMarkKind {
         CladeMarkKind::Label {
             text: text.to_string(),
+            align: CladeLabelAlign::Center,
+        }
+    }
+
+    fn shaded() -> CladeMarkKind {
+        CladeMarkKind::Box {
+            reach: CladeBoxReach::Names,
+            radius: 0,
         }
     }
 
@@ -2009,9 +2061,9 @@ mod test {
     fn test_clade_marks_in_scene() {
         let scene = marked(&[
             mark(&["A", "B"], CladeMarkKind::Branches),
-            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["D", "E"], shaded()),
             mark(&["A", "B", "C"], label("Clade X")),
-            mark(&["A", "Z"], CladeMarkKind::Box),
+            mark(&["A", "Z"], shaded()),
         ]);
         // A, B, and their stem; one connector joining them.
         assert_eq!(scene.highlights.len(), 1);
@@ -2026,6 +2078,87 @@ mod test {
         assert_eq!(scene.clade_bars.len(), 1);
         let bar = &scene.clade_bars[0];
         assert_eq!((bar.top_y, bar.bottom_y, bar.column), (0.0, 2.0, 0));
+    }
+
+    #[test]
+    fn test_clade_box_reach() {
+        let scene = marked(&[mark(
+            &["D", "E"],
+            CladeMarkKind::Box {
+                reach: CladeBoxReach::Tips,
+                radius: 50,
+            },
+        )]);
+        let clade = &scene.clade_boxes[0];
+        assert_eq!((clade.x, clade.tips_x), (2.0, 3.0));
+        let style = TreeFigureStyle::default();
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        let layout = Layout::new(&scene, &style);
+        let row = style.row_pt;
+        // From the node to the farthest tip, padded, short of the names.
+        let width = layout.px(3.0) - layout.px(2.0) + row * 0.7;
+        let height = 2.0 * row;
+        assert!(source.contains(&format!(
+            "rect(width: {}pt, height: {}pt, radius: {}pt",
+            markup::num(width),
+            markup::num(height),
+            markup::num(clade_box_radius(width, height, 50))
+        )));
+        let names = TreeFigure::new(&marked(&[mark(&["D", "E"], shaded())]), &style).to_typst();
+        assert!(!names.contains(&format!("rect(width: {}pt", markup::num(width))));
+    }
+
+    #[test]
+    fn test_clade_box_radius() {
+        assert_eq!(clade_box_radius(40.0, 10.0, 0), 0.0);
+        assert_eq!(clade_box_radius(40.0, 10.0, 50), 2.5);
+        assert_eq!(clade_box_radius(40.0, 10.0, 100), 5.0);
+        assert_eq!(clade_box_radius(40.0, 10.0, 200), 5.0);
+    }
+
+    #[test]
+    fn test_label_spans_clades() {
+        // Two clades apart make one bar from the first tip to the last.
+        let scene = marked(&[mark(&["A", "B", "D", "E"], label("Both"))]);
+        assert_eq!(scene.clade_bars.len(), 1);
+        let bar = &scene.clade_bars[0];
+        assert_eq!((bar.top_y, bar.bottom_y), (0.0, 4.0));
+        // Tips missing from the tree are skipped; none at all, no bar.
+        let missing = marked(&[
+            mark(&["A", "Z"], label("Some")),
+            mark(&["Y", "Z"], label("None")),
+        ]);
+        assert_eq!(missing.clade_bars.len(), 1);
+        assert_eq!(missing.clade_bars[0].label, "Some");
+    }
+
+    #[test]
+    fn test_label_align() {
+        let style = TreeFigureStyle::default();
+        let label_y = |align: CladeLabelAlign| {
+            let scene = marked(&[mark(
+                &["A", "B", "C"],
+                CladeMarkKind::Label {
+                    text: "Clade X".to_string(),
+                    align,
+                },
+            )]);
+            let source = TreeFigure::new(&scene, &style).to_typst();
+            let line = source
+                .lines()
+                .find(|l| l.contains("\"Clade X\""))
+                .unwrap()
+                .to_string();
+            let start = line.find("dy: ").unwrap() + 4;
+            let end = start + line[start..].find("pt").unwrap();
+            line[start..end].parse::<f64>().unwrap()
+        };
+        let (top, center, bottom) = (
+            label_y(CladeLabelAlign::Top),
+            label_y(CladeLabelAlign::Center),
+            label_y(CladeLabelAlign::Bottom),
+        );
+        assert!(top < center && center < bottom);
     }
 
     #[test]
@@ -2053,7 +2186,7 @@ mod test {
         let plain = marked(&[]);
         let scene = marked(&[
             mark(&["A", "B"], CladeMarkKind::Branches),
-            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["D", "E"], shaded()),
             mark(&["A", "B", "C"], label("Clade X")),
         ]);
         let style = TreeFigureStyle::default();
@@ -2063,7 +2196,8 @@ mod test {
         // Highlighted lines and the bar in the mark color, the box shaded.
         assert!(source.contains(&markup::rgb(color)));
         assert!(source.contains(&format!(
-            "radius: 2pt, fill: {}",
+            "radius: {}pt, fill: {}",
+            markup::num(0.0),
             markup::rgba(color, CLADE_BOX_OPACITY)
         )));
         let (w, h) = TreeFigure::new(&scene, &style).size_pt();
@@ -2155,7 +2289,7 @@ mod test {
     fn test_render_clade_marks() {
         let scene = marked(&[
             mark(&["A", "B"], CladeMarkKind::Branches),
-            mark(&["D", "E"], CladeMarkKind::Box),
+            mark(&["D", "E"], shaded()),
             mark(&["A", "B", "C"], label("Clade X")),
             mark(&["A", "B"], label("")),
         ]);
