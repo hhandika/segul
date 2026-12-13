@@ -96,6 +96,7 @@ Library Changes:
 
 - `TreeFigure` adds `drawn_items` and `check_size`, and `segul_core::core::tree::figure::MAX_FIGURE_ITEMS` sets the limit.
 - `TreeFigureStyle` adds `display_scale` (default 1). Code that builds the style without `..TreeFigureStyle::default()` must set it.
+- Tree figures draw a legend when `TreeFigureStyle::legend` is set: a `TreeLegend` with support symbols, branch colors, node bars, and notes such as a collapse cutoff, in a chosen corner, stacked or in one row, on a card, an outline, or nothing. Code that builds the style without `..TreeFigureStyle::default()` must set `legend`.
 - `segul_plot::typst` adds `png_size`, `check_png_size`, `check_png_page`, `MAX_PNG_PIXELS`, and `MAX_PNG_SIDE` to estimate a PNG's pixel size and check it before rendering.
 - New `segul_core::core::tree::figure` draws trees as publication figures. Fill a `TreeScene` with what to draw, or build one from a `TreeView` with `TreeScene::from_view`, then write Typst source with `TreeFigure`, or compile it to PDF, SVG, or PNG with the new `typst` feature.
 - New `typst` feature in `segul-core` compiles charts and tree figures with the embedded Typst compiler without the `plotters` renderer, and makes the chart presets and `plot::typst` available on their own.

@@ -964,7 +964,7 @@ impl<'a> Layout<'a> {
             return;
         };
         let size = legend.size_pt;
-        if legend.entries.is_empty() || !(size > 0.0) || !self.shows_text(size) {
+        if legend.entries.is_empty() || !self.shows_text(size) {
             return;
         }
         let gap = markup::num(size * 0.4);
