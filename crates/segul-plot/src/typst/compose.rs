@@ -44,6 +44,8 @@ pub const PT_PER_MM: f64 = 72.0 / 25.4;
 const TITLE_HEIGHT_PT: f64 = 28.0;
 /// Space between a panel and its caption, in points.
 const CAPTION_GAP_PT: f64 = 3.0;
+/// Space between a panel title and the panel, in points.
+const PANEL_TITLE_GAP_PT: f64 = 2.0;
 /// Inset of panel labels from the panel corner, in points.
 const LABEL_INSET_PT: f64 = 2.0;
 /// Smallest panel side that still draws, in points.
@@ -175,6 +177,11 @@ impl CompositionLayout {
     fn caption_height_pt(&self) -> f64 {
         self.caption_size_pt.max(1.0) * 1.4 + CAPTION_GAP_PT
     }
+
+    // Panel titles use the caption size, in bold.
+    fn panel_title_height_pt(&self) -> f64 {
+        self.caption_size_pt.max(1.0) * 1.4 + PANEL_TITLE_GAP_PT
+    }
 }
 
 /// What a panel draws.
@@ -192,12 +199,15 @@ pub enum PanelContent {
     },
 }
 
-/// Cells a panel covers and its caption.
+/// Cells a panel covers, its title, and its caption.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelSlot {
     pub col_span: usize,
     pub row_span: usize,
+    /// Title above the panel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
     pub caption: Option<String>,
 }
 
@@ -206,12 +216,20 @@ impl Default for PanelSlot {
         Self {
             col_span: 1,
             row_span: 1,
+            title: None,
             caption: None,
         }
     }
 }
 
 impl PanelSlot {
+    fn title(&self) -> Option<&str> {
+        self.title
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+    }
+
     fn caption(&self) -> Option<&str> {
         self.caption
             .as_deref()
@@ -239,6 +257,11 @@ impl Panel {
     pub fn with_span(mut self, col_span: usize, row_span: usize) -> Self {
         self.slot.col_span = col_span;
         self.slot.row_span = row_span;
+        self
+    }
+
+    pub fn with_title(mut self, title: impl Into<String>) -> Self {
+        self.slot.title = Some(title.into());
         self
     }
 
@@ -342,14 +365,22 @@ pub fn panel_boxes(
         for (index, (cell, slot)) in cells.iter().zip(slots).enumerate() {
             let width = cell.col_span as f64 * col_w + (cell.col_span as f64 - 1.0) * col_gap;
             let cell_h = cell.row_span as f64 * row_h + (cell.row_span as f64 - 1.0) * row_gap;
+            let panel_title_h = if slot.title().is_some() {
+                layout.panel_title_height_pt()
+            } else {
+                0.0
+            };
             let caption_h = if slot.caption().is_some() {
                 layout.caption_height_pt()
             } else {
                 0.0
             };
-            let height = cell_h - caption_h;
+            let height = cell_h - panel_title_h - caption_h;
             if height < MIN_PANEL_PT {
-                bail!("Panel {} is too small for its caption", number + 1);
+                bail!(
+                    "Panel {} is too small for its title and caption",
+                    number + 1
+                );
             }
             boxes.push(PanelBox {
                 page,
@@ -360,7 +391,7 @@ pub fn panel_boxes(
                 col_span: cell.col_span,
                 row_span: cell.row_span,
                 x_pt: margin + cell.column as f64 * (col_w + col_gap),
-                y_pt: margin + title_h + cell.row as f64 * (row_h + row_gap),
+                y_pt: margin + title_h + cell.row as f64 * (row_h + row_gap) + panel_title_h,
                 width_pt: width,
                 cell_height_pt: cell_h,
                 height_pt: height,
@@ -664,13 +695,38 @@ fn emit_panel(
             height_pt * scale
         }
     };
+    // A title takes the row above the panel, and the label moves up into it.
+    let title = panel.slot.title();
+    let title_h = if title.is_some() {
+        layout.panel_title_height_pt()
+    } else {
+        0.0
+    };
+    if let Some(title) = title {
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, block(width: {}pt, align(center, text(size: \
+             {}pt, weight: \"bold\", fill: {}, {}))))",
+            num(b.x_pt),
+            num(b.y_pt - title_h),
+            num(b.width_pt),
+            num(layout.caption_size_pt.max(1.0)),
+            rgb(tokens.text),
+            string(title)
+        );
+    }
     if let Some(label) = label {
+        let label_y = if title.is_some() {
+            b.y_pt - title_h
+        } else {
+            b.y_pt + LABEL_INSET_PT
+        };
         let _ = writeln!(
             out,
             "#place(top + left, dx: {}pt, dy: {}pt, text(size: {}pt, weight: \"bold\", fill: \
              {}, {}))",
             num(b.x_pt + LABEL_INSET_PT),
-            num(b.y_pt + LABEL_INSET_PT),
+            num(label_y),
             num(layout.label_size_pt.max(1.0)),
             rgb(tokens.text),
             string(&label)
@@ -734,6 +790,7 @@ mod test {
         PanelSlot {
             col_span,
             row_span,
+            title: None,
             caption: None,
         }
     }
@@ -835,6 +892,51 @@ mod test {
         let with = panel_boxes(&layout, &[(grid, vec![captioned])]).unwrap();
         assert!(with[0][0].height_pt < plain[0][0].height_pt);
         assert_eq!(with[0][0].cell_height_pt, plain[0][0].cell_height_pt);
+    }
+
+    #[test]
+    fn test_panel_title_moves_content_down() {
+        let layout = CompositionLayout::default();
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let mut titled = slot(1, 1);
+        titled.title = Some("Tree".into());
+        titled.caption = Some("Caption".into());
+        let plain = panel_boxes(&layout, &[(grid, vec![slot(1, 1)])]).unwrap();
+        let with = panel_boxes(&layout, &[(grid, vec![titled])]).unwrap();
+        let (plain, with) = (&plain[0][0], &with[0][0]);
+        let title_h = layout.panel_title_height_pt();
+        assert!((with.y_pt - (plain.y_pt + title_h)).abs() < 1e-9);
+        let expected = plain.height_pt - title_h - layout.caption_height_pt();
+        assert!((with.height_pt - expected).abs() < 1e-9);
+        assert_eq!(with.cell_height_pt, plain.cell_height_pt);
+    }
+
+    #[test]
+    fn test_blank_panel_title_is_ignored() {
+        let layout = CompositionLayout::default();
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let mut blank = slot(1, 1);
+        blank.title = Some("  ".into());
+        let plain = panel_boxes(&layout, &[(grid, vec![slot(1, 1)])]).unwrap();
+        let with = panel_boxes(&layout, &[(grid, vec![blank])]).unwrap();
+        assert_eq!(with[0][0], plain[0][0]);
+    }
+
+    #[test]
+    fn test_panel_title_in_typst() {
+        let composition = Composition::new(vec![ComposedPage::new(
+            1,
+            1,
+            vec![Panel::new(PanelContent::Chart(Box::new(chart()))).with_title("Counts")],
+        )]);
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("\"Counts\""));
     }
 
     #[test]
