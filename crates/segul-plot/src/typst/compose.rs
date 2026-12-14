@@ -92,19 +92,51 @@ pub enum PanelLabels {
     Lower,
     /// `A`, `B`, ...
     Upper,
+    /// `i`, `ii`, ...
+    LowerRoman,
+    /// `I`, `II`, ...
+    UpperRoman,
 }
 
 impl PanelLabels {
     /// Label of the panel at `index`, or none.
     pub fn label(self, index: usize) -> Option<String> {
-        let letters = letters(index);
         match self {
             Self::None => None,
-            Self::LowerParen => Some(format!("({})", letters)),
-            Self::Lower => Some(letters),
-            Self::Upper => Some(letters.to_uppercase()),
+            Self::LowerParen => Some(format!("({})", letters(index))),
+            Self::Lower => Some(letters(index)),
+            Self::Upper => Some(letters(index).to_uppercase()),
+            Self::LowerRoman => Some(roman(index + 1).to_lowercase()),
+            Self::UpperRoman => Some(roman(index + 1)),
         }
     }
+}
+
+// I, II, ... in standard form; past 3999 the thousands repeat.
+fn roman(mut n: usize) -> String {
+    const NUMERALS: [(usize, &str); 13] = [
+        (1000, "M"),
+        (900, "CM"),
+        (500, "D"),
+        (400, "CD"),
+        (100, "C"),
+        (90, "XC"),
+        (50, "L"),
+        (40, "XL"),
+        (10, "X"),
+        (9, "IX"),
+        (5, "V"),
+        (4, "IV"),
+        (1, "I"),
+    ];
+    let mut out = String::new();
+    for (value, numeral) in NUMERALS {
+        while n >= value {
+            out.push_str(numeral);
+            n -= value;
+        }
+    }
+    out
 }
 
 // a..z, then aa, ab, ...
@@ -144,6 +176,8 @@ pub struct CompositionLayout {
     /// Title above the panels of the first page.
     pub title: Option<String>,
     pub panel_labels: PanelLabels,
+    /// Text after every automatic label, such as `.` for `a.`.
+    pub label_suffix: Option<String>,
     pub panel_title: PanelTitlePlacement,
     pub label_size_pt: f64,
     pub caption_size_pt: f64,
@@ -165,6 +199,7 @@ impl Default for CompositionLayout {
             row_gutter_mm: 6.0,
             title: None,
             panel_labels: PanelLabels::LowerParen,
+            label_suffix: None,
             panel_title: PanelTitlePlacement::Center,
             label_size_pt: 10.0,
             caption_size_pt: 8.0,
@@ -187,6 +222,22 @@ impl CompositionLayout {
             .as_deref()
             .map(str::trim)
             .filter(|t| !t.is_empty())
+    }
+
+    /// Label of a panel in `slot` whose automatic label is number
+    /// `number`, or none. A panel's own label is kept as typed.
+    pub fn panel_label(&self, slot: &PanelSlot, number: usize) -> Option<String> {
+        if slot.hide_label {
+            return None;
+        }
+        if let Some(label) = slot.label() {
+            return Some(label.to_string());
+        }
+        let label = self.panel_labels.label(number)?;
+        Some(match self.label_suffix.as_deref() {
+            Some(suffix) => format!("{label}{suffix}"),
+            None => label,
+        })
     }
 
     fn caption_height_pt(&self) -> f64 {
@@ -232,6 +283,10 @@ pub struct PanelSlot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub caption: Option<String>,
+    /// Label of this panel in place of the automatic one, such as `A1`.
+    /// The panel still takes its place in the count.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
     /// Leaves the panel without a label; later panels keep counting from
     /// the last labeled one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
@@ -245,12 +300,20 @@ impl Default for PanelSlot {
             row_span: 1,
             title: None,
             caption: None,
+            label: None,
             hide_label: false,
         }
     }
 }
 
 impl PanelSlot {
+    fn label(&self) -> Option<&str> {
+        self.label
+            .as_deref()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+    }
+
     fn title(&self) -> Option<&str> {
         self.title
             .as_deref()
@@ -295,6 +358,11 @@ impl Panel {
 
     pub fn with_caption(mut self, caption: impl Into<String>) -> Self {
         self.slot.caption = Some(caption.into());
+        self
+    }
+
+    pub fn with_label(mut self, label: impl Into<String>) -> Self {
+        self.slot.label = Some(label.into());
         self
     }
 
@@ -731,11 +799,7 @@ fn emit_panel(
     layout: &CompositionLayout,
     tokens: &ChartTokens,
 ) {
-    let label = if panel.slot.hide_label {
-        None
-    } else {
-        layout.panel_labels.label(b.number)
-    };
+    let label = layout.panel_label(&panel.slot, b.number);
     let _ = writeln!(out, "// Panel {}", b.index + 1);
     // Captions sit under what is drawn, so short blocks keep theirs close.
     let content_h = match &panel.content {
@@ -887,6 +951,7 @@ mod test {
             row_span,
             title: None,
             caption: None,
+            label: None,
             hide_label: false,
         }
     }
@@ -897,6 +962,58 @@ mod test {
         assert_eq!(PanelLabels::Upper.label(25).unwrap(), "Z");
         assert_eq!(PanelLabels::Lower.label(26).unwrap(), "aa");
         assert!(PanelLabels::None.label(0).is_none());
+    }
+
+    #[test]
+    fn test_roman_labels() {
+        assert_eq!(PanelLabels::UpperRoman.label(0).unwrap(), "I");
+        assert_eq!(PanelLabels::UpperRoman.label(3).unwrap(), "IV");
+        assert_eq!(PanelLabels::LowerRoman.label(8).unwrap(), "ix");
+        assert_eq!(PanelLabels::LowerRoman.label(13).unwrap(), "xiv");
+        assert_eq!(PanelLabels::UpperRoman.label(1993).unwrap(), "MCMXCIV");
+        let json = serde_json::to_string(&PanelLabels::LowerRoman).unwrap();
+        assert_eq!(json, "\"lower-roman\"");
+    }
+
+    #[test]
+    fn test_label_suffix_and_own_labels() {
+        let layout = CompositionLayout {
+            panel_labels: PanelLabels::Upper,
+            label_suffix: Some(".".into()),
+            ..CompositionLayout::default()
+        };
+        assert_eq!(layout.panel_label(&slot(1, 1), 1).unwrap(), "B.");
+        let mut own = slot(1, 1);
+        own.label = Some(" A1 ".into());
+        assert_eq!(layout.panel_label(&own, 0).unwrap(), "A1");
+        own.hide_label = true;
+        assert!(layout.panel_label(&own, 0).is_none());
+        // Own labels show even when automatic labels are off.
+        let off = CompositionLayout {
+            panel_labels: PanelLabels::None,
+            ..layout.clone()
+        };
+        own.hide_label = false;
+        assert_eq!(off.panel_label(&own, 0).unwrap(), "A1");
+        assert!(off.panel_label(&slot(1, 1), 0).is_none());
+        // A panel with its own label keeps its place in the count.
+        let composition = Composition::new(vec![ComposedPage::new(
+            3,
+            1,
+            vec![
+                Panel::new(block()).with_label("A1"),
+                Panel::new(block()).with_label("A2").with_title("Tree"),
+                Panel::new(block()),
+            ],
+        )])
+        .with_layout(CompositionLayout {
+            panel_title: PanelTitlePlacement::Label,
+            ..layout
+        });
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("\"A1\""));
+        assert!(source.contains("\"A2 Tree\""));
+        assert!(source.contains("\"C.\""));
     }
 
     #[test]
