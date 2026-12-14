@@ -41,6 +41,28 @@ pub(super) enum Overlay {
         index: usize,
     },
     Help,
+    /// New name for the taxon under the cursor.
+    Rename(String),
+    /// Path to save the edited alignment to.
+    SaveAs(String),
+    /// A yes or no question.
+    Confirm(Prompt),
+}
+
+/// Questions asked before saving over the file or losing edits.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Prompt {
+    Save,
+    Quit,
+    /// Open another file.
+    Open(usize),
+}
+
+/// Whether keys only look around or also edit.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Mode {
+    View,
+    Edit,
 }
 
 /// What the overview strip above the alignment shows.
@@ -108,8 +130,14 @@ pub(super) struct App<'a> {
     input_fmt: &'a InputFmt,
     datatype: &'a DataType,
     pub(super) view: AlignmentView,
-    /// Partitions of a concatenated alignment, when found.
+    /// Partitions of a concatenated alignment, when found, on the sites
+    /// left after edits.
     pub(super) partitions: Option<PartitionTrack>,
+    // Partitions as read for the file, before edits.
+    pub(super) source_partitions: Option<PartitionTrack>,
+    pub(super) mode: Mode,
+    /// Site where a range marked for deletion starts.
+    pub(super) site_mark: Option<usize>,
     pub(super) row: usize,
     pub(super) site: usize,
     pub(super) top_row: usize,
@@ -123,10 +151,10 @@ pub(super) struct App<'a> {
     /// NCBI table number of the genetic code, for the toolbar.
     pub(super) table: String,
     // Stop codons of the current frame, counted on first use.
-    stops: Option<StopSummary>,
+    pub(super) stops: Option<StopSummary>,
     pub(super) overview: OverviewMode,
     /// Site profile of the last overview width, kept between draws.
-    profile: Option<(usize, Vec<WindowStat>)>,
+    pub(super) profile: Option<(usize, Vec<WindowStat>)>,
     pub(super) letters: bool,
     pub(super) window_size: usize,
     pub(super) selected: BTreeSet<usize>,
@@ -173,7 +201,10 @@ impl<'a> App<'a> {
             } else {
                 SidebarTab::Windows
             },
+            source_partitions: partitions.clone(),
             partitions,
+            mode: Mode::View,
+            site_mark: None,
             row: 0,
             site: 0,
             top_row: 0,
@@ -353,6 +384,8 @@ impl<'a> App<'a> {
             Overlay::GoTo { .. } => self.handle_goto_key(key),
             Overlay::Find(_) => self.handle_find_key(key),
             Overlay::Files { .. } => self.handle_files_key(key),
+            Overlay::Rename(_) | Overlay::SaveAs(_) => self.handle_text_key(key),
+            Overlay::Confirm(_) => self.handle_confirm_key(key),
         }
     }
 
@@ -369,19 +402,32 @@ impl<'a> App<'a> {
                 KeyCode::Char('t' | 'T') => self.toggle_sidebar_tab(),
                 KeyCode::Char('a' | 'A') => self.cycle_translation(),
                 KeyCode::Char('r' | 'R') => self.cycle_frame(),
+                KeyCode::Char('e' | 'E') => self.toggle_mode(),
+                KeyCode::Char('g' | 'G') if self.mode == Mode::Edit => self.trim_gap_sites(),
+                KeyCode::Char('w' | 'W') if self.mode == Mode::Edit => self.start_save_as(),
                 _ => self.message = Some(String::from("Unknown chord")),
             }
             return;
         }
+        if self.mode == Mode::Edit && self.handle_edit_key(key) {
+            return;
+        }
         let page = self.grid_rows.saturating_sub(1).max(1);
         match key.code {
-            KeyCode::Esc => self.should_quit = true,
-            KeyCode::Char('q') if ctrl => self.should_quit = true,
+            KeyCode::Esc => self.ask(Prompt::Quit),
+            KeyCode::Char('q') if ctrl => self.ask(Prompt::Quit),
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
-                self.message = Some(String::from(
-                    "Ctrl+K: C color · L letters · O overview · T sidebar · A translate · R frame",
-                ));
+                self.message = Some(String::from(match self.mode {
+                    Mode::View => {
+                        "Ctrl+K: C color · L letters · O overview · T sidebar · A translate \
+                         · R frame · E edit"
+                    }
+                    Mode::Edit => {
+                        "Ctrl+K: E view · G trim gap-only sites · W save as · C color · \
+                         O overview · A translate"
+                    }
+                }));
             }
             KeyCode::Char('g') if ctrl => {
                 self.overlay = Overlay::GoTo {
@@ -1019,8 +1065,8 @@ impl<'a> App<'a> {
         self.center_on_cursor();
     }
 
-    // Rows to copy or save: the selection, or the cursor row.
-    fn chosen_rows(&self) -> Vec<usize> {
+    // Rows to copy, save, or edit: the selection, or the cursor row.
+    pub(super) fn chosen_rows(&self) -> Vec<usize> {
         if self.selected.is_empty() {
             vec![self.row]
         } else {
@@ -1062,11 +1108,16 @@ impl<'a> App<'a> {
         self.open_file(index);
     }
 
-    /// Opens another input file, keeping the view settings.
+    /// Opens another input file, keeping the view settings, after asking
+    /// about unsaved edits.
     pub(super) fn open_file(&mut self, index: usize) {
         if index == self.file_index {
             return;
         }
+        self.ask(Prompt::Open(index));
+    }
+
+    pub(super) fn load_file(&mut self, index: usize) {
         match AlignmentView::open(&self.files[index], self.input_fmt, self.datatype) {
             Ok(view) => {
                 let (partitions, message) = detect_partitions(&self.files[index], &view);
@@ -1075,7 +1126,9 @@ impl<'a> App<'a> {
                 } else {
                     self.sidebar_tab = SidebarTab::Windows;
                 }
+                self.source_partitions = partitions.clone();
                 self.partitions = partitions;
+                self.site_mark = None;
                 self.message = message;
                 if !view.is_dna() {
                     self.translation = Translation::Off;

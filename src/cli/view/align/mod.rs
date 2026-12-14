@@ -1,5 +1,6 @@
 //! Interactive alignment viewer in the terminal.
 mod app;
+mod edit;
 pub(super) mod palette;
 mod ui;
 

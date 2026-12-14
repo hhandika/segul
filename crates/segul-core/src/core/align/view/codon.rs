@@ -190,7 +190,7 @@ impl AlignmentView {
         for (row, cells) in rows.zip(codes.chunks_exact_mut(site_count.max(1))) {
             let row_len = self.lengths[row];
             buffer.fill(0);
-            self.store.read(row, read_start, &mut buffer);
+            self.read(row, read_start, &mut buffer);
             for (i, cell) in cells.iter_mut().enumerate() {
                 if site_start + i < row_len {
                     *cell = NO_CODON;
@@ -368,7 +368,7 @@ impl AlignmentView {
                 while start < row_len {
                     let end = (start + SCAN_SITES).min(row_len);
                     let width = (end + 2).min(row_len) - start;
-                    self.store.read(row, start, &mut buffer[..width]);
+                    self.read(row, start, &mut buffer[..width]);
                     for (f, layout) in layouts.iter().enumerate() {
                         for codon in layout.codon_starts(start, end, self.length) {
                             if codon + 3 > row_len {

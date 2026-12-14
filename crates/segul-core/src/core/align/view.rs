@@ -41,6 +41,7 @@ use crate::parser::partition::PartitionParser;
 use crate::stats::sequence::{AA_STATE_BIT, DNA_STATE_BIT};
 
 mod codon;
+mod edit;
 
 pub use codon::{CodonFrame, CodonTile, NO_CODON, NO_PHASE, StopSummary};
 
@@ -98,12 +99,20 @@ type OccupancyCache = (usize, usize, Arc<Vec<f32>>);
 
 /// An open sequence file. Residues are read on request.
 pub struct AlignmentView {
+    // Names and shape after edits.
     names: Vec<String>,
     lengths: Vec<usize>,
     length: usize,
     is_aligned: bool,
     is_dna: bool,
     store: Store,
+    // The file, its format, and row lengths as read, before edits.
+    path: PathBuf,
+    input_fmt: InputFmt,
+    source_lengths: Vec<usize>,
+    // Rows and sites shown, and the edits that can be undone or redone.
+    layout: edit::Layout,
+    edits: edit::History,
     // Per-site counts of each STAT_BLOCK sites counted so far.
     site_blocks: RwLock<HashMap<usize, Arc<SiteBlock>>>,
     // Residues before every UNGAPPED_STEP sites, per row, built on first use.
@@ -131,7 +140,7 @@ impl AlignmentView {
             Some(index) => (index.names, Store::Mapped(index.map, index.records)),
             None => Self::parse(path, &input_fmt)?,
         };
-        let mut view = Self::new(names, store);
+        let mut view = Self::new(names, store, path.to_path_buf(), input_fmt);
         match datatype {
             DataType::Dna => view.is_dna = true,
             DataType::Aa => view.is_dna = false,
@@ -189,7 +198,7 @@ impl AlignmentView {
     /// Upper-case residue at `site` of `row`, or none past the row's end.
     pub fn residue(&self, row: usize, site: usize) -> Option<u8> {
         if row < self.rows() && site < self.lengths[row] {
-            Some(self.store.residue(row, site))
+            Some(self.read_residue(row, site))
         } else {
             None
         }
@@ -207,7 +216,7 @@ impl AlignmentView {
         let rows = row_start.min(self.rows())..(row_start + row_count).min(self.rows());
         let mut out = vec![0u8; rows.len() * site_count];
         for (row, cells) in rows.zip(out.chunks_exact_mut(site_count.max(1))) {
-            self.store.read(row, site_start, cells);
+            self.read(row, site_start, cells);
         }
         out
     }
@@ -223,7 +232,7 @@ impl AlignmentView {
             for (x, cell) in cells.iter_mut().enumerate() {
                 let site = x * self.length / width;
                 if site < self.lengths[row] {
-                    *cell = self.store.residue(row, site);
+                    *cell = self.read_residue(row, site);
                 }
             }
         }
@@ -322,7 +331,7 @@ impl AlignmentView {
         if row >= self.rows() || site >= self.lengths[row] {
             return None;
         }
-        if is_gap(self.store.residue(row, site)) {
+        if is_gap(self.read_residue(row, site)) {
             return None;
         }
         let step = site / UNGAPPED_STEP;
@@ -335,7 +344,7 @@ impl AlignmentView {
         };
         let start = step * UNGAPPED_STEP;
         let mut cells = vec![0u8; site + 1 - start];
-        self.store.read(row, start, &mut cells);
+        self.read(row, start, &mut cells);
         let residues = cells.iter().filter(|&&c| !is_gap(c)).count();
         Some(before + residues)
     }
@@ -348,7 +357,7 @@ impl AlignmentView {
         let mut out = String::new();
         for row in rows {
             let mut cells = vec![0u8; self.lengths[row]];
-            self.store.read(row, 0, &mut cells);
+            self.read(row, 0, &mut cells);
             out.push('>');
             out.push_str(&self.names[row]);
             out.push('\n');
@@ -358,23 +367,40 @@ impl AlignmentView {
         out
     }
 
-    fn new(names: Vec<String>, store: Store) -> Self {
+    fn new(names: Vec<String>, store: Store, path: PathBuf, input_fmt: InputFmt) -> Self {
         let lengths: Vec<usize> = (0..names.len()).map(|row| store.len(row)).collect();
         let length = lengths.iter().copied().max().unwrap_or(0);
         let is_aligned = lengths.iter().all(|&l| l == length);
         let is_dna = Self::guess_dna(&store, &lengths);
+        let layout = edit::Layout::new(names.clone(), length);
         Self {
             names,
+            source_lengths: lengths.clone(),
             lengths,
             length,
             is_aligned,
             is_dna,
             store,
+            path,
+            input_fmt,
+            edits: edit::History::new(layout.clone()),
+            layout,
             site_blocks: RwLock::new(HashMap::new()),
             ungapped: Mutex::new(HashMap::new()),
             occupancy: Mutex::new(None),
             stops: Mutex::new(None),
         }
+    }
+
+    // Residues of edited `row` from edited `site` into `out`, stopping at
+    // the row's end.
+    fn read(&self, row: usize, site: usize, out: &mut [u8]) {
+        self.layout.read(&self.store, row, site, out);
+    }
+
+    // Residue at edited `site` of edited `row`, which must hold it.
+    fn read_residue(&self, row: usize, site: usize) -> u8 {
+        self.layout.residue(&self.store, row, site)
     }
 
     fn format_of(path: &Path) -> anyhow::Result<InputFmt> {
@@ -476,7 +502,7 @@ impl AlignmentView {
             // Sites past the row's end count as gaps.
             gaps[n..].iter_mut().for_each(|g| *g += 1);
             let cells = &mut cells[..n];
-            self.store.read(row, start, cells);
+            self.read(row, start, cells);
             for (i, &code) in cells.iter().enumerate() {
                 if is_gap(code) {
                     gaps[i] += 1;
@@ -560,7 +586,7 @@ impl AlignmentView {
                     while start < len {
                         let end = (start + STAT_BLOCK).min(len);
                         let cells = &mut cells[..end - start];
-                        self.store.read(row, start, cells);
+                        self.read(row, start, cells);
                         for (i, &code) in cells.iter().enumerate() {
                             if !is_gap(code) {
                                 filled[(start + i) * site_bins / length] += 1;
@@ -591,7 +617,7 @@ impl AlignmentView {
             }
             let end = (start + UNGAPPED_STEP).min(len);
             let cells = &mut cells[..end - start];
-            self.store.read(row, start, cells);
+            self.read(row, start, cells);
             total += cells.iter().filter(|&&c| !is_gap(c)).count();
             start = end;
         }
@@ -1130,9 +1156,10 @@ mod test {
                 matches!(mapped.store, Store::Mapped(..)),
                 "{name} was not indexed"
             );
-            let (names, store) = AlignmentView::parse(&dir.path().join(name), &InputFmt::Fasta)
-                .expect("Failed parsing");
-            let parsed = AlignmentView::new(names, store);
+            let path = dir.path().join(name);
+            let (names, store) =
+                AlignmentView::parse(&path, &InputFmt::Fasta).expect("Failed parsing");
+            let parsed = AlignmentView::new(names, store, path, InputFmt::Fasta);
             assert_eq!(mapped.names, parsed.names, "{name}");
             assert_eq!(rows(&mapped), rows(&parsed), "{name}");
         }

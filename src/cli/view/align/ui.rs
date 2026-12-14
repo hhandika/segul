@@ -11,7 +11,7 @@ use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 use crate::cli::view::{centered, count, truncate};
 use crate::core::align::view::{CodonFrame, NO_CODON, WindowStat, is_gap};
 
-use super::app::{App, Overlay, OverviewMode, SIDEBAR_LINES, SidebarTab};
+use super::app::{App, Mode, Overlay, OverviewMode, Prompt, SIDEBAR_LINES, SidebarTab};
 use super::palette::{ColorMode, Palette, Translation};
 
 const MIN_WIDTH: u16 = 40;
@@ -111,7 +111,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     render_status(frame, status, app, palette);
 
     match &app.overlay {
-        Overlay::Help => render_help(frame, area),
+        Overlay::Help => render_help(frame, area, app.mode),
         Overlay::Files { query, index } => render_files(frame, area, app, query, *index, palette),
         Overlay::GoTo { input, index } => {
             render_goto_matches(frame, status, app, input, *index, palette)
@@ -139,6 +139,9 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
     let start = app.window() * app.window_size;
     let window_end = (start + app.window_size).min(view.length());
     let mut spans = vec![Span::from(name).bold()];
+    if app.view.is_edited() {
+        spans.push(Span::from(" •").bold());
+    }
     if app.files.len() > 1 {
         spans.push(
             Span::from(format!(
@@ -148,6 +151,9 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
             ))
             .dim(),
         );
+    }
+    if app.mode == Mode::Edit {
+        spans.push(Span::from("  Edit ").reversed().bold());
     }
     spans.extend([
         Span::from("  "),
@@ -651,6 +657,13 @@ fn render_ruler(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
         .find(|s| s * app.zoom >= gap)
         .unwrap_or(*RULER_STEPS.last().unwrap_or(&1));
     let sites = (area.width as usize / app.zoom).min(app.site_range().1 - app.left_site);
+    if let Some((start, end)) = app.marked_sites() {
+        let from = start.max(app.left_site) - app.left_site;
+        let to = end.min(app.left_site + sites).saturating_sub(app.left_site);
+        for x in from * app.zoom..to * app.zoom {
+            buf[(area.x + x as u16, area.y)].set_bg(palette.accent);
+        }
+    }
     let mut free_from = 0usize;
     for i in 0..sites {
         let site = app.left_site + i;
@@ -709,6 +722,7 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
             .collect(),
         None => Vec::new(),
     };
+    let marked = app.marked_sites().unwrap_or((0, 0));
     for y in 0..rows {
         let row = app.top_row + y;
         let is_selected = app.selected.contains(&row);
@@ -732,7 +746,7 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
             if code == 0 {
                 letter = ' ';
             }
-            if is_selected {
+            if is_selected || (marked.0..marked.1).contains(&site) {
                 bg = palette.wash(bg, 0.25);
             }
             if site == app.site && row != app.row {
@@ -852,12 +866,38 @@ fn render_status(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
                 Span::from("  Enter next · Shift+Enter previous · Esc close").dim(),
             ])
         }
+        Overlay::Rename(input) => Line::from(vec![
+            Span::from(" Rename: ").fg(palette.accent),
+            Span::from(format!("{input}▏")),
+            Span::from("  Enter rename · Esc cancel").dim(),
+        ]),
+        Overlay::SaveAs(input) => Line::from(vec![
+            Span::from(" Save as: ").fg(palette.accent),
+            Span::from(format!("{input}▏")),
+            Span::from("  .fas · .nex · .phy").dim(),
+        ]),
+        Overlay::Confirm(prompt) => {
+            let question = match prompt {
+                Prompt::Save => format!(" Save over {}?", app.path().display()),
+                Prompt::Quit | Prompt::Open(_) => String::from(" Discard unsaved edits?"),
+            };
+            Line::from(vec![
+                Span::from(question).fg(palette.accent),
+                Span::from("  y yes · n no").dim(),
+            ])
+        }
         _ => match &app.message {
             Some(message) => Line::from(format!(" {message}")).fg(palette.accent),
             None => Line::from(cursor_status(app)),
         },
     };
     let mut right = Vec::new();
+    if let Some((start, end)) = app.marked_sites() {
+        right.push(Span::from(format!(
+            "{} sites marked · ",
+            count(end - start)
+        )));
+    }
     if !app.selected.is_empty() {
         right.push(Span::from(format!(
             "{} selected · ",
@@ -989,15 +1029,54 @@ const HELP: &[(&str, &str, &str)] = &[
         "Previous / next / pick file",
     ),
     ("Mouse", "Mouse", "Wheel rows · Shift sites · Ctrl zoom"),
-    ("F1 or ?", "?", "Show this help"),
-    ("Ctrl+Q or Esc", "Ctrl+Q or Esc", "Quit"),
+    ("Ctrl+K E", "Ctrl+K E", "Edit mode"),
+    (
+        "F1 or ? / Ctrl+Q or Esc",
+        "? / Ctrl+Q or Esc",
+        "Show this help / quit",
+    ),
 ];
 
-fn render_help(frame: &mut Frame, area: Rect) {
+// Keys of edit mode, which also takes the keys above that it does not
+// replace.
+const EDIT_HELP: &[(&str, &str, &str)] = &[
+    (
+        "←↑→↓, Ctrl+G, Ctrl+F",
+        "←↑→↓, Ctrl+G, Ctrl+F",
+        "Move, go to, find",
+    ),
+    (
+        "Space, Shift+↑↓, Ctrl+A",
+        "Space, Shift+↑↓, Ctrl+A",
+        "Select taxon / extend / all",
+    ),
+    ("x or Delete", "x or fn+Delete", "Delete selected taxa"),
+    ("n", "n", "Rename taxon"),
+    ("Alt+↑ / ↓", "Option+↑ / ↓", "Move selected taxa"),
+    (
+        "v, then move",
+        "v, then move",
+        "Mark sites; v or Esc clears",
+    ),
+    ("X or Shift+Delete", "X", "Delete marked sites"),
+    ("Ctrl+K G", "Ctrl+K G", "Trim gap-only sites"),
+    ("u or Ctrl+Z", "u or Ctrl+Z", "Undo"),
+    ("U or Ctrl+Y", "U or Ctrl+Y", "Redo"),
+    ("Ctrl+S", "Ctrl+S", "Save over the file"),
+    ("Ctrl+K W", "Ctrl+K W", "Save as .fas, .nex, or .phy"),
+    ("Ctrl+K E", "Ctrl+K E", "View mode"),
+    ("F1 or ? / Ctrl+Q", "? / Ctrl+Q", "Show this help / quit"),
+];
+
+fn render_help(frame: &mut Frame, area: Rect, mode: Mode) {
+    let (rows, title) = match mode {
+        Mode::View => (HELP, " Keyboard shortcuts "),
+        Mode::Edit => (EDIT_HELP, " Edit shortcuts "),
+    };
     let width = 78.min(area.width);
-    let height = (HELP.len() as u16 + 2).min(area.height);
+    let height = (rows.len() as u16 + 2).min(area.height);
     let popup = centered(area, width, height);
-    let lines: Vec<Line> = HELP
+    let lines: Vec<Line> = rows
         .iter()
         .map(|(keys, mac_keys, action)| {
             let keys = if cfg!(target_os = "macos") {
@@ -1013,7 +1092,7 @@ fn render_help(frame: &mut Frame, area: Rect) {
         .collect();
     let block = Block::bordered()
         .border_type(BorderType::Rounded)
-        .title(" Keyboard shortcuts ")
+        .title(title)
         .title_bottom(Line::from(" Esc close ").right_aligned());
     frame.render_widget(Clear, popup);
     frame.render_widget(Paragraph::new(lines).block(block), popup);
@@ -1188,7 +1267,22 @@ mod test {
         app.overlay = Overlay::Help;
         let text = screen(&mut app, &palette);
         assert!(text.contains("Keyboard shortcuts"));
-        assert!(text.contains("Quit"));
+        assert!(text.contains("help / quit"));
+        assert!(text.contains("Edit mode"));
+
+        app.mode = Mode::Edit;
+        app.view.delete_rows(&[1]).expect("Failed deleting a row");
+        app.site_mark = Some(0);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Edit shortcuts"));
+        assert!(text.contains("Trim gap-only sites"));
+
+        app.overlay = Overlay::Confirm(Prompt::Quit);
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("simple.fas •"));
+        assert!(text.contains(" Edit "));
+        assert!(text.contains("Discard unsaved edits?"));
+        assert!(text.contains("1 sites marked"));
     }
 
     #[test]

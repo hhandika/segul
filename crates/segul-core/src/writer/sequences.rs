@@ -202,27 +202,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn write_nex_header<W: Write>(&self, writer: &mut W, interleave: bool) -> Result<()> {
-        writeln!(writer, "#NEXUS")?;
-        writeln!(writer, "begin data;")?;
-        writeln!(
-            writer,
-            "dimensions ntax={} nchar={};",
-            self.header.ntax, self.header.nchar
-        )?;
-
-        write!(
-            writer,
-            "format datatype={} missing={} gap={}",
-            self.header.datatype, self.header.missing, self.header.gap,
-        )?;
-
-        if interleave {
-            writer.write_all(b" interleave")?;
-        }
-
-        writer.write_all(b";\n")?;
-
-        Ok(())
+        write_nex_header(writer, self.header, interleave)
     }
 
     fn write_matrix<W: Write>(&mut self, writer: &mut W) -> Result<()> {
@@ -318,15 +298,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn write_padded_prefix<W: Write>(&self, writer: &mut W, taxa: &str) -> Result<()> {
-        writer.write_all(taxa.as_bytes())?;
-        // Pad IDs to the longest ID plus one space.
-        let mut pad = self.id_len.saturating_sub(taxa.len()) + 1;
-        while pad > 0 {
-            let take = pad.min(SPACES.len());
-            writer.write_all(&SPACES[..take])?;
-            pad -= take;
-        }
-        Ok(())
+        write_padded_id(writer, taxa, self.id_len)
     }
 
     fn write_padded_seq<W: Write>(&self, writer: &mut W, taxa: &str, seq: &[u8]) -> Result<()> {
@@ -337,7 +309,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn get_interleave_len(&self) -> usize {
-        if self.header.nchar < 2000 { 80 } else { 500 }
+        interleave_len(self.header.nchar)
     }
 
     fn get_max_id_len(&mut self) {
@@ -357,6 +329,175 @@ impl<'a> SeqWriter<'a> {
             .max()
             .unwrap_or(0)
     }
+}
+
+fn write_nex_header<W: Write>(writer: &mut W, header: &Header, interleave: bool) -> Result<()> {
+    writeln!(writer, "#NEXUS")?;
+    writeln!(writer, "begin data;")?;
+    writeln!(
+        writer,
+        "dimensions ntax={} nchar={};",
+        header.ntax, header.nchar
+    )?;
+    write!(
+        writer,
+        "format datatype={} missing={} gap={}",
+        header.datatype, header.missing, header.gap,
+    )?;
+    if interleave {
+        writer.write_all(b" interleave")?;
+    }
+    writer.write_all(b";\n")?;
+    Ok(())
+}
+
+// Writes `id` padded to the longest ID, `id_len`, plus one space.
+fn write_padded_id<W: Write>(writer: &mut W, id: &str, id_len: usize) -> Result<()> {
+    writer.write_all(id.as_bytes())?;
+    let mut pad = id_len.saturating_sub(id.len()) + 1;
+    while pad > 0 {
+        let take = pad.min(SPACES.len());
+        writer.write_all(&SPACES[..take])?;
+        pad -= take;
+    }
+    Ok(())
+}
+
+// Residues per line or interleaved block for alignments of `nchar` sites.
+fn interleave_len(nchar: usize) -> usize {
+    if nchar < 2000 { 80 } else { 500 }
+}
+
+/// Rows of an alignment read on request, such as an edited view, so they
+/// can be written without holding every sequence in memory.
+#[cfg(feature = "align")]
+pub(crate) trait RowSource {
+    /// Number of rows.
+    fn row_count(&self) -> usize;
+    /// Name of `row`.
+    fn row_id(&self, row: usize) -> &str;
+    /// Residues in `row`.
+    fn row_len(&self, row: usize) -> usize;
+    /// Copies residues of `row` from `site` into `out`.
+    fn read_row(&self, row: usize, site: usize, out: &mut [u8]);
+}
+
+// Residues read from a row at a time while writing.
+#[cfg(feature = "align")]
+const ROW_CHUNK: usize = 1 << 16;
+
+/// Writes every row of `source` in `output_fmt`, reading each row in chunks.
+#[cfg(feature = "align")]
+pub(crate) fn write_rows<W: Write, S: RowSource + ?Sized>(
+    writer: &mut W,
+    source: &S,
+    header: &Header,
+    output_fmt: &OutputFmt,
+) -> Result<()> {
+    let id_len = (0..source.row_count())
+        .map(|row| source.row_id(row).len())
+        .max()
+        .unwrap_or(0);
+    let n = interleave_len(header.nchar);
+    match output_fmt {
+        OutputFmt::Fasta | OutputFmt::FastaInt => {
+            let wrap = matches!(output_fmt, OutputFmt::FastaInt).then_some(n);
+            for row in 0..source.row_count() {
+                writer.write_all(b">")?;
+                writer.write_all(source.row_id(row).as_bytes())?;
+                writer.write_all(b"\n")?;
+                write_row_span(writer, source, row, 0, source.row_len(row), wrap)?;
+            }
+        }
+        OutputFmt::Nexus | OutputFmt::NexusInt => {
+            let interleave = matches!(output_fmt, OutputFmt::NexusInt);
+            write_nex_header(writer, header, interleave)?;
+            writer.write_all(b"matrix")?;
+            write_row_matrix(writer, source, header, id_len, interleave, true)?;
+            writer.write_all(b";\nend;\n")?;
+        }
+        OutputFmt::Phylip | OutputFmt::PhylipInt => {
+            write!(writer, "{} {}", header.ntax, header.nchar)?;
+            let interleave = matches!(output_fmt, OutputFmt::PhylipInt);
+            write_row_matrix(writer, source, header, id_len, interleave, false)?;
+        }
+    }
+    writer.flush()?;
+    Ok(())
+}
+
+// Rows with padded IDs, one line each or in interleaved blocks. PHYLIP
+// blocks after the first have no IDs.
+#[cfg(feature = "align")]
+fn write_row_matrix<W: Write, S: RowSource + ?Sized>(
+    writer: &mut W,
+    source: &S,
+    header: &Header,
+    id_len: usize,
+    interleave: bool,
+    id_every_block: bool,
+) -> Result<()> {
+    if !interleave {
+        writer.write_all(b"\n")?;
+        for row in 0..source.row_count() {
+            write_padded_id(writer, source.row_id(row), id_len)?;
+            write_row_span(writer, source, row, 0, source.row_len(row), None)?;
+        }
+        return Ok(());
+    }
+    let n = interleave_len(header.nchar);
+    let longest = (0..source.row_count())
+        .map(|row| source.row_len(row))
+        .max()
+        .unwrap_or(0);
+    for (index, start) in (0..longest).step_by(n).enumerate() {
+        writer.write_all(b"\n")?;
+        for row in 0..source.row_count() {
+            let len = source.row_len(row);
+            if start >= len {
+                continue;
+            }
+            if index == 0 || id_every_block {
+                write_padded_id(writer, source.row_id(row), id_len)?;
+            }
+            write_row_span(writer, source, row, start, (start + n).min(len), None)?;
+        }
+    }
+    Ok(())
+}
+
+// Residues `start..end` of `row` and a line end, wrapped every `wrap`
+// residues when given.
+#[cfg(feature = "align")]
+fn write_row_span<W: Write, S: RowSource + ?Sized>(
+    writer: &mut W,
+    source: &S,
+    row: usize,
+    start: usize,
+    end: usize,
+    wrap: Option<usize>,
+) -> Result<()> {
+    let chunk = match wrap {
+        Some(width) => width,
+        None => ROW_CHUNK,
+    };
+    let mut cells = vec![0u8; chunk.min(end.saturating_sub(start)).max(1)];
+    let mut site = start;
+    while site < end {
+        let take = (end - site).min(chunk);
+        let cells = &mut cells[..take];
+        cells.fill(0);
+        source.read_row(row, site, cells);
+        writer.write_all(cells)?;
+        if wrap.is_some() {
+            writer.write_all(b"\n")?;
+        }
+        site += take;
+    }
+    if wrap.is_none() || start == end {
+        writer.write_all(b"\n")?;
+    }
+    Ok(())
 }
 
 #[cfg(feature = "align")]
