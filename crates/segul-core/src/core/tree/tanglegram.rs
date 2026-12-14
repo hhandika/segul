@@ -34,6 +34,7 @@ use std::path::Path;
 use anyhow::{Result, bail};
 use segul_plot::color::ui::ChartTokens;
 use segul_plot::color::{Rgb, blend};
+use segul_plot::typst::compose::PanelContent;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 #[cfg(feature = "typst")]
 use segul_plot::{
@@ -148,6 +149,18 @@ impl<'a> TanglegramFigure<'a> {
             group_digits(tips),
             group_digits(round_down(fit))
         );
+    }
+
+    /// The figure as a panel of a composed figure. Set `width_pt` in the
+    /// tree style to the panel width so text keeps its size.
+    pub fn to_panel_content(&self) -> Result<PanelContent> {
+        self.check()?;
+        let (width_pt, height_pt) = self.size_pt();
+        Ok(PanelContent::Block {
+            typst: self.to_typst_block(),
+            width_pt,
+            height_pt,
+        })
     }
 
     /// Write the Typst source to `output`.
@@ -444,6 +457,29 @@ mod test {
         assert_eq!(source.matches("Hosts and parasites").count(), 1);
         // Right tree names turn back to read left to right.
         assert!(source.contains("scale(x: -100%, box("));
+    }
+
+    #[test]
+    fn test_panel_content_size() {
+        let scene = scene();
+        let style = TanglegramStyle::default();
+        let figure = TanglegramFigure::new(&scene, &style);
+        let PanelContent::Block {
+            typst,
+            width_pt,
+            height_pt,
+        } = figure.to_panel_content().unwrap()
+        else {
+            panic!("Expected a block");
+        };
+        assert_eq!((width_pt, height_pt), figure.size_pt());
+        assert!(typst.starts_with("#block("));
+        let empty = TanglegramScene::default();
+        assert!(
+            TanglegramFigure::new(&empty, &style)
+                .to_panel_content()
+                .is_err()
+        );
     }
 
     #[test]
