@@ -119,6 +119,19 @@ fn letters(index: usize) -> String {
     out.iter().rev().collect()
 }
 
+/// Where a panel's title goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum PanelTitlePlacement {
+    /// Centered above the panel, with the label at its left.
+    #[default]
+    Center,
+    /// At the left above the panel; the label stays on the panel.
+    Left,
+    /// After the label, as in `(a) Species tree`.
+    Label,
+}
+
 /// Page settings shared by every page of a composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -131,6 +144,7 @@ pub struct CompositionLayout {
     /// Title above the panels of the first page.
     pub title: Option<String>,
     pub panel_labels: PanelLabels,
+    pub panel_title: PanelTitlePlacement,
     pub label_size_pt: f64,
     pub caption_size_pt: f64,
     pub theme: Theme,
@@ -151,6 +165,7 @@ impl Default for CompositionLayout {
             row_gutter_mm: 6.0,
             title: None,
             panel_labels: PanelLabels::LowerParen,
+            panel_title: PanelTitlePlacement::Center,
             label_size_pt: 10.0,
             caption_size_pt: 8.0,
             theme: Theme::Light,
@@ -178,9 +193,17 @@ impl CompositionLayout {
         self.caption_size_pt.max(1.0) * 1.4 + CAPTION_GAP_PT
     }
 
-    // Panel titles use the caption size, in bold.
+    // Panel titles use the caption size in bold, or the label size after
+    // the label.
     fn panel_title_height_pt(&self) -> f64 {
-        self.caption_size_pt.max(1.0) * 1.4 + PANEL_TITLE_GAP_PT
+        self.panel_title_size_pt() * 1.4 + PANEL_TITLE_GAP_PT
+    }
+
+    fn panel_title_size_pt(&self) -> f64 {
+        match self.panel_title {
+            PanelTitlePlacement::Label => self.label_size_pt.max(1.0),
+            _ => self.caption_size_pt.max(1.0),
+        }
     }
 }
 
@@ -209,6 +232,10 @@ pub struct PanelSlot {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub caption: Option<String>,
+    /// Leaves the panel without a label; later panels keep counting from
+    /// the last labeled one.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub hide_label: bool,
 }
 
 impl Default for PanelSlot {
@@ -218,6 +245,7 @@ impl Default for PanelSlot {
             row_span: 1,
             title: None,
             caption: None,
+            hide_label: false,
         }
     }
 }
@@ -269,6 +297,11 @@ impl Panel {
         self.slot.caption = Some(caption.into());
         self
     }
+
+    pub fn without_label(mut self) -> Self {
+        self.slot.hide_label = true;
+        self
+    }
 }
 
 /// Grid of one page. Rows grow when the panels need more.
@@ -278,11 +311,40 @@ pub struct PageGrid {
     pub rows: usize,
 }
 
+/// Settings of one page that replace the layout's.
+#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PageStyle {
+    /// Margin of this page; none uses the layout's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub margin_mm: Option<f64>,
+    /// Background of this page; none uses the layout's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<Rgb>,
+}
+
+impl PageStyle {
+    /// Margin of the page in points.
+    pub fn margin_pt(&self, layout: &CompositionLayout) -> f64 {
+        self.margin_mm.unwrap_or(layout.margin_mm).max(0.0) * PT_PER_MM
+    }
+
+    /// Background of the page, or none for the theme's.
+    pub fn background(&self, layout: &CompositionLayout) -> Option<Rgb> {
+        self.background.or(layout.background)
+    }
+}
+
+/// Grid, style, and panels of one page, as [`panel_boxes`] places them.
+pub type PageSlots = (PageGrid, PageStyle, Vec<PanelSlot>);
+
 /// One page of a composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ComposedPage {
     #[serde(flatten)]
     pub grid: PageGrid,
+    #[serde(flatten)]
+    pub style: PageStyle,
     pub panels: Vec<Panel>,
 }
 
@@ -290,8 +352,14 @@ impl ComposedPage {
     pub fn new(columns: usize, rows: usize, panels: Vec<Panel>) -> Self {
         Self {
             grid: PageGrid { columns, rows },
+            style: PageStyle::default(),
             panels,
         }
+    }
+
+    pub fn with_style(mut self, style: PageStyle) -> Self {
+        self.style = style;
+        self
     }
 }
 
@@ -302,14 +370,17 @@ pub struct PanelBox {
     pub page: usize,
     /// Panel index on its page.
     pub index: usize,
-    /// Panel number across pages, used for its label.
+    /// Number of the panel's label, counting labeled panels across pages.
     pub number: usize,
     pub column: usize,
     pub row: usize,
     pub col_span: usize,
     pub row_span: usize,
     pub x_pt: f64,
+    /// Top of the panel content, below its title.
     pub y_pt: f64,
+    /// Height of the title row above `y_pt`, or 0 without a title.
+    pub title_height_pt: f64,
     /// Width of the cells the panel covers.
     pub width_pt: f64,
     /// Height of the cells the panel covers, with the caption.
@@ -323,18 +394,15 @@ pub struct PanelBox {
 /// Panels fill cells in reading order, skipping cells already covered.
 /// Spans wider than the grid are narrowed to it, and pages gain rows when
 /// the panels need more than the grid has.
-pub fn panel_boxes(
-    layout: &CompositionLayout,
-    pages: &[(PageGrid, Vec<PanelSlot>)],
-) -> Result<Vec<Vec<PanelBox>>> {
+pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Vec<Vec<PanelBox>>> {
     let (page_w, page_h) = layout.page_size_pt();
-    let margin = layout.margin_mm.max(0.0) * PT_PER_MM;
     let col_gap = layout.column_gutter_mm.max(0.0) * PT_PER_MM;
     let row_gap = layout.row_gutter_mm.max(0.0) * PT_PER_MM;
-    let usable_w = page_w - 2.0 * margin;
     let mut number = 0;
     let mut all = Vec::with_capacity(pages.len());
-    for (page, (grid, slots)) in pages.iter().enumerate() {
+    for (page, (grid, style, slots)) in pages.iter().enumerate() {
+        let margin = style.margin_pt(layout);
+        let usable_w = page_w - 2.0 * margin;
         if grid.columns == 0 {
             bail!("Page {} needs at least one column", page + 1);
         }
@@ -378,8 +446,9 @@ pub fn panel_boxes(
             let height = cell_h - panel_title_h - caption_h;
             if height < MIN_PANEL_PT {
                 bail!(
-                    "Panel {} is too small for its title and caption",
-                    number + 1
+                    "Panel {} of page {} is too small for its title and caption",
+                    index + 1,
+                    page + 1
                 );
             }
             boxes.push(PanelBox {
@@ -392,11 +461,14 @@ pub fn panel_boxes(
                 row_span: cell.row_span,
                 x_pt: margin + cell.column as f64 * (col_w + col_gap),
                 y_pt: margin + title_h + cell.row as f64 * (row_h + row_gap) + panel_title_h,
+                title_height_pt: panel_title_h,
                 width_pt: width,
                 cell_height_pt: cell_h,
                 height_pt: height,
             });
-            number += 1;
+            if !slot.hide_label {
+                number += 1;
+            }
         }
         all.push(boxes);
     }
@@ -542,10 +614,13 @@ impl Composition {
         Ok(paths)
     }
 
-    fn slots(&self) -> Vec<(PageGrid, Vec<PanelSlot>)> {
+    fn slots(&self) -> Vec<PageSlots> {
         self.pages
             .iter()
-            .map(|p| (p.grid, p.panels.iter().map(|x| x.slot.clone()).collect()))
+            .map(|p| {
+                let slots = p.panels.iter().map(|x| x.slot.clone()).collect();
+                (p.grid, p.style, slots)
+            })
             .collect()
     }
 
@@ -602,14 +677,12 @@ impl Composition {
         let layout = &self.layout;
         let tokens = ChartTokens::with_background(&layout.theme, layout.background);
         let (page_w, page_h) = layout.page_size_pt();
-        let margin = layout.margin_mm.max(0.0) * PT_PER_MM;
         let mut out = String::with_capacity(8192);
         let _ = writeln!(
             out,
-            "#set page(width: {}pt, height: {}pt, margin: 0pt, fill: {})",
+            "#set page(width: {}pt, height: {}pt, margin: 0pt)",
             num(page_w),
-            num(page_h),
-            rgb(tokens.background)
+            num(page_h)
         );
         let options = TypstOptions {
             theme: layout.theme,
@@ -619,11 +692,13 @@ impl Composition {
         };
         emit_text_rule(&mut out, &options, &tokens);
         for (page_index, (page, page_boxes)) in self.pages.iter().zip(&boxes).enumerate() {
+            // Each page is its own `page` call, so pages can differ in fill.
+            let tokens = ChartTokens::with_background(&layout.theme, page.style.background(layout));
+            let margin = page.style.margin_pt(layout);
             out.push('\n');
-            if page_index > 0 {
-                let _ = writeln!(out, "#pagebreak()");
-            }
             let _ = writeln!(out, "// Page {}", page_index + 1);
+            let _ = writeln!(out, "#page(fill: {})[", rgb(tokens.background));
+            let _ = writeln!(out, "#set text(fill: {})", rgb(tokens.text));
             if page_index == 0
                 && let Some(title) = layout.title()
             {
@@ -643,6 +718,7 @@ impl Composition {
             for (panel, b) in page.panels.iter().zip(page_boxes) {
                 emit_panel(&mut out, panel, b, layout, &tokens);
             }
+            let _ = writeln!(out, "]");
         }
         Ok(out)
     }
@@ -655,8 +731,12 @@ fn emit_panel(
     layout: &CompositionLayout,
     tokens: &ChartTokens,
 ) {
-    let label = layout.panel_labels.label(b.number);
-    let _ = writeln!(out, "// Panel {}", label.as_deref().unwrap_or(""));
+    let label = if panel.slot.hide_label {
+        None
+    } else {
+        layout.panel_labels.label(b.number)
+    };
+    let _ = writeln!(out, "// Panel {}", b.index + 1);
     // Captions sit under what is drawn, so short blocks keep theirs close.
     let content_h = match &panel.content {
         PanelContent::Chart(spec) => {
@@ -695,29 +775,44 @@ fn emit_panel(
             height_pt * scale
         }
     };
-    // A title takes the row above the panel, and the label moves up into it.
+    // A title takes the row above the panel. A centered title takes the
+    // label into its row, and a title after the label joins it.
     let title = panel.slot.title();
-    let title_h = if title.is_some() {
-        layout.panel_title_height_pt()
-    } else {
-        0.0
-    };
+    let title_y = b.y_pt - b.title_height_pt;
+    let mut label = label;
+    let mut label_in_title_row = false;
     if let Some(title) = title {
+        let (text, x, width, align) = match layout.panel_title {
+            PanelTitlePlacement::Label => {
+                let text = match label.take() {
+                    Some(label) => format!("{label} {title}"),
+                    None => title.to_string(),
+                };
+                let inset = LABEL_INSET_PT;
+                (text, b.x_pt + inset, b.width_pt - inset, "left")
+            }
+            PanelTitlePlacement::Left => (title.to_string(), b.x_pt, b.width_pt, "left"),
+            PanelTitlePlacement::Center => {
+                label_in_title_row = true;
+                (title.to_string(), b.x_pt, b.width_pt, "center")
+            }
+        };
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, block(width: {}pt, align(center, text(size: \
+            "#place(top + left, dx: {}pt, dy: {}pt, block(width: {}pt, align({}, text(size: \
              {}pt, weight: \"bold\", fill: {}, {}))))",
-            num(b.x_pt),
-            num(b.y_pt - title_h),
-            num(b.width_pt),
-            num(layout.caption_size_pt.max(1.0)),
+            num(x),
+            num(title_y),
+            num(width),
+            align,
+            num(layout.panel_title_size_pt()),
             rgb(tokens.text),
-            string(title)
+            string(&text)
         );
     }
     if let Some(label) = label {
-        let label_y = if title.is_some() {
-            b.y_pt - title_h
+        let label_y = if label_in_title_row {
+            title_y
         } else {
             b.y_pt + LABEL_INSET_PT
         };
@@ -792,6 +887,7 @@ mod test {
             row_span,
             title: None,
             caption: None,
+            hide_label: false,
         }
     }
 
@@ -829,6 +925,7 @@ mod test {
                     columns: 2,
                     rows: 2,
                 },
+                PageStyle::default(),
                 vec![slot(2, 1), slot(1, 1)],
             ),
             (
@@ -836,6 +933,7 @@ mod test {
                     columns: 1,
                     rows: 1,
                 },
+                PageStyle::default(),
                 vec![slot(1, 1)],
             ),
         ];
@@ -859,6 +957,7 @@ mod test {
                 columns: 1,
                 rows: 1,
             },
+            PageStyle::default(),
             vec![slot(1, 1), slot(1, 1)],
         )];
         let boxes = panel_boxes(&layout, &pages).unwrap();
@@ -874,6 +973,7 @@ mod test {
                 columns: 1,
                 rows: 100,
             },
+            PageStyle::default(),
             vec![slot(1, 1)],
         )];
         assert!(panel_boxes(&layout, &pages).is_err());
@@ -888,8 +988,9 @@ mod test {
         };
         let mut captioned = slot(1, 1);
         captioned.caption = Some("Caption".into());
-        let plain = panel_boxes(&layout, &[(grid, vec![slot(1, 1)])]).unwrap();
-        let with = panel_boxes(&layout, &[(grid, vec![captioned])]).unwrap();
+        let plain =
+            panel_boxes(&layout, &[(grid, PageStyle::default(), vec![slot(1, 1)])]).unwrap();
+        let with = panel_boxes(&layout, &[(grid, PageStyle::default(), vec![captioned])]).unwrap();
         assert!(with[0][0].height_pt < plain[0][0].height_pt);
         assert_eq!(with[0][0].cell_height_pt, plain[0][0].cell_height_pt);
     }
@@ -904,8 +1005,9 @@ mod test {
         let mut titled = slot(1, 1);
         titled.title = Some("Tree".into());
         titled.caption = Some("Caption".into());
-        let plain = panel_boxes(&layout, &[(grid, vec![slot(1, 1)])]).unwrap();
-        let with = panel_boxes(&layout, &[(grid, vec![titled])]).unwrap();
+        let plain =
+            panel_boxes(&layout, &[(grid, PageStyle::default(), vec![slot(1, 1)])]).unwrap();
+        let with = panel_boxes(&layout, &[(grid, PageStyle::default(), vec![titled])]).unwrap();
         let (plain, with) = (&plain[0][0], &with[0][0]);
         let title_h = layout.panel_title_height_pt();
         assert!((with.y_pt - (plain.y_pt + title_h)).abs() < 1e-9);
@@ -923,8 +1025,9 @@ mod test {
         };
         let mut blank = slot(1, 1);
         blank.title = Some("  ".into());
-        let plain = panel_boxes(&layout, &[(grid, vec![slot(1, 1)])]).unwrap();
-        let with = panel_boxes(&layout, &[(grid, vec![blank])]).unwrap();
+        let plain =
+            panel_boxes(&layout, &[(grid, PageStyle::default(), vec![slot(1, 1)])]).unwrap();
+        let with = panel_boxes(&layout, &[(grid, PageStyle::default(), vec![blank])]).unwrap();
         assert_eq!(with[0][0], plain[0][0]);
     }
 
@@ -937,6 +1040,101 @@ mod test {
         )]);
         let source = composition.to_typst().unwrap();
         assert!(source.contains("\"Counts\""));
+    }
+
+    #[test]
+    fn test_hidden_labels_keep_count() {
+        let layout = CompositionLayout::default();
+        let grid = PageGrid {
+            columns: 3,
+            rows: 1,
+        };
+        let mut hidden = slot(1, 1);
+        hidden.hide_label = true;
+        let pages = [(
+            grid,
+            PageStyle::default(),
+            vec![slot(1, 1), hidden, slot(1, 1)],
+        )];
+        let boxes = panel_boxes(&layout, &pages).unwrap();
+        let numbers: Vec<_> = boxes[0].iter().map(|b| b.number).collect();
+        assert_eq!(numbers, vec![0, 1, 1]);
+        let composition = Composition::new(vec![ComposedPage::new(
+            3,
+            1,
+            vec![
+                Panel::new(block()),
+                Panel::new(block()).without_label(),
+                Panel::new(block()),
+            ],
+        )]);
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("\"(b)\""));
+        assert!(!source.contains("\"(c)\""));
+    }
+
+    #[test]
+    fn test_page_style_margin_and_background() {
+        let layout = CompositionLayout::default();
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let own = PageStyle {
+            margin_mm: Some(2.0),
+            background: Some(Rgb::new(0, 0, 0)),
+        };
+        let pages = [
+            (grid, PageStyle::default(), vec![slot(1, 1)]),
+            (grid, own, vec![slot(1, 1)]),
+        ];
+        let boxes = panel_boxes(&layout, &pages).unwrap();
+        assert!((boxes[0][0].x_pt - 12.0 * PT_PER_MM).abs() < 1e-9);
+        assert!((boxes[1][0].x_pt - 2.0 * PT_PER_MM).abs() < 1e-9);
+        let composition = Composition::new(vec![
+            ComposedPage::new(1, 1, vec![Panel::new(block())]),
+            ComposedPage::new(1, 1, vec![Panel::new(block())]).with_style(own),
+        ]);
+        let source = composition.to_typst().unwrap();
+        let fills: Vec<_> = source
+            .lines()
+            .filter(|l| l.starts_with("#page(fill:"))
+            .collect();
+        assert_eq!(fills.len(), 2);
+        assert_ne!(fills[0], fills[1]);
+        // Pages without a style keep the layout's background.
+        let json = serde_json::to_string(&composition.pages[0]).unwrap();
+        assert!(!json.contains("margin_mm"));
+    }
+
+    #[test]
+    fn test_panel_title_after_label() {
+        let layout = CompositionLayout {
+            panel_title: PanelTitlePlacement::Label,
+            ..CompositionLayout::default()
+        };
+        let composition = Composition::new(vec![ComposedPage::new(
+            2,
+            1,
+            vec![
+                Panel::new(block()).with_title("IQ-Tree Species"),
+                Panel::new(block()).with_title("Plain").without_label(),
+            ],
+        )])
+        .with_layout(layout.clone());
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("\"(a) IQ-Tree Species\""));
+        assert!(source.contains("\"Plain\""));
+        assert!(!source.contains("\"(a)\""));
+        // The title row follows the label size.
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let mut titled = slot(1, 1);
+        titled.title = Some("T".into());
+        let boxes = panel_boxes(&layout, &[(grid, PageStyle::default(), vec![titled])]).unwrap();
+        assert!((boxes[0][0].title_height_pt - (10.0 * 1.4 + PANEL_TITLE_GAP_PT)).abs() < 1e-9);
     }
 
     #[test]
@@ -957,7 +1155,7 @@ mod test {
             ),
         ]);
         let source = composition.to_typst().unwrap();
-        assert_eq!(source.matches("#pagebreak()").count(), 1);
+        assert_eq!(source.matches("#page(fill:").count(), 2);
         assert!(source.contains("\"(c)\""));
         assert!(source.contains("\"Bars\""));
         // The 400 pt block shrinks into its half-page cell.
@@ -1012,10 +1210,15 @@ mod test {
                 1,
                 vec![Panel::new(PanelContent::Chart(Box::new(chart())))],
             ),
-            ComposedPage::new(1, 1, vec![Panel::new(block())]),
+            ComposedPage::new(1, 1, vec![Panel::new(block())]).with_style(PageStyle {
+                margin_mm: Some(4.0),
+                background: Some(Rgb::new(20, 20, 40)),
+            }),
+            ComposedPage::new(1, 1, Vec::new()),
         ]);
+        // Pages of their own fill never add blank pages between them.
         let pngs = composition.render_png_pages(&fonts, 0.5).unwrap();
-        assert_eq!(pngs.len(), 2);
+        assert_eq!(pngs.len(), 3);
         let pdf = composition
             .render_pdf(&fonts, TypstPdfStandard::Default)
             .unwrap();
@@ -1030,7 +1233,7 @@ mod test {
                 1.0,
             )
             .unwrap();
-        assert_eq!(written.len(), 2);
+        assert_eq!(written.len(), 3);
         assert!(written.iter().all(|p| p.exists()));
     }
 }

@@ -29,8 +29,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::typst::compose::{
-    ComposedPage, Composition, CompositionLayout, PageGrid, Panel, PanelBox, PanelContent,
-    PanelSlot, panel_boxes,
+    ComposedPage, Composition, CompositionLayout, PageGrid, PageStyle, Panel, PanelBox,
+    PanelContent, PanelSlot, panel_boxes,
 };
 use crate::typst::write_bytes;
 
@@ -91,10 +91,12 @@ impl RecipePanel {
 }
 
 /// One page of a recipe.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecipePage {
     #[serde(flatten)]
     pub grid: PageGrid,
+    #[serde(flatten)]
+    pub style: PageStyle,
     pub panels: Vec<RecipePanel>,
 }
 
@@ -102,6 +104,7 @@ impl RecipePage {
     pub fn new(columns: usize, rows: usize, panels: Vec<RecipePanel>) -> Self {
         Self {
             grid: PageGrid { columns, rows },
+            style: PageStyle::default(),
             panels,
         }
     }
@@ -277,7 +280,10 @@ impl FigureRecipe {
         let slots: Vec<_> = self
             .pages
             .iter()
-            .map(|p| (p.grid, p.panels.iter().map(|x| x.slot.clone()).collect()))
+            .map(|p| {
+                let slots = p.panels.iter().map(|x| x.slot.clone()).collect();
+                (p.grid, p.style, slots)
+            })
             .collect();
         panel_boxes(&self.layout, &slots)
     }
@@ -304,6 +310,7 @@ impl FigureRecipe {
             }
             pages.push(ComposedPage {
                 grid: page.grid,
+                style: page.style,
                 panels,
             });
         }
