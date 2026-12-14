@@ -237,11 +237,21 @@ impl AlignmentView {
             return Vec::new();
         }
         let scan = self.stop_scan(frame);
+        let bin_of = |site: usize| site * bins / self.length;
         let mut profile = vec![0usize; bins];
         for (chunk, &count) in scan.chunks[frame.frame].iter().enumerate() {
-            if count > 0 {
-                let site = (chunk * STOP_CHUNK).min(self.length - 1);
-                profile[site * bins / self.length] += count as usize;
+            if count == 0 {
+                continue;
+            }
+            let start = chunk * STOP_CHUNK;
+            let end = (start + STOP_CHUNK).min(self.length);
+            if bin_of(start) == bin_of(end - 1) {
+                profile[bin_of(start)] += count as usize;
+            } else {
+                // The chunk spans bins, so place each stop at its own site.
+                for site in self.chunk_stops(frame, chunk) {
+                    profile[bin_of(site)] += 1;
+                }
             }
         }
         profile
@@ -303,6 +313,28 @@ impl AlignmentView {
             }
         }
         None
+    }
+
+    // First site of every stop codon starting in `chunk`, once per row.
+    fn chunk_stops(&self, frame: &CodonFrame, chunk: usize) -> Vec<usize> {
+        let start = chunk * STOP_CHUNK;
+        let end = (start + STOP_CHUNK).min(self.length);
+        let width = end - start + 2;
+        let tile = self.tile(0, self.rows(), start, width);
+        let mut sites = Vec::new();
+        for codon in frame.codon_starts(start, end, self.length) {
+            for row in 0..self.rows() {
+                if codon + 3 > self.lengths[row] {
+                    continue;
+                }
+                let at = row * width + codon - start;
+                let bases = [tile[at], tile[at + 1], tile[at + 2]];
+                if translate_codon(&bases, &frame.table) == STOP {
+                    sites.push(codon);
+                }
+            }
+        }
+        sites
     }
 
     fn stop_scan(&self, frame: &CodonFrame) -> Arc<StopScan> {
@@ -475,6 +507,26 @@ mod test {
         assert_eq!(view.next_stop(&frame, 1, 0, false), None);
         let profile = view.stop_profile(&frame, 2);
         assert_eq!(profile.iter().sum::<usize>(), 3);
+    }
+
+    #[test]
+    fn test_stop_profile_sites() {
+        // Stops at sites 3 and 90 in a 120-site row, inside 64-site chunks.
+        let mut seq = "GCT".repeat(40);
+        seq.replace_range(3..6, "TAA");
+        seq.replace_range(90..93, "TGA");
+        let (view, _dir) = open(&format!(">a\n{seq}\n>b\n{seq}\n"));
+        let frame = CodonFrame::new(GeneticCodes::StandardCode, 0, &[]);
+        let profile = view.stop_profile(&frame, 120);
+        let stops: Vec<(usize, usize)> = profile
+            .iter()
+            .enumerate()
+            .filter(|(_, count)| **count > 0)
+            .map(|(site, count)| (site, *count))
+            .collect();
+        assert_eq!(stops, vec![(3, 2), (90, 2)]);
+        // Coarse bins still hold every stop.
+        assert_eq!(view.stop_profile(&frame, 2), vec![2, 2]);
     }
 
     #[test]
