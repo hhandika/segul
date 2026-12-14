@@ -113,3 +113,42 @@ fn test_view_tree_unknown_support_source() {
         .failure()
         .stderr(predicates::str::contains("label"));
 }
+
+#[test]
+fn test_view_maf_help() {
+    utils::segul(utils::create_tmp_dir().unwrap().path())
+        .arg("view")
+        .arg("maf")
+        .arg("--help")
+        .assert()
+        .success()
+        .stdout(predicates::str::contains("gzipped"));
+}
+
+#[test]
+fn test_view_maf_missing_file() {
+    utils::segul(utils::create_tmp_dir().unwrap().path())
+        .arg("view")
+        .arg("maf")
+        .arg("-i")
+        .arg("missing.maf")
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("missing.maf"));
+}
+
+#[test]
+fn test_view_maf_not_a_maf() {
+    utils::segul(utils::create_tmp_dir().unwrap().path())
+        .arg("view")
+        .arg("maf")
+        .arg("-i")
+        .arg(
+            std::env::current_dir()
+                .unwrap()
+                .join("tests/files/simple.fas"),
+        )
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("Not a MAF file"));
+}

@@ -6,11 +6,11 @@ use segul_core::color::Rgb;
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::helper::types::DataType;
 
-pub(super) use segul_core::color::Theme;
+pub(in crate::cli::view) use segul_core::color::Theme;
 
 /// How residues are colored.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum ColorMode {
+pub(in crate::cli::view) enum ColorMode {
     /// Colored by residue.
     Base,
     /// One color for residues, another for gaps.
@@ -20,7 +20,7 @@ pub(super) enum ColorMode {
 }
 
 impl ColorMode {
-    pub(super) fn next(self) -> Self {
+    pub(in crate::cli::view) fn next(self) -> Self {
         match self {
             ColorMode::Base => ColorMode::Mono,
             ColorMode::Mono => ColorMode::Reference,
@@ -28,7 +28,7 @@ impl ColorMode {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::cli::view) fn label(self) -> &'static str {
         match self {
             ColorMode::Base => "Base",
             ColorMode::Mono => "Mono",
@@ -39,7 +39,7 @@ impl ColorMode {
 
 /// How codons of a DNA alignment are shown.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(super) enum Translation {
+pub(in crate::cli::view) enum Translation {
     /// Bases only.
     Off,
     /// One amino acid letter per codon.
@@ -49,7 +49,7 @@ pub(super) enum Translation {
 }
 
 impl Translation {
-    pub(super) fn next(self) -> Self {
+    pub(in crate::cli::view) fn next(self) -> Self {
         match self {
             Translation::Off => Translation::Amino,
             Translation::Amino => Translation::ColorByAmino,
@@ -57,7 +57,7 @@ impl Translation {
         }
     }
 
-    pub(super) fn label(self) -> &'static str {
+    pub(in crate::cli::view) fn label(self) -> &'static str {
         match self {
             Translation::Off => "Bases",
             Translation::Amino => "Amino acids",
@@ -65,38 +65,38 @@ impl Translation {
         }
     }
 
-    pub(super) fn is_on(self) -> bool {
+    pub(in crate::cli::view) fn is_on(self) -> bool {
         self != Translation::Off
     }
 }
 
 /// Residue colors from `segul_core::color::residue`, as terminal colors.
-pub(super) struct Palette {
+pub(in crate::cli::view) struct Palette {
     residues: [Option<Color>; 128],
     // Amino acid colors, for translated DNA.
     amino: [Option<Color>; 128],
-    pub(super) legend: Vec<(&'static str, Color)>,
+    pub(in crate::cli::view) legend: Vec<(&'static str, Color)>,
     /// Amino acid groups, for the legend of translated DNA.
-    pub(super) amino_legend: Vec<(&'static str, Color)>,
-    pub(super) stop: Color,
-    pub(super) on_stop: Color,
-    pub(super) fallback: Color,
-    pub(super) gap: Color,
-    pub(super) on_residue: Color,
-    pub(super) mono: Color,
-    pub(super) identity: Color,
-    pub(super) on_identity: Color,
-    pub(super) accent: Color,
-    pub(super) tertiary: Color,
+    pub(in crate::cli::view) amino_legend: Vec<(&'static str, Color)>,
+    pub(in crate::cli::view) stop: Color,
+    pub(in crate::cli::view) on_stop: Color,
+    pub(in crate::cli::view) fallback: Color,
+    pub(in crate::cli::view) gap: Color,
+    pub(in crate::cli::view) on_residue: Color,
+    pub(in crate::cli::view) mono: Color,
+    pub(in crate::cli::view) identity: Color,
+    pub(in crate::cli::view) on_identity: Color,
+    pub(in crate::cli::view) accent: Color,
+    pub(in crate::cli::view) tertiary: Color,
     /// Steps from no data (gap color) to all data (mono color), for the
     /// missing-data overview.
-    pub(super) data_steps: [Color; DATA_STEPS],
+    pub(in crate::cli::view) data_steps: [Color; DATA_STEPS],
     selection: Color,
     is_truecolor: bool,
 }
 
 impl Palette {
-    pub(super) fn new(
+    pub(in crate::cli::view) fn new(
         scheme: ResidueScheme,
         theme: Theme,
         is_dna: bool,
@@ -154,7 +154,7 @@ impl Palette {
     }
 
     /// Background of a residue in base mode.
-    pub(super) fn residue(&self, code: u8) -> Color {
+    pub(in crate::cli::view) fn residue(&self, code: u8) -> Color {
         if code == b'-' || code == b'?' {
             return self.gap;
         }
@@ -166,7 +166,7 @@ impl Palette {
     }
 
     /// Background of an amino acid of translated DNA.
-    pub(super) fn amino(&self, code: u8) -> Color {
+    pub(in crate::cli::view) fn amino(&self, code: u8) -> Color {
         match code {
             b'-' | b'?' | b'~' => self.gap,
             b'*' => self.stop,
@@ -181,7 +181,7 @@ impl Palette {
 
     /// `color` mixed with the selection color by `amount` (0 to 0.25), for
     /// selection and cursor washes. Indexed colors are returned unchanged.
-    pub(super) fn wash(&self, color: Color, amount: f32) -> Color {
+    pub(in crate::cli::view) fn wash(&self, color: Color, amount: f32) -> Color {
         match (color, self.selection) {
             (Color::Rgb(r, g, b), Color::Rgb(ar, ag, ab)) if self.is_truecolor => {
                 let mix = |c: u8, a: u8| (c as f32 + (a as f32 - c as f32) * amount).round() as u8;
@@ -193,11 +193,11 @@ impl Palette {
 }
 
 /// Colors from no data to all data in the missing-data overview.
-pub(super) const DATA_STEPS: usize = 5;
+pub(in crate::cli::view) const DATA_STEPS: usize = 5;
 
 impl Palette {
     /// Color of a data share from 0 (no data) to 1 (all data).
-    pub(super) fn data_share(&self, share: f32) -> Color {
+    pub(in crate::cli::view) fn data_share(&self, share: f32) -> Color {
         let step = (share.clamp(0.0, 1.0) * (DATA_STEPS - 1) as f32).round() as usize;
         self.data_steps[step]
     }

@@ -1,5 +1,6 @@
 //! Interactive viewers in the terminal.
 pub(crate) mod align;
+pub(crate) mod maf;
 pub(crate) mod summary;
 pub(crate) mod tree;
 

@@ -25,6 +25,17 @@ pub(crate) enum ViewSubcommand {
     )]
     Align(ViewAlignArgs),
     #[command(
+        about = "Browse MAF alignment blocks in an interactive terminal viewer",
+        name = "maf",
+        after_help = "Examples:\n  \
+        segul view maf -i chr22.maf        Browse a MAF file\n  \
+        segul view maf -i chr22.maf.gz     Gzipped files open too\n\n\
+        [ / ] moves to the previous or next block. Ctrl+G goes to a block, such as #12, \
+        or a reference position, such as chr22:16050000. F6 hides columns where the \
+        reference has a gap."
+    )]
+    Maf(ViewMafArgs),
+    #[command(
         about = "View a summary report in an interactive terminal viewer, as tables or plots",
         name = "summary"
     )]
@@ -113,6 +124,31 @@ pub(crate) struct ViewAlignArgs {
             .map(|s| s.parse::<usize>().expect("Failed parsing reading frame")),
     )]
     pub(crate) reading_frame: usize,
+}
+
+#[derive(Args)]
+pub(crate) struct ViewMafArgs {
+    #[arg(
+        short = 'i',
+        long = "input",
+        value_name = "MAF",
+        help = "MAF file, plain or gzipped"
+    )]
+    pub(crate) input: PathBuf,
+    #[arg(
+        long = "theme",
+        help = "Residue colors for a dark or light terminal",
+        default_value = "dark",
+        value_parser = builder::PossibleValuesParser::new(["dark", "light"]),
+    )]
+    pub(crate) theme: String,
+    #[arg(
+        long = "residue-colors",
+        help = "Residue color scheme",
+        default_value = "clustal",
+        value_parser = builder::PossibleValuesParser::new(["clustal", "colorblind-safe"]),
+    )]
+    pub(crate) residue_colors: String,
 }
 
 #[derive(Args)]

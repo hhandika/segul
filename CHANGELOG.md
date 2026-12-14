@@ -28,6 +28,7 @@ New Features:
 - `segul read summary` automatically pairs R1/R2 files (`pairs.csv` and `ReadReport::pairs`) to check read-count sync and R2 quality drop, computes run-level pooling balance (median depth, P90/P10 ratio, CV, Gini, low-yield dropouts) and cohort-relative robust outliers (`ReadReport::cohort`), and adds `--qc-profile` (`auto`, `short-wgs`, `amplicon`, `long-ont`, `long-hifi`) for technology- and library-aware QC checks.
 - `segul view summary` adds a `Cohort` tab (depth balance, R1/R2 pair consistency, cohort outliers), an `r` toggle between absolute (bp) and relative (0-100%) read positions, Expected Errors and Quality-by-Length charts, and profile-aware QC checks.
 - `segul view summary` shows read reports like the SEGUI read viewer.
+- New `segul view maf` browses the blocks of a MAF file, plain or gzipped, in the terminal: an overview of blocks along the reference, a block list, the bases of one block, and notes on missing species. Go to a block or a reference position, and hide columns where the reference has a gap.
 - `segul view summary` opens `tree summary`, `tree infer`, and `tree distance` reports with charts of clade support, top topologies, consistency index, tree length, and pairwise distances, and shows counts for other reports. The overview also lists the SEGUL core version, run time, and platform.
 - `segul contig summary` also writes `contig-report.json` with totals across samples, per-sample statistics, and contig length distributions. Open it with `segul view summary`.
 - The contig summary CSV adds N count, unknown characters, and contig length SD as the last columns.
@@ -103,6 +104,7 @@ Performance:
 
 Library Changes:
 
+- New `core::maf::view::MafView` indexes the blocks of a plain or gzipped MAF file and reads one block at a time, with each block's `s`, `i`, and `e` lines. `overview` groups blocks into bars along the reference, `find_block` finds the block at or after a reference position, and `MafRow::position_at` gives the position of the base at a column.
 - `AlignmentView` edits alignments without copying residues: `delete_rows`, `rename_row`, `move_rows`, `delete_sites`, and `trim_gap_sites`, with `undo`, `redo`, `can_undo`, `can_redo`, and `is_edited`. `edited_partitions` moves a `PartitionTrack` onto the sites left, `save_as` writes the edited alignment in any output format with optional partitions, and `save` writes it over the open file, including memory-mapped ones, and reopens it.
 - `AlignmentView::codon_tile`, `stop_summary`, `stop_profile`, and `next_stop` translate alignments for viewers with a `CodonFrame` (genetic code, reading frame, and segment starts such as partitions). `helper::translation::translate_codon` translates one codon, resolving ambiguity codes that code for one amino acid. `ResiduePalette` adds `stop` and `on_stop` colors. The `translation` module now also builds with the `align` feature.
 - Added named colors to `color`: `Swatch`, `swatch_groups`, `grays` (black, six grays, white), and `hues` (nine hues in light, mid, and deep shades), for picking a single color such as a highlight.
