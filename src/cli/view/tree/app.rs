@@ -783,6 +783,9 @@ impl<'a> App<'a> {
             KeyCode::Char('x') if !ctrl => self.cycle_compare_view(),
             KeyCode::Char('u') if !ctrl => self.toggle_untangle(),
             KeyCode::Char('w') if !ctrl => self.swap_trees(),
+            KeyCode::Char('b') if !ctrl => self.toggle_root_both(),
+            KeyCode::Char('l') if !ctrl => self.toggle_scroll_together(),
+            KeyCode::Char('k') if !ctrl => self.cycle_link_colors(),
             KeyCode::Char(' ') | KeyCode::Enter => self.toggle_fold(),
             KeyCode::Char('*') => self.unfold_all(),
             KeyCode::Char('[') => self.step_tree(-1),
@@ -1700,12 +1703,17 @@ impl<'a> App<'a> {
 
     pub(super) fn clamp_scroll(&mut self) {
         self.refresh_lines();
-        let lines = self.lines();
-        // The last lines fill the view, without blank space below.
-        let last_top = lines.first_row_from(lines.total().saturating_sub(self.canvas_lines.max(1)));
+        let last_top = self.last_top_row();
         self.top_row = self.top_row.min(last_top);
         let max_left = self.virtual_cols().saturating_sub(self.tree_cols());
         self.left_col = self.left_col.min(max_left);
+    }
+
+    // Top row when scrolled to the end: the last lines fill the view,
+    // without blank space below.
+    pub(super) fn last_top_row(&self) -> usize {
+        let lines = self.lines();
+        lines.first_row_from(lines.total().saturating_sub(self.canvas_lines.max(1)))
     }
 
     fn scroll_rows(&mut self, delta: isize) {
@@ -1791,8 +1799,40 @@ impl<'a> App<'a> {
         if !self.has_selection() {
             return;
         }
+        // Found before rooting, which numbers nodes again.
+        let other = if self.roots_both() {
+            match self.matching_root(self.cursor) {
+                Ok(node) => Some(node),
+                Err(e) => {
+                    self.message = Some(e);
+                    return;
+                }
+            }
+        } else {
+            None
+        };
         let result = self.view.root_on(self.cursor);
         self.after_root(result, "Rooted on the selected branch");
+        if let Some(node) = other {
+            self.root_other(|view| view.root_on(node), "Rooted both trees on the branch");
+        }
+    }
+
+    // Roots the tree not in focus with `root`, then compares again.
+    fn root_other(
+        &mut self,
+        root: impl FnOnce(&mut TreeView) -> anyhow::Result<NodeId>,
+        done: &str,
+    ) {
+        let failed = self
+            .with_other(|app| {
+                let result = root(&mut app.view);
+                app.after_root(result, done);
+                app.message.take().filter(|m| m != done)
+            })
+            .flatten();
+        self.sync_compare();
+        self.message = Some(failed.unwrap_or_else(|| done.to_string()));
     }
 
     // Flips the order of the clades below the selected node.
@@ -1813,15 +1853,31 @@ impl<'a> App<'a> {
     fn root_at_midpoint(&mut self) {
         let result = self.view.root_at_midpoint();
         self.after_root(result, "Rooted at the midpoint");
+        if self.roots_both() {
+            self.root_other(
+                |view| view.root_at_midpoint(),
+                "Rooted both at the midpoint",
+            );
+        }
     }
 
     fn restore_root(&mut self) {
-        if !self.view.restore_root() {
-            self.message = Some(String::from("Already at the original root"));
-            return;
+        let restored = self.view.restore_root();
+        if restored {
+            let root = self.view.tree().root();
+            self.after_root(Ok(root), "Original root restored");
         }
-        let root = self.view.tree().root();
-        self.after_root(Ok(root), "Original root restored");
+        if self.roots_both() {
+            self.root_other(
+                |view| {
+                    view.restore_root();
+                    Ok(view.tree().root())
+                },
+                "Original roots restored",
+            );
+        } else if !restored {
+            self.message = Some(String::from("Already at the original root"));
+        }
     }
 
     // Refreshes the layout after rooting and moves to `node`.
@@ -2486,7 +2542,7 @@ fn next_decimals(current: Option<usize>) -> Option<usize> {
     }
 }
 
-fn on_off(what: &str, is_on: bool) -> String {
+pub(super) fn on_off(what: &str, is_on: bool) -> String {
     format!("{what} {}", if is_on { "on" } else { "off" })
 }
 

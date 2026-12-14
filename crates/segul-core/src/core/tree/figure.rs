@@ -798,7 +798,7 @@ impl<'a> TreeFigure<'a> {
 }
 
 /// Positions of the figure parts, in points.
-struct Layout<'a> {
+pub(super) struct Layout<'a> {
     scene: &'a TreeScene,
     style: &'a TreeFigureStyle,
     tokens: ChartTokens,
@@ -814,12 +814,25 @@ struct Layout<'a> {
     names_end: f64,
     // Left edge of each clade bar, in the order of `scene.clade_bars`.
     bar_xs: Vec<f64>,
-    width: f64,
-    height: f64,
+    pub(super) width: f64,
+    pub(super) height: f64,
+    // Text drawn turned back, for a figure mirrored as a whole, so it
+    // still reads left to right.
+    flip_text: bool,
 }
 
 impl<'a> Layout<'a> {
-    fn new(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+    pub(super) fn new(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+        Self::with_flip(scene, style, false)
+    }
+
+    /// Layout of a figure that is drawn mirrored as a whole, with its text
+    /// turned back to read left to right.
+    pub(super) fn mirrored(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+        Self::with_flip(scene, style, true)
+    }
+
+    fn with_flip(scene: &'a TreeScene, style: &'a TreeFigureStyle, flip_text: bool) -> Self {
         let tokens = ChartTokens::with_background(&style.theme, style.background);
         let line = style.branch_color.unwrap_or(tokens.text);
         let margin = style.margin_pt.max(0.0);
@@ -882,6 +895,7 @@ impl<'a> Layout<'a> {
             bar_xs: Vec::new(),
             width: 0.0,
             height,
+            flip_text,
         };
         layout.names_end = layout.name_end(f64::NEG_INFINITY, f64::INFINITY);
         layout.bar_xs = layout.place_bars(&bar_widths);
@@ -986,7 +1000,12 @@ impl<'a> Layout<'a> {
             .collect()
     }
 
-    fn emit(&self) -> String {
+    /// Right end of the tip name on row `y`, or of the tip without names.
+    pub(super) fn tip_end(&self, y: f64) -> f64 {
+        self.name_end(y - 0.25, y + 0.25)
+    }
+
+    pub(super) fn emit(&self) -> String {
         let mut out = String::with_capacity(128 + self.scene.row_count * 400);
         let _ = writeln!(
             out,
@@ -1019,7 +1038,7 @@ impl<'a> Layout<'a> {
         self.left + (x - self.x_min) * self.per_unit
     }
 
-    fn py(&self, y: f64) -> f64 {
+    pub(super) fn py(&self, y: f64) -> f64 {
         self.top + y * self.style.row_pt
     }
 
@@ -1028,7 +1047,7 @@ impl<'a> Layout<'a> {
             return;
         };
         let size = self.style.tip_size_pt * 1.4;
-        markup::text_box(
+        self.text_box(
             out,
             self.left,
             self.style.margin_pt,
@@ -1153,7 +1172,7 @@ impl<'a> Layout<'a> {
                 CladeLabelAlign::Center => (top + bottom) * 0.5 - h * 0.5,
                 CladeLabelAlign::Bottom => bottom - h,
             };
-            markup::text_box(
+            self.text_box(
                 out,
                 x + stroke + LABEL_GAP,
                 y,
@@ -1264,7 +1283,7 @@ impl<'a> Layout<'a> {
     }
 
     // Items `emit` draws, counted without drawing them.
-    fn drawn_items(&self) -> usize {
+    pub(super) fn drawn_items(&self) -> usize {
         let lines = if self.is_shrunk() {
             let (vertical, horizontal) = self.merged_lines();
             vertical.len() + horizontal.len()
@@ -1361,7 +1380,7 @@ impl<'a> Layout<'a> {
         for label in &self.scene.node_labels {
             let w = label.text.chars().count() as f64 * size * CHAR_SHARE + 2.0;
             // Above the branch, ending at the node.
-            markup::text_box(
+            self.text_box(
                 out,
                 self.px(label.x) - w - 1.0,
                 self.py(label.y) - size * 1.3,
@@ -1445,9 +1464,10 @@ impl<'a> Layout<'a> {
         if parts.is_empty() {
             return;
         }
+        let (open, close) = self.flip_marks();
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, box(height: {}pt, align(left + horizon, text(size: {}pt{}, fill: {})[#{}])))",
+            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(height: {}pt, align(left + horizon, text(size: {}pt{}, fill: {})[#{}])){close})",
             markup::num(x),
             markup::num(cy - h * 0.5),
             markup::num(h),
@@ -1455,6 +1475,58 @@ impl<'a> Layout<'a> {
             weight,
             markup::rgb(self.tokens.text),
             parts.join("#")
+        );
+    }
+
+    // Wraps text so it reads left to right on a mirrored figure.
+    fn flip_marks(&self) -> (&'static str, &'static str) {
+        if self.flip_text {
+            ("scale(x: -100%, ", ")")
+        } else {
+            ("", "")
+        }
+    }
+
+    // A text box, as `markup::text_box` draws it. On a mirrored figure the
+    // box turns back around its middle, so left and right alignment swap
+    // to keep the text at the same end of the box.
+    #[allow(clippy::too_many_arguments)]
+    fn text_box(
+        &self,
+        out: &mut String,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+        content: &str,
+        style: TextStyle,
+    ) {
+        if !self.flip_text {
+            markup::text_box(out, x, y, w, h, content, style);
+            return;
+        }
+        let align = match style.align {
+            TextAlign::Left => "right",
+            TextAlign::Center => "center",
+            TextAlign::Right => "left",
+        };
+        let weight = if style.bold { ", weight: \"bold\"" } else { "" };
+        let italic = if style.italic {
+            ", style: \"italic\""
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, scale(x: -100%, box(width: {}pt, height: {}pt, \
+             align({align} + horizon, text(size: {}pt{weight}{italic}, fill: {}, {})))))",
+            markup::num(x),
+            markup::num(y),
+            markup::num(w.max(0.0)),
+            markup::num(h.max(0.0)),
+            markup::num(style.size_pt),
+            markup::rgb(style.color),
+            markup::string(content)
         );
     }
 
@@ -1689,7 +1761,7 @@ impl<'a> Layout<'a> {
                     _ => start + (box_w - w) * 0.5,
                 };
                 markup::hline(out, bar_x, bar_x + w, y, 1.0, self.tokens.text);
-                markup::text_box(
+                self.text_box(
                     out,
                     bar_x + w * 0.5 - box_w * 0.5,
                     y + 2.0,
@@ -1715,7 +1787,7 @@ impl<'a> Layout<'a> {
                         self.axis_number(value, step)
                     };
                     let box_w = text.chars().count() as f64 * size * CHAR_SHARE + 8.0;
-                    markup::text_box(
+                    self.text_box(
                         out,
                         px - box_w * 0.5,
                         y + 4.0,
@@ -1729,7 +1801,7 @@ impl<'a> Layout<'a> {
         }
         if let Some(label) = self.style.axis_label.as_deref().filter(|l| !l.is_empty()) {
             let w = self.tree_width;
-            markup::text_box(
+            self.text_box(
                 out,
                 self.left,
                 y + 4.0 + size * 1.6,
@@ -1875,7 +1947,7 @@ fn step_decimals(step: f64) -> usize {
     (-step.log10().floor()).max(0.0) as usize
 }
 
-fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
+pub(super) fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
     use anyhow::Context;
 
     if let Some(parent) = output.parent()
@@ -1889,7 +1961,7 @@ fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 // `value` with thousands separated by commas, such as `3,676,264`.
-fn group_digits(value: usize) -> String {
+pub(super) fn group_digits(value: usize) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (i, c) in digits.chars().enumerate() {
@@ -1903,7 +1975,7 @@ fn group_digits(value: usize) -> String {
 
 // `value` rounded down to two significant digits, such as 230,000 for
 // 234,567, so limits read as estimates.
-fn round_down(value: usize) -> usize {
+pub(super) fn round_down(value: usize) -> usize {
     let mut unit = 1;
     while value / unit >= 100 {
         unit *= 10;

@@ -6,7 +6,7 @@
 
 use ratatui::Frame;
 use ratatui::buffer::Buffer;
-use ratatui::layout::{Constraint, Layout, Rect};
+use ratatui::layout::{Constraint, Layout, Position, Rect};
 use ratatui::style::{Color, Style, Stylize};
 use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
@@ -14,7 +14,7 @@ use ratatui::widgets::canvas::{Canvas as Plot, Line as PlotLine};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Widget, Wrap};
 use segul_core::color::residue::{ResiduePalette, ResidueScheme};
 use segul_core::color::{Colormap, Rgb, Theme, blend};
-use segul_core::core::tree::compare::CladeStatus;
+use segul_core::core::tree::compare::{CladeStatus, LinkStatus};
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot, overview_plot};
 use segul_core::core::tree::support::{SupportClass, is_support_label};
 use segul_core::core::tree::tip_label::TipSpan;
@@ -476,9 +476,16 @@ fn render_tangle(
             (node_line(app, tip), selected)
         })
         .collect();
+    let status = app.tip_link_status();
+    // The other tree follows the focused one as it scrolls.
+    let fraction = app.scrolls_together().then(|| app.scroll_fraction());
     let others = app
         .with_other(|app| {
             prepare_canvas(app, other);
+            if let Some(fraction) = fraction {
+                app.set_scroll_fraction(fraction);
+                prepare_canvas(app, other);
+            }
             render_side(buf, other, app, palette, None, !focus_mirrored);
             app.tip_links()
                 .iter()
@@ -490,38 +497,80 @@ fn render_tangle(
     prepare_canvas(app, focus);
 
     let height = gutter.height as f64;
-    let mut lines: Vec<(f64, f64, bool)> = focused
+    let mut lines: Vec<(f64, f64, bool, Color)> = focused
         .iter()
         .zip(&others)
-        .filter_map(|(&(a, selected), &b)| Some((a?, b?, selected)))
-        .filter(|&(a, b, _)| !(a < 0.0 && b < 0.0 || a >= height && b >= height))
-        .map(|(a, b, selected)| {
+        .enumerate()
+        .filter_map(|(i, (&(a, selected), &b))| {
+            let color = match status.get(i) {
+                Some(LinkStatus::Moved) => palette.conflict,
+                _ => palette.link,
+            };
+            Some((a?, b?, selected, color))
+        })
+        .filter(|&(a, b, _, _)| !(a < 0.0 && b < 0.0 || a >= height && b >= height))
+        .map(|(a, b, selected, color)| {
             // The left tree's tip is always at x = 0.
             if focus_mirrored {
-                (b, a, selected)
+                (b, a, selected, color)
             } else {
-                (a, b, selected)
+                (a, b, selected, color)
             }
         })
         .collect();
-    lines.sort_by_key(|&(_, _, selected)| selected);
-    let (link, accent) = (palette.link, palette.accent);
+    lines.sort_by_key(|&(_, _, selected, _)| selected);
+    let accent = palette.accent;
+    let (left, right) = if focus_mirrored {
+        (other, focus)
+    } else {
+        (focus, other)
+    };
+    // Leaders through the blank cells after each name reach the tips.
+    for &(a, b, selected, color) in &lines {
+        let color = if selected { accent } else { color };
+        draw_leader(buf, left, a, color, true);
+        draw_leader(buf, right, b, color, false);
+    }
     Plot::default()
         .marker(Marker::Braille)
         .x_bounds([0.0, 1.0])
         .y_bounds([0.0, height])
         .paint(|ctx| {
-            for &(a, b, selected) in &lines {
+            for &(a, b, selected, color) in &lines {
                 ctx.draw(&PlotLine {
                     x1: 0.0,
                     y1: height - a - 0.5,
                     x2: 1.0,
                     y2: height - b - 0.5,
-                    color: if selected { accent } else { link },
+                    color: if selected { accent } else { color },
                 });
             }
         })
         .render(gutter, buf);
+}
+
+// A line from the gutter edge of `area` along row `line`, through blank
+// cells up to the tip's name: leftward from the right edge for the left
+// tree, rightward from the left edge for the right tree.
+fn draw_leader(buf: &mut Buffer, area: Rect, line: f64, color: Color, is_left: bool) {
+    if line < 0.0 || line >= area.height as f64 || area.width == 0 {
+        return;
+    }
+    let y = area.y + line.round() as u16;
+    let columns: Box<dyn Iterator<Item = u16>> = if is_left {
+        Box::new((area.x..area.right()).rev())
+    } else {
+        Box::new(area.x..area.right())
+    };
+    for x in columns {
+        let Some(cell) = buf.cell_mut(Position::new(x, y)) else {
+            break;
+        };
+        if cell.symbol() != " " {
+            break;
+        }
+        cell.set_symbol("─").set_fg(color);
+    }
 }
 
 // Lines from each moved clade to where the other tree puts it, in lanes
@@ -1718,9 +1767,9 @@ const HELP: &[(&str, &str, &str)] = &[
         "Root on branch, midpoint, original; rotate",
     ),
     (
-        "[ / ], Tab x u w",
-        "[ / ], Tab x u w",
-        "Next tree; 2 trees: switch, view, untangle, swap",
+        "[ / ], Tab x u w b l k",
+        "[ / ], Tab x u w b l k",
+        "Next tree; 2 trees: switch, view, untangle, swap, root both, sync, colors",
     ),
     (
         "Ctrl+F, F3",

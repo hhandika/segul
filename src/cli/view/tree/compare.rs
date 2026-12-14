@@ -10,14 +10,15 @@ use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 
 use segul_core::core::tree::compare::{
-    CladeStatus, ConflictLink, Side, TipAssociation, TreeComparison, count_crossings, untangle,
+    CladeStatus, ConflictLink, LinkStatus, Side, TipAssociation, TreeComparison, count_crossings,
+    matching_node, untangle,
 };
 use segul_core::core::tree::overview::{OverviewKind, OverviewPlot};
 use segul_core::core::tree::tip_label::TipFormat;
 use segul_core::core::tree::view::{TreeScale, TreeView};
 use segul_core::parser::tree::{NodeId, TreeFmt};
 
-use super::app::{App, fit_name_width, spawn_count};
+use super::app::{App, fit_name_width, on_off, spawn_count};
 use super::layers::Layers;
 use super::lines::LineLayout;
 use super::symbols::SymbolState;
@@ -57,6 +58,16 @@ impl CompareView {
             Self::Off => Self::Tangle,
         }
     }
+}
+
+/// How lines between linked tips are colored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(super) enum LinkColors {
+    /// One color for every line.
+    #[default]
+    Plain,
+    /// Lines of tips in moved clades in the conflict color.
+    Status,
 }
 
 /// One tree and where the viewer is in it.
@@ -160,6 +171,11 @@ pub(super) struct CompareState<'a> {
     pub(super) view: CompareView,
     /// Rotate clades so lines between tips cross less.
     pub(super) untangle: bool,
+    /// The tree not in focus follows the focused one as it scrolls.
+    pub(super) scroll_together: bool,
+    /// Rooting acts on both trees.
+    pub(super) root_both: bool,
+    pub(super) link_colors: LinkColors,
     // Links from a file; `None` links tips with the same name.
     assoc: Option<TipAssociation>,
     pub(super) comparison: Option<TreeComparison>,
@@ -181,6 +197,9 @@ impl<'a> CompareState<'a> {
             focus: Side::Left,
             view,
             untangle,
+            scroll_together: true,
+            root_both: false,
+            link_colors: LinkColors::Plain,
             assoc,
             comparison: None,
             error: None,
@@ -255,6 +274,87 @@ impl<'a> App<'a> {
                 Side::Right => (l.right, l.left),
             })
             .collect()
+    }
+
+    /// Whether each tip link joins tips in moved clades, in
+    /// [`App::tip_links`] order. Empty when lines are not colored by it.
+    pub(super) fn tip_link_status(&self) -> Vec<LinkStatus> {
+        let Some(compare) = &self.compare else {
+            return Vec::new();
+        };
+        let Some(cmp) = &compare.comparison else {
+            return Vec::new();
+        };
+        if compare.link_colors != LinkColors::Status {
+            return Vec::new();
+        }
+        let (left, right) = match compare.focus {
+            Side::Left => (self.view.tree(), compare.other.view.tree()),
+            Side::Right => (compare.other.view.tree(), self.view.tree()),
+        };
+        cmp.link_status(left, right)
+    }
+
+    /// Whether the tree not in focus scrolls with the focused one.
+    pub(super) fn scrolls_together(&self) -> bool {
+        self.is_tangle() && self.compare.as_ref().is_some_and(|c| c.scroll_together)
+    }
+
+    /// Whether rooting acts on both trees.
+    pub(super) fn roots_both(&self) -> bool {
+        self.compare.as_ref().is_some_and(|c| c.root_both)
+    }
+
+    /// Node of the other tree to root on with the branch above `node` of
+    /// the focused tree, so both share a root.
+    pub(super) fn matching_root(&self, node: NodeId) -> Result<NodeId, String> {
+        let compare = self
+            .compare
+            .as_ref()
+            .ok_or("Open a second tree with --compare")?;
+        let cmp = compare
+            .comparison
+            .as_ref()
+            .ok_or("The trees could not be compared")?;
+        let other = compare.other.view.tree();
+        matching_node(self.view.tree(), other, cmp.links(), compare.focus, node)
+            .ok_or_else(|| String::from("No matching clade in the other tree"))
+    }
+
+    /// Turns following the focused tree's scroll on or off.
+    pub(super) fn toggle_scroll_together(&mut self) {
+        let Some(compare) = &mut self.compare else {
+            self.message = Some(String::from("Open a second tree with --compare"));
+            return;
+        };
+        compare.scroll_together = !compare.scroll_together;
+        self.message = Some(on_off("Scroll together", compare.scroll_together));
+    }
+
+    /// Turns rooting both trees on or off.
+    pub(super) fn toggle_root_both(&mut self) {
+        let Some(compare) = &mut self.compare else {
+            self.message = Some(String::from("Open a second tree with --compare"));
+            return;
+        };
+        compare.root_both = !compare.root_both;
+        self.message = Some(on_off("Root both trees", compare.root_both));
+    }
+
+    /// Colors lines by one color, or by whether their tips moved.
+    pub(super) fn cycle_link_colors(&mut self) {
+        let Some(compare) = &mut self.compare else {
+            self.message = Some(String::from("Open a second tree with --compare"));
+            return;
+        };
+        compare.link_colors = match compare.link_colors {
+            LinkColors::Plain => LinkColors::Status,
+            LinkColors::Status => LinkColors::Plain,
+        };
+        self.message = Some(String::from(match compare.link_colors {
+            LinkColors::Plain => "Lines in one color",
+            LinkColors::Status => "Lines of moved tips colored",
+        }));
     }
 
     /// Summary for the toolbar: the view, splits that differ, and crossing
@@ -406,6 +506,23 @@ impl<'a> App<'a> {
         }
     }
 
+    /// Position of the scroll from the first row (0) to the last (1).
+    pub(super) fn scroll_fraction(&self) -> f64 {
+        let last = self.last_top_row();
+        if last == 0 {
+            0.0
+        } else {
+            self.top_row as f64 / last as f64
+        }
+    }
+
+    /// Scrolls to `fraction` of the way from the first row to the last.
+    pub(super) fn set_scroll_fraction(&mut self, fraction: f64) {
+        let last = self.last_top_row();
+        self.top_row = (fraction.clamp(0.0, 1.0) * last as f64).round() as usize;
+        self.clamp_scroll();
+    }
+
     // Swaps the focused tree with the other one. Returns whether there is
     // another tree.
     fn swap_slots(&mut self) -> bool {
@@ -440,6 +557,10 @@ mod test {
 
     fn key(code: KeyCode) -> KeyEvent {
         KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    fn with_ctrl(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::CONTROL)
     }
 
     fn open<'a>(left: &'a [PathBuf], right: &'a [PathBuf], untangle: bool) -> App<'a> {
@@ -534,5 +655,111 @@ mod test {
         app.handle_key(key(KeyCode::Char('w')));
         assert!(app.is_mirrored());
         assert_eq!(app.path(), left[0].as_path());
+    }
+
+    // Selects the clade of the tips `names` in the focused tree.
+    fn select_clade(app: &mut App, names: &[&str]) {
+        let tree = app.view.tree();
+        let tips: Vec<NodeId> = tree
+            .leaves()
+            .filter(|&id| tree.label(id).is_some_and(|l| names.contains(&l)))
+            .collect();
+        let mut node = tips[0];
+        while !tips.iter().all(|&tip| {
+            let mut current = Some(tip);
+            while let Some(id) = current {
+                if id == node {
+                    return true;
+                }
+                current = tree.parent(id);
+            }
+            false
+        }) {
+            node = tree.parent(node).unwrap();
+        }
+        app.cursor = node;
+        app.is_selected = true;
+    }
+
+    fn other_rerooted(app: &App) -> bool {
+        app.compare.as_ref().unwrap().other.view.is_rerooted()
+    }
+
+    #[test]
+    fn test_root_both_on_matching_clade() {
+        let left = files("compare_left.nwk");
+        let right = files("compare_right.nwk");
+        let mut app = open(&left, &right, false);
+        app.handle_key(key(KeyCode::Char('b')));
+        assert!(app.roots_both());
+        select_clade(&mut app, &["A", "B"]);
+        app.handle_key(key(KeyCode::Char('r')));
+        assert!(app.view.is_rerooted());
+        assert!(other_rerooted(&app));
+        assert!(app.compare.as_ref().unwrap().comparison.is_some());
+    }
+
+    #[test]
+    fn test_root_both_without_match_roots_nothing() {
+        let left = files("compare_left.nwk");
+        let right = files("compare_right.nwk");
+        let mut app = open(&left, &right, false);
+        app.handle_key(key(KeyCode::Char('b')));
+        select_clade(&mut app, &["A", "B", "C"]);
+        app.handle_key(key(KeyCode::Char('r')));
+        assert!(!app.view.is_rerooted());
+        assert!(!other_rerooted(&app));
+        assert_eq!(
+            app.message.as_deref(),
+            Some("No matching clade in the other tree")
+        );
+    }
+
+    #[test]
+    fn test_root_one_leaves_other() {
+        let left = files("compare_left.nwk");
+        let right = files("compare_right.nwk");
+        let mut app = open(&left, &right, false);
+        app.handle_key(key(KeyCode::Char('R')));
+        assert!(app.view.is_rerooted());
+        assert!(!other_rerooted(&app));
+        app.handle_key(key(KeyCode::Char('b')));
+        app.handle_key(key(KeyCode::Char('R')));
+        assert!(other_rerooted(&app));
+        app.handle_key(with_ctrl(KeyCode::Char('r')));
+        assert!(!app.view.is_rerooted());
+        assert!(!other_rerooted(&app));
+    }
+
+    #[test]
+    fn test_scroll_fraction_round_trip() {
+        let left = files("compare_left.nwk");
+        let right = files("compare_right.nwk");
+        let mut app = open(&left, &right, false);
+        assert!(app.scrolls_together());
+        app.canvas_lines = 2;
+        app.set_scroll_fraction(1.0);
+        assert!(app.top_row > 0);
+        assert_eq!(app.top_row, app.last_top_row());
+        assert_eq!(app.scroll_fraction(), 1.0);
+        app.set_scroll_fraction(0.0);
+        assert_eq!(app.top_row, 0);
+        app.handle_key(key(KeyCode::Char('l')));
+        assert!(!app.scrolls_together());
+    }
+
+    #[test]
+    fn test_link_colors_by_status() {
+        let left = files("compare_left.nwk");
+        let right = files("compare_right.nwk");
+        let mut app = open(&left, &right, false);
+        assert!(app.tip_link_status().is_empty());
+        app.handle_key(key(KeyCode::Char('k')));
+        let status = app.tip_link_status();
+        assert_eq!(status.len(), app.tip_links().len());
+        assert_eq!(
+            status.iter().filter(|s| **s == LinkStatus::Moved).count(),
+            1
+        );
     }
 }

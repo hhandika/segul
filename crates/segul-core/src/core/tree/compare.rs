@@ -252,6 +252,96 @@ impl TreeComparison {
     pub fn unlinked(&self, side: Side) -> usize {
         self.unlinked[side.index()]
     }
+
+    /// Whether each link, in [`TreeComparison::links`] order, has a tip in
+    /// a clade that sits elsewhere in the other tree.
+    pub fn link_status(&self, left: &Tree, right: &Tree) -> Vec<LinkStatus> {
+        let moved = |tree: &Tree, side: Side, tip: NodeId| {
+            self.conflict_links(side)
+                .iter()
+                .any(|arc| is_ancestor(tree, arc.from, tip))
+        };
+        self.links
+            .iter()
+            .map(|l| {
+                if moved(left, Side::Left, l.left) || moved(right, Side::Right, l.right) {
+                    LinkStatus::Moved
+                } else {
+                    LinkStatus::Shared
+                }
+            })
+            .collect()
+    }
+}
+
+/// Whether a tip link joins tips the two trees place alike.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum LinkStatus {
+    #[default]
+    Shared,
+    /// A tip of the link sits in a clade that moved in the other tree.
+    Moved,
+}
+
+/// Indexes of the links in `links` whose tip on `side` is `node` or below it.
+pub fn links_under(tree: &Tree, links: &[TipLink], side: Side, node: NodeId) -> Vec<usize> {
+    links
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| is_ancestor(tree, node, link_tip(l, side)))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// Node of `to` whose branch splits off the same linked tips as the branch
+/// above `node` in `from`, the tree on `from_side`. Rooting both trees on
+/// these nodes gives them the same root. `None` when no branch of `to`
+/// splits the linked tips that way.
+pub fn matching_node(
+    from: &Tree,
+    to: &Tree,
+    links: &[TipLink],
+    from_side: Side,
+    node: NodeId,
+) -> Option<NodeId> {
+    let to_side = from_side.other();
+    let all: AHashSet<NodeId> = links.iter().map(|l| link_tip(l, to_side)).collect();
+    let inside: AHashSet<NodeId> = links_under(from, links, from_side, node)
+        .into_iter()
+        .map(|i| link_tip(&links[i], to_side))
+        .collect();
+    if inside.is_empty() || inside.len() == all.len() {
+        return None;
+    }
+    let outside: AHashSet<NodeId> = all.difference(&inside).copied().collect();
+    [inside, outside]
+        .iter()
+        .find_map(|set| clade_of(to, set, &all))
+}
+
+fn link_tip(link: &TipLink, side: Side) -> NodeId {
+    match side {
+        Side::Left => link.left,
+        Side::Right => link.right,
+    }
+}
+
+// The clade of `tree` holding exactly the tips of `set` among `linked`,
+// other than the root.
+fn clade_of(tree: &Tree, set: &AHashSet<NodeId>, linked: &AHashSet<NodeId>) -> Option<NodeId> {
+    let first = *set.iter().next()?;
+    let mut current = Some(first);
+    while let Some(id) = current {
+        if set.iter().all(|&tip| is_ancestor(tree, id, tip)) {
+            let below = linked
+                .iter()
+                .filter(|&&tip| is_ancestor(tree, id, tip))
+                .count();
+            return (below == set.len() && !tree.is_root(id)).then_some(id);
+        }
+        current = tree.parent(id);
+    }
+    None
 }
 
 /// Reorders clades of both trees so tip links cross less, keeping the
@@ -779,6 +869,74 @@ mod test {
         assert_eq!(arcs.len(), 1);
         assert_eq!(names(&right, arcs[0].from), vec!["C"]);
         assert_eq!(names(&right, arcs[0].to), vec!["A", "B"]);
+    }
+
+    #[test]
+    fn test_link_status_marks_moved_tips() {
+        let left = open("compare_left.nwk");
+        let right = open("compare_right.nwk");
+        let cmp =
+            TreeComparison::new(&left, &right, &TipAssociation::identical(&left, &right)).unwrap();
+        let status = cmp.link_status(&left, &right);
+        let moved: Vec<&str> = cmp
+            .links()
+            .iter()
+            .zip(&status)
+            .filter(|(_, s)| **s == LinkStatus::Moved)
+            .filter_map(|(l, _)| left.label(l.left))
+            .collect();
+        assert_eq!(moved, vec!["C"]);
+    }
+
+    #[test]
+    fn test_links_under_clade() {
+        let left = open("compare_left.nwk");
+        let right = open("compare_right.nwk");
+        let cmp =
+            TreeComparison::new(&left, &right, &TipAssociation::identical(&left, &right)).unwrap();
+        let ab = mrca_of(&left, &["A", "B"]);
+        let mut under: Vec<&str> = links_under(&left, cmp.links(), Side::Left, ab)
+            .into_iter()
+            .filter_map(|i| left.label(cmp.links()[i].left))
+            .collect();
+        under.sort();
+        assert_eq!(under, vec!["A", "B"]);
+    }
+
+    #[test]
+    fn test_matching_node() {
+        let left = open("compare_left.nwk");
+        let right = open("compare_right.nwk");
+        let cmp =
+            TreeComparison::new(&left, &right, &TipAssociation::identical(&left, &right)).unwrap();
+        let links = cmp.links();
+        let ab = mrca_of(&left, &["A", "B"]);
+        let found = matching_node(&left, &right, links, Side::Left, ab).unwrap();
+        assert_eq!(names(&right, found), vec!["A", "B"]);
+        let c = tip(&left, "C");
+        let found = matching_node(&left, &right, links, Side::Left, c).unwrap();
+        assert_eq!(names(&right, found), vec!["C"]);
+        // A, B, and C share no branch in the right tree.
+        let abc = mrca_of(&left, &["A", "C"]);
+        assert_eq!(matching_node(&left, &right, links, Side::Left, abc), None);
+        // The root splits off nothing.
+        assert_eq!(
+            matching_node(&left, &right, links, Side::Left, left.root()),
+            None
+        );
+    }
+
+    #[test]
+    fn test_matching_node_across_root() {
+        let left = parse_tree_str("((A,B),(C,D));").unwrap();
+        let right = parse_tree_str("(A,(B,(C,D)));").unwrap();
+        let cmp =
+            TreeComparison::new(&left, &right, &TipAssociation::identical(&left, &right)).unwrap();
+        let ab = mrca_of(&left, &["A", "B"]);
+        let found = matching_node(&left, &right, cmp.links(), Side::Left, ab).unwrap();
+        assert_eq!(names(&right, found), vec!["C", "D"]);
+        let found = matching_node(&right, &left, cmp.links(), Side::Right, found).unwrap();
+        assert!(names(&left, found) == vec!["A", "B"] || names(&left, found) == vec!["C", "D"]);
     }
 
     #[test]

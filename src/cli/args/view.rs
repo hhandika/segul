@@ -41,7 +41,8 @@ pub(crate) enum ViewSubcommand {
         Two trees:\n  \
         segul view tree -i host.nwk --compare parasite.nwk --associations links.csv\n\n\
         Tab moves between the trees, x switches side by side, conflicts, and one tree, \
-        u untangles, and w swaps sides.\n\n\
+        u untangles, and w swaps sides. b roots both trees, l scrolls them together, \
+        and k colors lines of moved tips.\n\n\
         IQ-TREE concordance trees:\n  \
         segul view tree -i concord.cf.tree.nex --support-from label\n\n\
         Ctrl+K Y picks where support is read from: node labels or a value key."
