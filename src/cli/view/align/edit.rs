@@ -286,6 +286,7 @@ impl App<'_> {
             .as_ref()
             .and_then(|track| self.view.edited_partitions(track));
         self.profile = None;
+        self.stop_profile = None;
         self.stops = None;
         self.selected.clear();
         self.site_mark = None;

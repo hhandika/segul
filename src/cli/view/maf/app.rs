@@ -21,6 +21,11 @@ const MAX_NAME_WIDTH: u16 = 60;
 pub(super) enum OverviewMeasure {
     Score,
     Sequences,
+    Coverage,
+    Density,
+    Gaps,
+    Inversions,
+    Species,
 }
 
 impl OverviewMeasure {
@@ -28,13 +33,23 @@ impl OverviewMeasure {
         match self {
             OverviewMeasure::Score => "Block score",
             OverviewMeasure::Sequences => "Sequences",
+            OverviewMeasure::Coverage => "Aligned bases",
+            OverviewMeasure::Density => "Block density",
+            OverviewMeasure::Gaps => "Insertion ratio",
+            OverviewMeasure::Inversions => "Reverse strand",
+            OverviewMeasure::Species => "Species presence",
         }
     }
 
     fn next(self) -> Self {
         match self {
             OverviewMeasure::Score => OverviewMeasure::Sequences,
-            OverviewMeasure::Sequences => OverviewMeasure::Score,
+            OverviewMeasure::Sequences => OverviewMeasure::Coverage,
+            OverviewMeasure::Coverage => OverviewMeasure::Density,
+            OverviewMeasure::Density => OverviewMeasure::Gaps,
+            OverviewMeasure::Gaps => OverviewMeasure::Inversions,
+            OverviewMeasure::Inversions => OverviewMeasure::Species,
+            OverviewMeasure::Species => OverviewMeasure::Score,
         }
     }
 }
@@ -85,6 +100,7 @@ pub(super) struct App {
     pub(super) areas: Areas,
     sidebar_top: usize,
     overview: Option<MafOverview>,
+    species_grid: Option<(usize, usize, Vec<f32>)>,
     is_chord: bool,
     resizing: bool,
 }
@@ -116,6 +132,7 @@ impl App {
             areas: Areas::default(),
             sidebar_top: 0,
             overview: None,
+            species_grid: None,
             is_chord: false,
             resizing: false,
         };
@@ -139,12 +156,36 @@ impl App {
 
     /// Overview bars for a strip `width` cells wide, computed once per
     /// width.
-    pub(super) fn overview(&mut self, width: usize) -> &MafOverview {
+    pub(super) fn ensure_overview(&mut self, width: usize) {
         let width = width.max(1);
         if self.overview.as_ref().is_none_or(|o| o.bins.len() != width) {
             self.overview = Some(self.view.overview(width));
         }
-        self.overview.as_ref().expect("Overview was just computed")
+    }
+
+    pub(super) fn overview_ref(&self) -> Option<&MafOverview> {
+        self.overview.as_ref()
+    }
+
+    /// Species presence heatmap for `(row_bins, col_bins)`, computed once
+    /// per size.
+    pub(super) fn ensure_species_grid(&mut self, row_bins: usize, col_bins: usize) {
+        let row_bins = row_bins.max(1).min(self.view.species().len());
+        let col_bins = col_bins.max(1);
+        if self
+            .species_grid
+            .as_ref()
+            .is_none_or(|(r, c, _)| *r != row_bins || *c != col_bins)
+        {
+            let grid = self.view.species_grid(row_bins, col_bins);
+            self.species_grid = Some((row_bins, col_bins, grid));
+        }
+    }
+
+    pub(super) fn species_grid_ref(&self) -> Option<(usize, usize, &[f32])> {
+        self.species_grid
+            .as_ref()
+            .map(|(r, c, v)| (*r, *c, v.as_slice()))
     }
 
     /// Bar of the overview holding the current block.
@@ -412,16 +453,7 @@ impl App {
     // A reference name from what the user typed: the name itself, or the
     // part after the species, such as `chr22` for `hg38.chr22`.
     fn resolve_reference(&self, name: &str) -> Option<String> {
-        let references = self.view.references();
-        references
-            .iter()
-            .find(|r| r.as_str() == name)
-            .or_else(|| {
-                references
-                    .iter()
-                    .find(|r| r.split_once('.').is_some_and(|(_, rest)| rest == name))
-            })
-            .cloned()
+        self.view.resolve_reference(name).map(str::to_string)
     }
 
     // Moves the cursor to one-based reference `position` in this block.
@@ -429,9 +461,17 @@ impl App {
         let Some(reference) = self.block.rows.first() else {
             return;
         };
-        let column = (0..self.columns.len())
-            .find(|&c| reference.position_at(self.columns[c]) == Some(position))
-            .unwrap_or(0);
+        let column = match reference.column_of_position(position) {
+            Some(block_col) => {
+                let idx = self.columns.partition_point(|&c| c < block_col);
+                if self.columns.get(idx).copied() == Some(block_col) {
+                    idx
+                } else {
+                    0
+                }
+            }
+            None => 0,
+        };
         self.set_cursor(0, column);
     }
 

@@ -153,52 +153,130 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
     frame.render_widget(Line::from(spans), area);
 }
 
-// Bars of block score or sequence count, the current block marked, then
-// an axis of reference positions or block numbers.
+// Bars of block score, sequences, coverage, density, gaps, inversions, or
+// species presence, the current block marked, then an axis of reference
+// positions or block numbers.
 fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palette) {
     let width = area.width as usize;
     let measure = app.measure;
-    let sequence_total = app.view.species().len().max(1) as f64;
-    let overview = app.overview(width).clone();
-    let current = app.current_bin();
-    let value = |bin: &segul_core::core::maf::view::MafOverviewBin| match measure {
-        OverviewMeasure::Score => bin.max_score.unwrap_or(0.0).max(0.0),
-        OverviewMeasure::Sequences => bin.max_sequences as f64,
-    };
-    let top = match measure {
-        OverviewMeasure::Score => overview.bins.iter().map(value).fold(0.0, f64::max),
-        OverviewMeasure::Sequences => sequence_total,
-    };
+    app.ensure_overview(width);
     let rows = OVERVIEW_BAR_ROWS as usize;
-    let eighths = rows * 8;
-    for (x, bin) in overview.bins.iter().enumerate() {
-        let is_current = Some(x) == current;
-        if bin.block_count == 0 && !is_current {
-            continue;
+    if measure == OverviewMeasure::Species {
+        app.ensure_species_grid(rows * 2, width);
+    }
+    let current = app.current_bin();
+    let max_seq = app
+        .view
+        .max_sequences()
+        .max(app.view.species().len())
+        .max(1) as f64;
+    let reference = app.view.reference().map(str::to_string);
+    let block_count = app.view.block_count();
+    let Some(overview) = app.overview_ref() else {
+        return;
+    };
+
+    if measure == OverviewMeasure::Species {
+        if let Some((row_bins, col_bins, grid)) = app.species_grid_ref() {
+            for row in 0..rows {
+                for x in 0..width {
+                    let col = x * col_bins / width.max(1);
+                    let top_bin = row * 2;
+                    let bot_bin = row * 2 + 1;
+                    let fg = if top_bin < row_bins {
+                        palette.data_share(grid[top_bin * col_bins + col])
+                    } else {
+                        Color::Reset
+                    };
+                    let bg = if bot_bin < row_bins {
+                        palette.data_share(grid[bot_bin * col_bins + col])
+                    } else {
+                        Color::Reset
+                    };
+                    let cell = &mut buf[(area.x + x as u16, area.y + row as u16)];
+                    if Some(x) == current {
+                        cell.set_char('┃').set_fg(palette.accent).set_bg(bg);
+                    } else {
+                        cell.set_char('▀').set_fg(fg).set_bg(bg);
+                    }
+                }
+            }
         }
-        // Files without scores draw every block at full height.
-        let share = if top > 0.0 { value(bin) / top } else { 1.0 };
-        let mut filled = ((share * eighths as f64).round() as usize).clamp(1, eighths);
-        let color = if is_current {
-            filled = eighths;
-            palette.accent
-        } else {
-            palette.mono
+    } else {
+        let min_score = overview.min_score.unwrap_or(0.0);
+        let max_score = overview.max_score.unwrap_or(0.0);
+        let has_negative = min_score < 0.0;
+        let score_span = (max_score - min_score).max(0.0);
+
+        let value = |bin: &segul_core::core::maf::view::MafOverviewBin| match measure {
+            OverviewMeasure::Score => {
+                let Some(score) = bin.max_score else {
+                    return 0.0;
+                };
+                if has_negative {
+                    if score_span > 0.0 {
+                        (score - min_score) / score_span
+                    } else {
+                        1.0
+                    }
+                } else {
+                    score.max(0.0)
+                }
+            }
+            OverviewMeasure::Sequences => bin.max_sequences as f64,
+            OverviewMeasure::Coverage => bin.aligned_bases as f64,
+            OverviewMeasure::Density => bin.block_count as f64,
+            OverviewMeasure::Gaps => bin.gap_fraction,
+            OverviewMeasure::Inversions => {
+                bin.reverse_blocks as f64 / bin.block_count.max(1) as f64
+            }
+            OverviewMeasure::Species => 0.0,
         };
-        for row in 0..rows {
-            let from_bottom = rows - 1 - row;
-            let level = filled.saturating_sub(from_bottom * 8).min(8);
-            if level == 0 {
+        let top = match measure {
+            OverviewMeasure::Score => {
+                if has_negative {
+                    1.0
+                } else {
+                    overview.bins.iter().map(value).fold(0.0, f64::max)
+                }
+            }
+            OverviewMeasure::Sequences => max_seq,
+            OverviewMeasure::Coverage | OverviewMeasure::Density => {
+                overview.bins.iter().map(value).fold(0.0, f64::max)
+            }
+            OverviewMeasure::Gaps | OverviewMeasure::Inversions => 1.0,
+            OverviewMeasure::Species => 1.0,
+        };
+        let eighths = rows * 8;
+        for (x, bin) in overview.bins.iter().enumerate() {
+            let is_current = Some(x) == current;
+            if bin.block_count == 0 && !is_current {
                 continue;
             }
-            buf[(area.x + x as u16, area.y + row as u16)]
-                .set_char(BARS[level])
-                .set_fg(color);
+            // Files without scores draw every block at full height.
+            let share = if top > 0.0 { value(bin) / top } else { 1.0 };
+            let mut filled = ((share * eighths as f64).round() as usize).clamp(1, eighths);
+            let color = if is_current {
+                filled = eighths;
+                palette.accent
+            } else {
+                palette.mono
+            };
+            for row in 0..rows {
+                let from_bottom = rows - 1 - row;
+                let level = filled.saturating_sub(from_bottom * 8).min(8);
+                if level == 0 {
+                    continue;
+                }
+                buf[(area.x + x as u16, area.y + row as u16)]
+                    .set_char(BARS[level])
+                    .set_fg(color);
+            }
         }
     }
     let axis_y = area.y + OVERVIEW_BAR_ROWS;
     let (left, middle, right) = if overview.is_by_position {
-        let reference = app.view.reference().unwrap_or_default();
+        let reference = reference.as_deref().unwrap_or_default();
         (
             format!("{}:{}", reference, thousands(overview.start as i128 + 1)),
             thousands(((overview.start + overview.end) / 2) as i128),
@@ -208,7 +286,7 @@ fn render_overview(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palett
         (
             String::from("Block 1"),
             String::from("file order"),
-            format!("Block {}", count(app.view.block_count())),
+            format!("Block {}", count(block_count)),
         )
     };
     let style = Style::new().dim();
@@ -290,9 +368,14 @@ fn render_sidebar(frame: &mut Frame, area: Rect, app: &mut App, palette: &Palett
         });
         let range = range_label(&summary, app.view.reference().is_none());
         lines.push(Line::from(truncate(&format!(" {range}"), width)).dim());
-        let label = format!(" {}/{}", summary.sequence_count, species);
+        let denom = app.view.max_sequences().max(species);
+        let label = if summary.sequence_count <= species {
+            format!(" {}/{}", summary.sequence_count, species)
+        } else {
+            format!(" {} seqs", summary.sequence_count)
+        };
         let room = bar_width.saturating_sub(label.chars().count());
-        let filled = (summary.sequence_count * room).div_ceil(species).min(room);
+        let filled = (summary.sequence_count * room).div_ceil(denom).min(room);
         lines.push(Line::from(vec![
             Span::from(" "),
             Span::from("█".repeat(filled)).fg(palette.tertiary),
@@ -307,15 +390,24 @@ fn render_block_header(frame: &mut Frame, area: Rect, app: &App) {
     let Some(summary) = app.view.block_summary(app.index()) else {
         return;
     };
+    let species = app.view.species().len();
+    let seq_text = if summary.sequence_count <= species {
+        format!(
+            "{} of {} species",
+            count(summary.sequence_count),
+            count(species)
+        )
+    } else {
+        format!("{} sequences", count(summary.sequence_count))
+    };
     let line = Line::from(vec![
         Span::from(format!(" Block {}", count(app.index() + 1))).bold(),
         Span::from(format!(
-            "  {} · score {} · {} columns · {} of {} species",
+            "  {} · score {} · {} columns · {}",
             range_label(&summary, true),
             score_label(summary.score),
             count(summary.columns),
-            count(summary.sequence_count),
-            count(app.view.species().len())
+            seq_text
         ))
         .dim(),
     ]);
@@ -415,6 +507,9 @@ fn cell_style(
     row: usize,
     reference: Option<u8>,
 ) -> (Color, Color, char) {
+    if code == 0 || code == b' ' {
+        return (Color::Reset, Color::Reset, ' ');
+    }
     let upper = code.to_ascii_uppercase();
     let is_gap = code == b'-' || code == b'.';
     let letter = code as char;
@@ -526,19 +621,27 @@ fn status_label(status: &str) -> &str {
     }
 }
 
-// One-based, inclusive range, such as `hg38.chr22:16,050,113–16,050,231 +`.
+// One-based, inclusive range, such as `hg38.chr22:16,050,113–16,050,231 +`,
+// or `hg38.chr22:16,050,112 (0 bp) +` when empty.
 fn range_label(summary: &MafBlockSummary, with_reference: bool) -> String {
     let reference = if with_reference {
         format!("{}:", summary.reference)
     } else {
         String::new()
     };
+    let strand = if summary.is_reverse { "−" } else { "+" };
+    if summary.start >= summary.end {
+        return format!(
+            "{}{} (0 bp) {strand}",
+            reference,
+            thousands(summary.start as i128)
+        );
+    }
     format!(
-        "{}{}–{} {}",
+        "{}{}–{} {strand}",
         reference,
         thousands(summary.start as i128 + 1),
         thousands(summary.end as i128),
-        if summary.is_reverse { "−" } else { "+" }
     )
 }
 
@@ -575,11 +678,7 @@ const HELP: &[(&str, &str, &str)] = &[
     ("+ / - / Ctrl+0", "+ / - / Ctrl+0", "Zoom in / out / reset"),
     ("F2 or Ctrl+K C", "Ctrl+K C", "Cycle color mode"),
     ("F4 or Ctrl+K L", "Ctrl+K L", "Toggle letters"),
-    (
-        "F5 or Ctrl+K O",
-        "Ctrl+K O",
-        "Overview: block score or sequences",
-    ),
+    ("F5 or Ctrl+K O", "Ctrl+K O", "Cycle overview measure"),
     ("F6 or Ctrl+K H", "Ctrl+K H", "Hide or show reference gaps"),
     ("Ctrl+B", "Ctrl+B", "Toggle block list"),
     ("< / >", "< / >", "Narrow / widen names"),
@@ -701,5 +800,30 @@ mod test {
             empty_row_note(&row),
             " mm39.chr10 · not in this block · bases between blocks, 1,204 bp"
         );
+        let zero = MafBlockSummary {
+            start: 100,
+            end: 100,
+            ..summary
+        };
+        assert_eq!(range_label(&zero, true), "hg38.chr22:100 (0 bp) +");
+    }
+
+    #[test]
+    fn test_render_all_overview_measures() {
+        let view = MafView::open(Path::new("tests/files/maf/simple.maf")).unwrap();
+        let mut app = App::new(view).unwrap();
+        for measure in [
+            OverviewMeasure::Score,
+            OverviewMeasure::Sequences,
+            OverviewMeasure::Coverage,
+            OverviewMeasure::Density,
+            OverviewMeasure::Gaps,
+            OverviewMeasure::Inversions,
+            OverviewMeasure::Species,
+        ] {
+            app.measure = measure;
+            let text = screen(&mut app);
+            assert!(text.contains(measure.label()));
+        }
     }
 }

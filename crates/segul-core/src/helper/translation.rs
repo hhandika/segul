@@ -62,6 +62,13 @@ const BASE_2BIT: [u8; 256] = {
     table
 };
 
+const BASE_2BIT_RNA: [u8; 256] = {
+    let mut table = BASE_2BIT;
+    table[b'U' as usize] = 3;
+    table[b'u' as usize] = 3;
+    table
+};
+
 const fn encode_codon(c: &[u8]) -> Option<usize> {
     if c.len() != 3 {
         return None;
@@ -257,14 +264,13 @@ const BASE_MASK: [u8; 256] = {
 /// ```
 #[inline]
 pub fn translate_codon(codon: &[u8; 3], table: &CodonTable) -> u8 {
-    let masks = codon.map(|b| BASE_MASK[b as usize]);
-    // One bit set in every mask: plain bases, the common case.
-    if masks.iter().all(|m| m.is_power_of_two()) {
-        let index = masks
-            .iter()
-            .fold(0usize, |acc, m| (acc << 2) | m.trailing_zeros() as usize);
-        return table[index];
+    let i0 = BASE_2BIT_RNA[codon[0] as usize];
+    let i1 = BASE_2BIT_RNA[codon[1] as usize];
+    let i2 = BASE_2BIT_RNA[codon[2] as usize];
+    if (i0 | i1 | i2) < 4 {
+        return table[((i0 as usize) << 4) | ((i1 as usize) << 2) | (i2 as usize)];
     }
+    let masks = codon.map(|b| BASE_MASK[b as usize]);
     let gaps = codon.iter().filter(|&&b| b == b'-').count();
     let missing = codon.iter().filter(|&&b| b == b'?').count();
     if gaps == 3 {

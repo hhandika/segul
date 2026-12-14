@@ -396,8 +396,7 @@ fn render_stops(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palette) 
         return Line::from(" Stop codons need DNA").dim();
     }
     let width = area.width as usize;
-    let frame = app.codon_frame();
-    let profile = app.view.stop_profile(&frame, width);
+    let profile = app.stop_profile(width).to_vec();
     let bins = profile.len();
     let most = profile.iter().copied().max().unwrap_or(0);
     for x in 0..width {
@@ -957,20 +956,23 @@ fn cursor_status(app: &App) -> String {
 // The codon under the cursor and its amino acid.
 fn codon_status(app: &App, frame: &CodonFrame) -> String {
     let view = &app.view;
-    let Some(start) = frame.codon_start(app.site, view.length()) else {
+    if app.site >= view.row_len(app.row) {
+        return String::new();
+    }
+    if frame.codon_start(app.site, view.length()).is_none() {
         return String::from(" · no codon");
+    }
+    let Some((bases, amino)) = view.translate_at(app.row, app.site, frame) else {
+        return String::from(" · incomplete");
     };
-    let bases: String = (start..start + 3)
-        .map(|s| view.residue(app.row, s).map_or(' ', char::from))
-        .collect();
-    let amino = view.codon_tile(app.row, 1, start, 1, frame).codes[0];
+    let bases: String = bases.iter().map(|&b| char::from(b)).collect();
     let name = match amino {
         b'*' => String::from("* stop"),
         b'!' => String::from("! broken"),
         0 | NO_CODON => String::from("incomplete"),
         code => (code as char).to_string(),
     };
-    format!(" · codon {} → {}", bases.trim_end(), name)
+    format!(" · codon {bases} → {name}")
 }
 
 // Keys for Windows and Linux, keys for macOS, and the action. macOS

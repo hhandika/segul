@@ -23,7 +23,6 @@
 //! ```
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
 
 use rayon::prelude::*;
 
@@ -42,6 +41,8 @@ pub const NO_PHASE: u8 = 3;
 const STOP_CHUNK: usize = 64;
 // Sites read at a time when scanning a row for stops.
 const SCAN_SITES: usize = 1 << 16;
+// Maximum alignment length for storing exact per-site stop counts (~3 MiB).
+const SITE_COUNTS_LIMIT: usize = 1 << 18;
 
 /// How codons are laid over alignment columns.
 #[derive(Debug, Clone, PartialEq)]
@@ -83,6 +84,8 @@ pub(super) struct StopScan {
     rows: [Vec<u32>; 3],
     // Per frame: stops starting in each STOP_CHUNK sites, over all rows.
     chunks: [Vec<u32>; 3],
+    // Per frame: exact stops starting at each site for alignments up to SITE_COUNTS_LIMIT.
+    site_counts: Option<[Vec<u32>; 3]>,
 }
 
 impl CodonFrame {
@@ -116,6 +119,9 @@ impl CodonFrame {
     /// First site of the codon covering `site` in an alignment of `length`
     /// sites, or none outside a whole codon.
     pub fn codon_start(&self, site: usize, length: usize) -> Option<usize> {
+        if site >= length {
+            return None;
+        }
         let (start, end) = self.segment_of(site, length);
         let first = start + self.frame;
         if site < first {
@@ -128,30 +134,98 @@ impl CodonFrame {
     // Segment holding `site`: its first site and exclusive end.
     fn segment_of(&self, site: usize, length: usize) -> (usize, usize) {
         let index = self.anchors.partition_point(|&a| a <= site) - 1;
-        let end = self.anchors.get(index + 1).copied().unwrap_or(length);
-        (self.anchors[index], end)
+        let start = self.anchors[index].min(length);
+        let end = self
+            .anchors
+            .get(index + 1)
+            .copied()
+            .unwrap_or(length)
+            .min(length);
+        (start, end)
+    }
+
+    // Clamped `(start, end)` segments covering `0..length`.
+    fn segments(&self, length: usize) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        for (i, &start) in self.anchors.iter().enumerate() {
+            if start >= length {
+                break;
+            }
+            let end = self
+                .anchors
+                .get(i + 1)
+                .copied()
+                .unwrap_or(length)
+                .min(length);
+            if start < end {
+                out.push((start, end));
+            }
+        }
+        out
     }
 
     // Codon starts in sites `start..end`, in order.
     fn codon_starts(&self, start: usize, end: usize, length: usize) -> Vec<usize> {
+        let end = end.min(length);
+        if start >= end {
+            return Vec::new();
+        }
         let mut starts = Vec::new();
-        let mut site = start;
-        while site < end {
-            match self.codon_start(site, length) {
-                Some(codon) => {
-                    if codon >= start {
-                        starts.push(codon);
-                    }
-                    site = codon + 3;
-                }
-                None => site += 1,
+        let mut seg_idx = self
+            .anchors
+            .partition_point(|&a| a <= start)
+            .saturating_sub(1);
+        while seg_idx < self.anchors.len() {
+            let seg_start = self.anchors[seg_idx];
+            if seg_start >= end {
+                break;
             }
+            let seg_end = self
+                .anchors
+                .get(seg_idx + 1)
+                .copied()
+                .unwrap_or(length)
+                .min(length);
+            let first = seg_start + self.frame;
+            if first + 3 <= seg_end {
+                let mut codon = if start <= first {
+                    first
+                } else {
+                    first + (start - first).div_ceil(3) * 3
+                };
+                while codon < end && codon + 3 <= seg_end {
+                    starts.push(codon);
+                    codon += 3;
+                }
+            }
+            seg_idx += 1;
         }
         starts
     }
 }
 
 impl AlignmentView {
+    /// Translates the single codon covering `site` in `row`, returning its
+    /// three bases and amino acid code, or `None` past the row's end or
+    /// outside a whole codon.
+    pub fn translate_at(
+        &self,
+        row: usize,
+        site: usize,
+        frame: &CodonFrame,
+    ) -> Option<([u8; 3], u8)> {
+        if row >= self.rows() || site >= self.lengths[row] {
+            return None;
+        }
+        let codon = frame.codon_start(site, self.length)?;
+        if codon + 3 > self.lengths[row] {
+            return None;
+        }
+        let mut bases = [0u8; 3];
+        self.read(row, codon, &mut bases);
+        Some((bases, translate_codon(&bases, &frame.table)))
+    }
+
     /// Translated residues of `row_count` rows from `row_start`, `site_count`
     /// sites each from `site_start`, laid out like [`AlignmentView::tile`].
     pub fn codon_tile(
@@ -165,20 +239,20 @@ impl AlignmentView {
         let site_end = site_start + site_count;
         let mut phases = vec![NO_PHASE; site_count];
         let mut codons = Vec::new();
-        let mut site = site_start;
-        while site < site_end {
-            match frame.codon_start(site, self.length) {
-                Some(codon) => {
-                    for (s, phase) in (codon..codon + 3).zip(0u8..) {
-                        if (site_start..site_end).contains(&s) {
-                            phases[s - site_start] = phase;
-                        }
-                    }
-                    codons.push(codon);
-                    site = codon + 3;
-                }
-                None => site += 1,
+        // Include any codon starting up to 2 sites before `site_start` that
+        // overlaps `site_start..site_end`.
+        let scan_from = site_start.saturating_sub(2);
+        let all_codons = frame.codon_starts(scan_from, site_end, self.length);
+        for codon in all_codons {
+            if codon + 3 <= site_start {
+                continue;
             }
+            for (s, phase) in (codon..codon + 3).zip(0u8..) {
+                if (site_start..site_end).contains(&s) {
+                    phases[s - site_start] = phase;
+                }
+            }
+            codons.push(codon);
         }
         // Codons at the edges reach up to two sites past the tile.
         let read_start = codons.first().map_or(site_start, |&c| c.min(site_start));
@@ -189,23 +263,21 @@ impl AlignmentView {
         let mut buffer = vec![0u8; width];
         for (row, cells) in rows.zip(codes.chunks_exact_mut(site_count.max(1))) {
             let row_len = self.lengths[row];
-            buffer.fill(0);
-            self.read(row, read_start, &mut buffer);
-            for (i, cell) in cells.iter_mut().enumerate() {
-                if site_start + i < row_len {
-                    *cell = NO_CODON;
-                }
+            let valid_read = row_len.saturating_sub(read_start).min(width);
+            if valid_read > 0 {
+                self.read(row, read_start, &mut buffer[..valid_read]);
             }
+            let valid_cells = row_len.saturating_sub(site_start).min(site_count);
+            cells[..valid_cells].fill(NO_CODON);
             for &codon in &codons {
-                let code = if codon + 3 > row_len {
-                    NO_CODON
-                } else {
-                    let at = codon - read_start;
-                    let bases = [buffer[at], buffer[at + 1], buffer[at + 2]];
-                    translate_codon(&bases, &frame.table)
-                };
+                if codon + 3 > row_len {
+                    continue;
+                }
+                let at = codon - read_start;
+                let bases = [buffer[at], buffer[at + 1], buffer[at + 2]];
+                let code = translate_codon(&bases, &frame.table);
                 for s in codon..codon + 3 {
-                    if (site_start..site_end).contains(&s) && s < row_len {
+                    if (site_start..site_end).contains(&s) {
                         cells[s - site_start] = code;
                     }
                 }
@@ -229,8 +301,7 @@ impl AlignmentView {
     }
 
     /// Stop codons in `bins` runs of sites as even as possible, for an
-    /// overview. Stops count in the run holding their codon's first site,
-    /// placed to the nearest bin of 64 sites.
+    /// overview. Stops count in the run holding their codon's first site.
     pub fn stop_profile(&self, frame: &CodonFrame, bins: usize) -> Vec<usize> {
         let bins = bins.min(self.length);
         if bins == 0 {
@@ -239,6 +310,15 @@ impl AlignmentView {
         let scan = self.stop_scan(frame);
         let bin_of = |site: usize| site * bins / self.length;
         let mut profile = vec![0usize; bins];
+        if let Some(sites) = &scan.site_counts {
+            for (site, &count) in sites[frame.frame].iter().enumerate() {
+                if count > 0 {
+                    profile[bin_of(site)] += count as usize;
+                }
+            }
+            return profile;
+        }
+        let mut spanning = Vec::new();
         for (chunk, &count) in scan.chunks[frame.frame].iter().enumerate() {
             if count == 0 {
                 continue;
@@ -248,10 +328,35 @@ impl AlignmentView {
             if bin_of(start) == bin_of(end - 1) {
                 profile[bin_of(start)] += count as usize;
             } else {
-                // The chunk spans bins, so place each stop at its own site.
-                for site in self.chunk_stops(frame, chunk) {
-                    profile[bin_of(site)] += 1;
-                }
+                spanning.push(chunk);
+            }
+        }
+        if !spanning.is_empty() {
+            let active_rows: Vec<usize> = (0..self.rows())
+                .filter(|&r| scan.rows[frame.frame][r] > 0)
+                .collect();
+            let partial: Vec<usize> = spanning
+                .par_iter()
+                .fold(
+                    || vec![0usize; bins],
+                    |mut local, &chunk| {
+                        for site in self.chunk_stops(frame, chunk, &active_rows) {
+                            local[bin_of(site)] += 1;
+                        }
+                        local
+                    },
+                )
+                .reduce(
+                    || vec![0usize; bins],
+                    |mut a, b| {
+                        for (x, y) in a.iter_mut().zip(b) {
+                            *x += y;
+                        }
+                        a
+                    },
+                );
+            for (p, v) in profile.iter_mut().zip(partial) {
+                *p += v;
             }
         }
         profile
@@ -267,10 +372,36 @@ impl AlignmentView {
         site: usize,
         forward: bool,
     ) -> Option<(usize, usize)> {
+        self.find_stop(frame, row, site, forward, false)
+    }
+
+    /// Nearest stop codon from `(row, site)` in `forward` order, optionally
+    /// including a codon starting at `(row, site)` when `inclusive` is true.
+    pub fn find_stop(
+        &self,
+        frame: &CodonFrame,
+        row: usize,
+        site: usize,
+        forward: bool,
+        inclusive: bool,
+    ) -> Option<(usize, usize)> {
         if self.length == 0 || self.rows() == 0 {
             return None;
         }
         let scan = self.stop_scan(frame);
+        let active_rows: Vec<usize> = if forward {
+            (0..self.rows())
+                .filter(|&r| scan.rows[frame.frame][r] > 0)
+                .collect()
+        } else {
+            (0..self.rows())
+                .rev()
+                .filter(|&r| scan.rows[frame.frame][r] > 0)
+                .collect()
+        };
+        if active_rows.is_empty() {
+            return None;
+        }
         let chunks = &scan.chunks[frame.frame];
         let here = frame.codon_start(site, self.length).unwrap_or(site);
         let first = here / STOP_CHUNK;
@@ -279,6 +410,8 @@ impl AlignmentView {
         } else {
             Box::new((0..=first.min(chunks.len().saturating_sub(1))).rev())
         };
+        let mut row_buf = [0u8; STOP_CHUNK + 2];
+        let mut tile = Vec::new();
         for chunk in order {
             if chunks[chunk] == 0 {
                 continue;
@@ -289,22 +422,35 @@ impl AlignmentView {
             if !forward {
                 starts.reverse();
             }
-            let tile = self.tile(0, self.rows(), start, end - start + 2);
+            if starts.is_empty() {
+                continue;
+            }
             let width = end - start + 2;
-            let mut rows: Vec<usize> = (0..self.rows()).collect();
-            if !forward {
-                rows.reverse();
+            tile.resize(active_rows.len() * width, 0);
+            for (idx, &r) in active_rows.iter().enumerate() {
+                let row_len = self.lengths[r];
+                let valid = row_len.saturating_sub(start).min(width);
+                if valid > 0 {
+                    self.read(r, start, &mut row_buf[..valid]);
+                    tile[idx * width..idx * width + valid].copy_from_slice(&row_buf[..valid]);
+                }
             }
             for codon in starts {
-                let is_after = |r: usize| match forward {
-                    true => codon > here || (codon == here && r > row),
-                    false => codon < here || (codon == here && r < row),
+                let is_match_row = |r: usize| match forward {
+                    true => {
+                        codon > here
+                            || (codon == here && if inclusive { r >= row } else { r > row })
+                    }
+                    false => {
+                        codon < here
+                            || (codon == here && if inclusive { r <= row } else { r < row })
+                    }
                 };
-                for &r in &rows {
-                    if !is_after(r) || codon + 3 > self.lengths[r] {
+                for (idx, &r) in active_rows.iter().enumerate() {
+                    if !is_match_row(r) || codon + 3 > self.lengths[r] {
                         continue;
                     }
-                    let at = r * width + codon - start;
+                    let at = idx * width + codon - start;
                     let bases = [tile[at], tile[at + 1], tile[at + 2]];
                     if translate_codon(&bases, &frame.table) == STOP {
                         return Some((r, codon));
@@ -315,20 +461,30 @@ impl AlignmentView {
         None
     }
 
-    // First site of every stop codon starting in `chunk`, once per row.
-    fn chunk_stops(&self, frame: &CodonFrame, chunk: usize) -> Vec<usize> {
+    // First site of every stop codon starting in `chunk`, across `active_rows`.
+    fn chunk_stops(&self, frame: &CodonFrame, chunk: usize, active_rows: &[usize]) -> Vec<usize> {
         let start = chunk * STOP_CHUNK;
         let end = (start + STOP_CHUNK).min(self.length);
         let width = end - start + 2;
-        let tile = self.tile(0, self.rows(), start, width);
+        let starts = frame.codon_starts(start, end, self.length);
+        if starts.is_empty() {
+            return Vec::new();
+        }
+        let mut buf = vec![0u8; width];
         let mut sites = Vec::new();
-        for codon in frame.codon_starts(start, end, self.length) {
-            for row in 0..self.rows() {
-                if codon + 3 > self.lengths[row] {
+        for &row in active_rows {
+            let row_len = self.lengths[row];
+            let valid = row_len.saturating_sub(start).min(width);
+            if valid < 3 {
+                continue;
+            }
+            self.read(row, start, &mut buf[..valid]);
+            for &codon in &starts {
+                if codon + 3 > row_len {
                     continue;
                 }
-                let at = row * width + codon - start;
-                let bases = [tile[at], tile[at + 1], tile[at + 2]];
+                let at = codon - start;
+                let bases = [buf[at], buf[at + 1], buf[at + 2]];
                 if translate_codon(&bases, &frame.table) == STOP {
                     sites.push(codon);
                 }
@@ -352,46 +508,96 @@ impl AlignmentView {
         scan
     }
 
-    // Counts stops of every frame in every row, in parallel over rows.
+    // Counts stops of every frame in every row, in parallel over rows with
+    // thread-local chunk accumulators and a single pass per window.
     fn scan_stops(&self, frame: &CodonFrame) -> StopScan {
         let chunk_count = self.length.div_ceil(STOP_CHUNK);
-        let chunks: [Vec<AtomicU32>; 3] =
-            [0, 1, 2].map(|_| (0..chunk_count).map(|_| AtomicU32::new(0)).collect());
-        let layouts = [0, 1, 2].map(|f| frame.with_frame(f));
-        let per_row: Vec<[u32; 3]> = (0..self.rows())
+        let use_sites = self.length <= SITE_COUNTS_LIMIT;
+        let segments = frame.segments(self.length);
+
+        struct Accum {
+            rows: Vec<(usize, [u32; 3])>,
+            chunks: [Vec<u32>; 3],
+            sites: Option<[Vec<u32>; 3]>,
+        }
+
+        let init = || Accum {
+            rows: Vec::new(),
+            chunks: [0, 1, 2].map(|_| vec![0u32; chunk_count]),
+            sites: use_sites.then(|| [0, 1, 2].map(|_| vec![0u32; self.length])),
+        };
+
+        let merged = (0..self.rows())
             .into_par_iter()
-            .map(|row| {
+            .fold(init, |mut acc, row| {
                 let mut counts = [0u32; 3];
                 let row_len = self.lengths[row];
                 let mut buffer = vec![0u8; SCAN_SITES + 2];
-                let mut start = 0;
+                let mut start = 0usize;
                 while start < row_len {
                     let end = (start + SCAN_SITES).min(row_len);
                     let width = (end + 2).min(row_len) - start;
+                    if width < 3 {
+                        break;
+                    }
                     self.read(row, start, &mut buffer[..width]);
-                    for (f, layout) in layouts.iter().enumerate() {
-                        for codon in layout.codon_starts(start, end, self.length) {
-                            if codon + 3 > row_len {
-                                continue;
-                            }
+                    let max_codon = end.min(row_len.saturating_sub(2));
+                    let mut seg_idx = segments.partition_point(|&(_, se)| se <= start);
+                    while seg_idx < segments.len() {
+                        let (seg_start, seg_end) = segments[seg_idx];
+                        if seg_start >= max_codon {
+                            break;
+                        }
+                        let from = start.max(seg_start);
+                        let to = max_codon.min(seg_end.saturating_sub(2));
+                        for codon in from..to {
+                            let f = (codon - seg_start) % 3;
                             let at = codon - start;
                             let bases = [buffer[at], buffer[at + 1], buffer[at + 2]];
                             if translate_codon(&bases, &frame.table) == STOP {
                                 counts[f] += 1;
-                                chunks[f][codon / STOP_CHUNK].fetch_add(1, Ordering::Relaxed);
+                                acc.chunks[f][codon / STOP_CHUNK] += 1;
+                                if let Some(sites) = acc.sites.as_mut() {
+                                    sites[f][codon] += 1;
+                                }
                             }
                         }
+                        seg_idx += 1;
                     }
                     start = end;
                 }
-                counts
+                acc.rows.push((row, counts));
+                acc
             })
-            .collect();
+            .reduce(init, |mut a, b| {
+                a.rows.extend(b.rows);
+                for f in 0..3 {
+                    for (dst, &src) in a.chunks[f].iter_mut().zip(&b.chunks[f]) {
+                        *dst += src;
+                    }
+                }
+                if let (Some(sa), Some(sb)) = (a.sites.as_mut(), &b.sites) {
+                    for f in 0..3 {
+                        for (dst, &src) in sa[f].iter_mut().zip(&sb[f]) {
+                            *dst += src;
+                        }
+                    }
+                }
+                a
+            });
+
+        let mut rows = [0, 1, 2].map(|_| vec![0u32; self.rows()]);
+        for (row, counts) in merged.rows {
+            for f in 0..3 {
+                rows[f][row] = counts[f];
+            }
+        }
         StopScan {
             table: frame.table,
             anchors: frame.anchors.clone(),
-            rows: [0, 1, 2].map(|f| per_row.iter().map(|c| c[f]).collect()),
-            chunks: chunks.map(|c| c.into_iter().map(AtomicU32::into_inner).collect()),
+            rows,
+            chunks: merged.chunks,
+            site_counts: merged.sites,
         }
     }
 }
@@ -444,10 +650,15 @@ mod test {
                 None,
             ]
         );
+        // Anchors past alignment length are clamped cleanly.
+        let oversized = CodonFrame::new(GeneticCodes::StandardCode, 0, &[20]);
+        assert_eq!(oversized.codon_start(4, 5), None);
+        assert_eq!(oversized.codon_start(2, 5), Some(0));
+        assert_eq!(oversized.codon_start(21, 5), None);
     }
 
     #[test]
-    fn test_codon_tile() {
+    fn test_codon_tile_and_translate_at() {
         let view = fixture();
         let frame = CodonFrame::new(GeneticCodes::StandardCode, 0, &[]);
         let tile = view.codon_tile(0, 4, 0, 12, &frame);
@@ -457,6 +668,8 @@ mod test {
         assert_eq!(rows[2], b"MMM!!!LLLWWW");
         assert_eq!(rows[3], b"MMMKKKLLLXXX");
         assert_eq!(tile.phases, vec![0, 1, 2, 0, 1, 2, 0, 1, 2, 0, 1, 2]);
+        assert_eq!(view.translate_at(1, 4, &frame), Some((*b"TAA", b'*')));
+        assert_eq!(view.translate_at(0, 15, &frame), None);
     }
 
     #[test]
@@ -478,6 +691,7 @@ mod test {
         let frame = CodonFrame::new(GeneticCodes::StandardCode, 0, &[]);
         let tile = view.codon_tile(0, 1, 0, 12, &frame);
         assert_eq!(&tile.codes, b"MMMKKK~~\0\0\0\0");
+        assert_eq!(view.translate_at(0, 8, &frame), None);
     }
 
     #[test]
@@ -495,18 +709,15 @@ mod test {
     }
 
     #[test]
-    fn test_stop_search() {
-        let (view, _dir) = open(">a\nATGTAAATGTAG\n>b\nTAAATGATGATG\n");
+    fn test_stop_search_and_inclusive() {
+        let (view, _dir) = open(">a\nTAAATGTAG\n>b\nATGTAAATG\n");
         let frame = CodonFrame::new(GeneticCodes::StandardCode, 0, &[]);
-        assert_eq!(view.next_stop(&frame, 0, 0, true), Some((1, 0)));
-        assert_eq!(view.next_stop(&frame, 1, 0, true), Some((0, 3)));
-        assert_eq!(view.next_stop(&frame, 0, 4, true), Some((0, 9)));
-        assert_eq!(view.next_stop(&frame, 0, 9, true), None);
-        assert_eq!(view.next_stop(&frame, 0, 9, false), Some((0, 3)));
-        assert_eq!(view.next_stop(&frame, 0, 3, false), Some((1, 0)));
-        assert_eq!(view.next_stop(&frame, 1, 0, false), None);
-        let profile = view.stop_profile(&frame, 2);
-        assert_eq!(profile.iter().sum::<usize>(), 3);
+        assert_eq!(view.find_stop(&frame, 0, 0, true, false), Some((1, 3)));
+        assert_eq!(view.find_stop(&frame, 0, 0, true, true), Some((0, 0)));
+        assert_eq!(view.find_stop(&frame, 1, 8, false, true), Some((0, 6)));
+        assert_eq!(view.next_stop(&frame, 0, 0, true), Some((1, 3)));
+        assert_eq!(view.next_stop(&frame, 0, 6, true), None);
+        assert_eq!(view.next_stop(&frame, 0, 6, false), Some((1, 3)));
     }
 
     #[test]

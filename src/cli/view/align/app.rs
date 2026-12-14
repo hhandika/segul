@@ -155,6 +155,8 @@ pub(super) struct App<'a> {
     pub(super) overview: OverviewMode,
     /// Site profile of the last overview width, kept between draws.
     pub(super) profile: Option<(usize, Vec<WindowStat>)>,
+    /// Stop profile of the last overview width, frame, and genetic code.
+    pub(super) stop_profile: Option<(usize, usize, GeneticCodes, Vec<usize>)>,
     pub(super) letters: bool,
     pub(super) window_size: usize,
     pub(super) selected: BTreeSet<usize>,
@@ -218,6 +220,7 @@ impl<'a> App<'a> {
             stops: None,
             overview: OverviewMode::Residues,
             profile: None,
+            stop_profile: None,
             letters: true,
             window_size,
             selected: BTreeSet::new(),
@@ -327,13 +330,35 @@ impl<'a> App<'a> {
         self.profile.as_ref().map_or(&[], |(_, p)| p)
     }
 
+    /// Stop codons in `bins` even runs of sites, cached until frame, code,
+    /// width, or alignment changes.
+    pub(super) fn stop_profile(&mut self, bins: usize) -> &[usize] {
+        let key = (bins, self.frame, self.genetic_code);
+        let matches = self
+            .stop_profile
+            .as_ref()
+            .is_some_and(|(b, f, g, _)| (*b, *f, *g) == key);
+        if !matches {
+            let frame = self.codon_frame();
+            let profile = self.view.stop_profile(&frame, bins);
+            self.stop_profile = Some((bins, self.frame, self.genetic_code, profile));
+        }
+        self.stop_profile.as_ref().map_or(&[], |(_, _, _, p)| p)
+    }
+
     /// How codons lie over the sites: the frame, counted from each
     /// partition when there are any, and the genetic code.
     pub(super) fn codon_frame(&self) -> CodonFrame {
-        let anchors: Vec<usize> = match &self.partitions {
-            Some(track) => track.blocks.iter().map(|b| b.start).collect(),
-            None => Vec::new(),
-        };
+        let length = self.view.length();
+        let mut anchors = Vec::new();
+        if let Some(track) = &self.partitions {
+            for b in &track.blocks {
+                anchors.push(b.start);
+                if b.end < length {
+                    anchors.push(b.end);
+                }
+            }
+        }
         CodonFrame::new(self.genetic_code, self.frame, &anchors)
     }
 
@@ -924,6 +949,7 @@ impl<'a> App<'a> {
         }
         self.frame = (self.frame + 1) % 3;
         self.stops = None;
+        self.stop_profile = None;
         self.message = Some(self.frame_note());
     }
 
@@ -1132,9 +1158,13 @@ impl<'a> App<'a> {
                 self.message = message;
                 if !view.is_dna() {
                     self.translation = Translation::Off;
+                    if self.overview == OverviewMode::Stops {
+                        self.overview = OverviewMode::Residues;
+                    }
                 }
                 self.view = view;
                 self.profile = None;
+                self.stop_profile = None;
                 self.stops = None;
                 self.file_index = index;
                 self.selected.clear();
@@ -1444,6 +1474,21 @@ mod test {
         app.handle_key(key(KeyCode::F(5)));
         app.handle_key(key(KeyCode::F(5)));
         assert_eq!(app.overview, OverviewMode::Residues);
+    }
+
+    #[test]
+    fn test_stops_overview_resets_on_aa_file_and_caches() {
+        let files = [
+            PathBuf::from("tests/files/codons.fas"),
+            PathBuf::from("tests/files/simple_aa.fas"),
+        ];
+        let mut app = app(&files);
+        app.overview = OverviewMode::Stops;
+        assert_eq!(app.stop_profile(4).iter().sum::<usize>(), 1);
+        assert!(app.stop_profile.is_some());
+        app.handle_key(with(KeyCode::PageDown, KeyModifiers::CONTROL));
+        assert_eq!(app.overview, OverviewMode::Residues);
+        assert!(app.stop_profile.is_none());
     }
 
     #[test]
