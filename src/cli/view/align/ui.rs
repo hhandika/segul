@@ -9,10 +9,10 @@ use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, BorderType, Clear, Paragraph, Wrap};
 
 use crate::cli::view::{centered, count, truncate};
-use crate::core::align::view::{WindowStat, is_gap};
+use crate::core::align::view::{CodonFrame, NO_CODON, WindowStat, is_gap};
 
 use super::app::{App, Overlay, OverviewMode, SIDEBAR_LINES, SidebarTab};
-use super::palette::{ColorMode, Palette};
+use super::palette::{ColorMode, Palette, Translation};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
@@ -93,7 +93,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     } else {
         None
     };
-    render_legend(frame, legend, palette, key);
+    render_legend(frame, legend, palette, app.translation.is_on(), key);
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
@@ -155,6 +155,21 @@ fn render_toolbar(frame: &mut Frame, area: Rect, app: &App) {
         Span::from("  │ ").dim(),
         Span::from(app.color.label()),
         Span::from(if app.letters { " · Letters" } else { "" }),
+        Span::from(if app.translation.is_on() {
+            let table = if app.table == "1" {
+                String::new()
+            } else {
+                format!(" · table {}", app.table)
+            };
+            format!(
+                " · {} · F{}{}",
+                app.translation.label(),
+                app.frame + 1,
+                table
+            )
+        } else {
+            String::new()
+        }),
         Span::from(format!(" · Zoom {}", app.zoom)),
         Span::from("  │ ").dim(),
         Span::from(format!(
@@ -200,6 +215,7 @@ fn render_overview(
         OverviewMode::Occupancy => Some(render_occupancy(buf, graph, app, palette)),
         OverviewMode::Variable => Some(render_variable(buf, graph, app, palette)),
         OverviewMode::Missing => Some(render_missing(buf, graph, app, palette)),
+        OverviewMode::Stops => Some(render_stops(buf, graph, app, palette)),
     };
     render_view_marker(buf, area, app, palette);
     key
@@ -368,6 +384,35 @@ fn render_missing(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) ->
     Line::from(spans)
 }
 
+// Stop codons in the current frame at each column, scaled to the most.
+fn render_stops(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palette) -> Line<'static> {
+    if !app.view.is_dna() {
+        return Line::from(" Stop codons need DNA").dim();
+    }
+    let width = area.width as usize;
+    let frame = app.codon_frame();
+    let profile = app.view.stop_profile(&frame, width);
+    let bins = profile.len();
+    let most = profile.iter().copied().max().unwrap_or(0);
+    for x in 0..width {
+        let Some(&stops) = profile.get(x * bins / width.max(1)) else {
+            continue;
+        };
+        let share = if most > 0 {
+            stops as f64 / most as f64
+        } else {
+            0.0
+        };
+        draw_bar(buf, area, x, area.height, share, palette.stop);
+    }
+    let total = app.stop_summary().total;
+    Line::from(vec![
+        Span::from("  ").bg(palette.stop),
+        Span::from(" Stop codons"),
+        Span::from(format!(" {} in frame {}", count(total), app.frame + 1)).dim(),
+    ])
+}
+
 // A bar from the bottom of `area` at column `x`, `value` (0 to 1) of
 // `rows` rows tall, in eighths. Any data shows at least one eighth.
 fn draw_bar(buf: &mut Buffer, area: Rect, x: usize, rows: u16, value: f64, color: Color) {
@@ -404,14 +449,28 @@ fn render_view_marker(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette
 }
 
 // Residue colors on the left and the overview key on the right.
-fn render_legend(frame: &mut Frame, area: Rect, palette: &Palette, key: Option<Line<'static>>) {
+fn render_legend(
+    frame: &mut Frame,
+    area: Rect,
+    palette: &Palette,
+    is_translated: bool,
+    key: Option<Line<'static>>,
+) {
     let mut spans = Vec::new();
     let mut push = |label: &'static str, color: Color| {
         spans.push(Span::from("  ").bg(color));
         spans.push(Span::from(format!(" {label}  ")));
     };
-    for &(label, color) in &palette.legend {
+    let groups = if is_translated {
+        &palette.amino_legend
+    } else {
+        &palette.legend
+    };
+    for &(label, color) in groups {
         push(label, color);
+    }
+    if is_translated {
+        push("Stop", palette.stop);
     }
     push("Gap", palette.gap);
     push("Other", palette.fallback);
@@ -632,6 +691,15 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
         _ => vec![0; sites],
     };
     let letter_at = zoom / 2;
+    let codons = app.translation.is_on().then(|| {
+        let frame = app.codon_frame();
+        let tile = view.codon_tile(app.top_row, rows, app.left_site, sites, &frame);
+        let reference = match app.color {
+            ColorMode::Reference => view.codon_tile(0, 1, app.left_site, sites, &frame).codes,
+            _ => vec![0; sites],
+        };
+        (tile, reference)
+    });
     let starts: Vec<usize> = match &app.partitions {
         Some(track) => track
             .blocks_in(app.left_site, app.left_site + sites)
@@ -647,8 +715,20 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
         for i in 0..sites {
             let code = tile[y * sites + i];
             let site = app.left_site + i;
-            let (mut bg, mut fg, mut letter) =
-                cell_style(app, palette, code, row, &reference[i..=i]);
+            let (mut bg, mut fg, mut letter) = match &codons {
+                Some((tile, codon_reference)) => codon_style(
+                    app,
+                    palette,
+                    CodonCell {
+                        base: code,
+                        amino: tile.codes[y * sites + i],
+                        phase: tile.phases[i],
+                        reference: codon_reference[i],
+                        row,
+                    },
+                ),
+                None => cell_style(app, palette, code, row, &reference[i..=i]),
+            };
             if code == 0 {
                 letter = ' ';
             }
@@ -704,6 +784,43 @@ fn cell_style(
             (palette.identity, palette.on_identity, '.')
         }
         _ => (palette.residue(code), palette.on_residue, letter),
+    }
+}
+
+// A site of translated DNA: its base, the amino acid of its codon, its
+// position in the codon, and the first row's amino acid there.
+struct CodonCell {
+    base: u8,
+    amino: u8,
+    phase: u8,
+    reference: u8,
+    row: usize,
+}
+
+// Background, foreground, and letter of a site of translated DNA. Amino
+// acids show once per codon, on its middle site.
+fn codon_style(app: &App, palette: &Palette, cell: CodonCell) -> (Color, Color, char) {
+    if cell.base == 0 {
+        return (Color::Reset, Color::Reset, ' ');
+    }
+    let letter = match app.translation {
+        Translation::Amino if cell.phase == 1 && cell.amino != NO_CODON => cell.amino as char,
+        Translation::Amino => ' ',
+        _ => cell.base as char,
+    };
+    if cell.amino == b'*' {
+        return (palette.stop, palette.on_stop, letter);
+    }
+    let is_gap = is_gap(cell.amino) || cell.amino == NO_CODON;
+    match app.color {
+        ColorMode::Mono if is_gap => (palette.gap, palette.on_residue, letter),
+        ColorMode::Mono => (palette.mono, palette.on_residue, letter),
+        // Synonymous changes read as equal to the first row.
+        ColorMode::Reference if cell.row > 0 && !is_gap && cell.reference == cell.amino => {
+            let letter = if letter == ' ' { ' ' } else { '.' };
+            (palette.identity, palette.on_identity, letter)
+        }
+        _ => (palette.amino(cell.amino), palette.on_residue, letter),
     }
 }
 
@@ -775,6 +892,9 @@ fn cursor_status(app: &App) -> String {
         position,
         residue
     );
+    if app.translation.is_on() {
+        status.push_str(&codon_status(app, &app.codon_frame()));
+    }
     if let (Some(track), Some(index)) = (&app.partitions, app.block()) {
         let block = &track.blocks[index];
         // Name the exact subset when several share the block.
@@ -792,6 +912,25 @@ fn cursor_status(app: &App) -> String {
         ));
     }
     status
+}
+
+// The codon under the cursor and its amino acid.
+fn codon_status(app: &App, frame: &CodonFrame) -> String {
+    let view = &app.view;
+    let Some(start) = frame.codon_start(app.site, view.length()) else {
+        return String::from(" · no codon");
+    };
+    let bases: String = (start..start + 3)
+        .map(|s| view.residue(app.row, s).map_or(' ', char::from))
+        .collect();
+    let amino = view.codon_tile(app.row, 1, start, 1, frame).codes[0];
+    let name = match amino {
+        b'*' => String::from("* stop"),
+        b'!' => String::from("! broken"),
+        0 | NO_CODON => String::from("incomplete"),
+        code => (code as char).to_string(),
+    };
+    format!(" · codon {} → {}", bases.trim_end(), name)
 }
 
 // Keys for Windows and Linux, keys for macOS, and the action. macOS
@@ -823,6 +962,11 @@ const HELP: &[(&str, &str, &str)] = &[
     ("F2 or Ctrl+K C", "Ctrl+K C", "Cycle color mode"),
     ("F4 or Ctrl+K L", "Ctrl+K L", "Toggle letters"),
     ("F5 or Ctrl+K O", "Ctrl+K O", "Cycle overview"),
+    (
+        "Ctrl+K A / R, ( / )",
+        "Ctrl+K A / R, ( / )",
+        "Translate / frame, previous / next stop",
+    ),
     (
         "Ctrl+B, Ctrl+K T",
         "Ctrl+B, Ctrl+K T",
@@ -1018,7 +1162,15 @@ mod test {
         let files = [PathBuf::from("tests/files/simple.fas")];
         let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
             .expect("Failed opening fixture");
-        let mut app = App::new(&files, &InputFmt::Auto, &DataType::Ignore, view, 1000);
+        let mut app = App::new(
+            &files,
+            &InputFmt::Auto,
+            &DataType::Ignore,
+            view,
+            1000,
+            "1",
+            0,
+        );
         let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
         let text = screen(&mut app, &palette);
         assert!(text.contains("simple.fas"));
@@ -1044,7 +1196,15 @@ mod test {
         let files = [PathBuf::from("tests/files/view/concat_charset.nex")];
         let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
             .expect("Failed opening fixture");
-        let mut app = App::new(&files, &InputFmt::Auto, &DataType::Ignore, view, 1000);
+        let mut app = App::new(
+            &files,
+            &InputFmt::Auto,
+            &DataType::Ignore,
+            view,
+            1000,
+            "1",
+            0,
+        );
         let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
         app.overview = OverviewMode::Occupancy;
         let text = screen(&mut app, &palette);
@@ -1068,7 +1228,15 @@ mod test {
         let files = [PathBuf::from("tests/files/view/concat_charset.nex")];
         let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
             .expect("Failed opening fixture");
-        let mut app = App::new(&files, &InputFmt::Auto, &DataType::Ignore, view, 1000);
+        let mut app = App::new(
+            &files,
+            &InputFmt::Auto,
+            &DataType::Ignore,
+            view,
+            1000,
+            "1",
+            0,
+        );
         let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
         let text = screen(&mut app, &palette);
         assert!(text.contains("Partitions (3)"));
@@ -1092,6 +1260,38 @@ mod test {
     }
 
     #[test]
+    fn test_render_translation() {
+        let files = [PathBuf::from("tests/files/codons.fas")];
+        let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
+            .expect("Failed opening fixture");
+        let mut app = App::new(
+            &files,
+            &InputFmt::Auto,
+            &DataType::Ignore,
+            view,
+            1000,
+            "1",
+            0,
+        );
+        let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
+        app.translation = Translation::Amino;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains(" M  K  L  W "));
+        assert!(text.contains(" M  *  L  W "));
+        assert!(text.contains("Amino acids · F1"));
+        assert!(text.contains("codon ATG → M"));
+        assert!(text.contains("Hydrophobic"));
+
+        app.translation = Translation::ColorByAmino;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("ATGTAACTGTGG"));
+
+        app.overview = OverviewMode::Stops;
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Stop codons 1 in frame 1"));
+    }
+
+    #[test]
     fn test_render_files() {
         let files = [
             PathBuf::from("tests/files/simple.fas"),
@@ -1099,7 +1299,15 @@ mod test {
         ];
         let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
             .expect("Failed opening fixture");
-        let mut app = App::new(&files, &InputFmt::Auto, &DataType::Ignore, view, 1000);
+        let mut app = App::new(
+            &files,
+            &InputFmt::Auto,
+            &DataType::Ignore,
+            view,
+            1000,
+            "1",
+            0,
+        );
         let palette = Palette::new(ResidueScheme::Clustal, Theme::Dark, true, true);
         let text = screen(&mut app, &palette);
         assert!(text.contains("(1/2)"));

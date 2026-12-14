@@ -8,7 +8,7 @@ pub mod logger;
 pub mod partition;
 pub mod progress;
 pub mod sequence;
-#[cfg(feature = "sequence")]
+#[cfg(any(feature = "align", feature = "sequence"))]
 pub mod translation;
 pub mod types;
 pub mod utils;

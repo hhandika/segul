@@ -1,0 +1,8 @@
+>seq_a
+ATGAAACTGTGG
+>seq_b
+ATGTAACTGTGG
+>seq_c
+ATGA-ACTGTGG
+>seq_d
+ATGAAACTGNNN

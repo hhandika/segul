@@ -40,6 +40,10 @@ use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt};
 use crate::parser::partition::PartitionParser;
 use crate::stats::sequence::{AA_STATE_BIT, DNA_STATE_BIT};
 
+mod codon;
+
+pub use codon::{CodonFrame, CodonTile, NO_CODON, NO_PHASE, StopSummary};
+
 const DNA_CHARS: &[u8] = b"ACGTUNRYSWKMBDHV";
 // Share of residues that must be nucleotide codes to call a file DNA.
 const DNA_THRESHOLD: f64 = 0.9;
@@ -106,6 +110,8 @@ pub struct AlignmentView {
     ungapped: Mutex<HashMap<usize, Vec<usize>>>,
     // Last occupancy grid, with its taxon and site bins.
     occupancy: Mutex<Option<OccupancyCache>>,
+    // Stop codon counts of the last genetic code and segment layout.
+    stops: Mutex<Option<Arc<codon::StopScan>>>,
 }
 
 impl AlignmentView {
@@ -367,6 +373,7 @@ impl AlignmentView {
             site_blocks: RwLock::new(HashMap::new()),
             ungapped: Mutex::new(HashMap::new()),
             occupancy: Mutex::new(None),
+            stops: Mutex::new(None),
         }
     }
 

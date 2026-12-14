@@ -91,6 +91,10 @@ const IDENTITY: [u32; 2] = [0xF1EFE8, 0x242422];
 // #888780 and #8A8984, which were 3.1:1 and 4.4:1, so they also pass on
 // selected cells.
 const ON_IDENTITY: [u32; 2] = [0x5F5E58, 0x9A9994];
+// Stop codons in translated views: a vivid red apart from every group,
+// with white letters at 6.8:1.
+const STOP: [u32; 2] = [0xD62828, 0xD62828];
+const ON_STOP: [u32; 2] = [0xFFFFFF, 0xFFFFFF];
 const ACCENT: [u32; 2] = [0x0F6E56, 0x5DCAA5];
 const TERTIARY: [u32; 2] = [0x993556, 0xED93B1];
 // Selection washes, lighter than pale cells' letters and deeper than dark
@@ -129,6 +133,10 @@ pub struct ResiduePalette {
     pub identity: Rgb,
     /// Letter on identity cells.
     pub on_identity: Rgb,
+    /// Cell of a stop codon in translated views.
+    pub stop: Rgb,
+    /// Letter on stop codon cells.
+    pub on_stop: Rgb,
     /// Selection, cursor, and highlight color.
     pub accent: Rgb,
     /// Secondary highlight, such as chunk marks.
@@ -179,6 +187,8 @@ impl ResiduePalette {
             mono: theme.pick(MONO),
             identity: theme.pick(IDENTITY),
             on_identity: theme.pick(ON_IDENTITY),
+            stop: theme.pick(STOP),
+            on_stop: theme.pick(ON_STOP),
             accent: theme.pick(ACCENT),
             tertiary: theme.pick(TERTIARY),
             selection: theme.pick(SELECTION),
@@ -211,6 +221,7 @@ impl ResiduePalette {
             (self.on_residue, self.gap),
             (self.on_residue, self.mono),
             (self.on_identity, self.identity),
+            (self.on_stop, self.stop),
         ]);
         let selected: Vec<(Rgb, Rgb)> = pairs
             .iter()

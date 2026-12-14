@@ -37,10 +37,49 @@ impl ColorMode {
     }
 }
 
+/// How codons of a DNA alignment are shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) enum Translation {
+    /// Bases only.
+    Off,
+    /// One amino acid letter per codon.
+    Amino,
+    /// Bases colored by the amino acid of their codon.
+    ColorByAmino,
+}
+
+impl Translation {
+    pub(super) fn next(self) -> Self {
+        match self {
+            Translation::Off => Translation::Amino,
+            Translation::Amino => Translation::ColorByAmino,
+            Translation::ColorByAmino => Translation::Off,
+        }
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Translation::Off => "Bases",
+            Translation::Amino => "Amino acids",
+            Translation::ColorByAmino => "Color by AA",
+        }
+    }
+
+    pub(super) fn is_on(self) -> bool {
+        self != Translation::Off
+    }
+}
+
 /// Residue colors from `segul_core::color::residue`, as terminal colors.
 pub(super) struct Palette {
     residues: [Option<Color>; 128],
+    // Amino acid colors, for translated DNA.
+    amino: [Option<Color>; 128],
     pub(super) legend: Vec<(&'static str, Color)>,
+    /// Amino acid groups, for the legend of translated DNA.
+    pub(super) amino_legend: Vec<(&'static str, Color)>,
+    pub(super) stop: Color,
+    pub(super) on_stop: Color,
     pub(super) fallback: Color,
     pub(super) gap: Color,
     pub(super) on_residue: Color,
@@ -76,9 +115,24 @@ impl Palette {
                 .for_each(|&c| residues[c as usize] = Some(color));
             legend.push((group.label, color));
         }
+        let amino_source = ResiduePalette::new(&scheme, &theme, &DataType::Aa);
+        let mut amino = [None; 128];
+        let mut amino_legend = Vec::with_capacity(amino_source.groups.len());
+        for group in &amino_source.groups {
+            let color = pick(group.color);
+            group
+                .codes
+                .iter()
+                .for_each(|&c| amino[c as usize] = Some(color));
+            amino_legend.push((group.label, color));
+        }
         Self {
             residues,
+            amino,
             legend,
+            amino_legend,
+            stop: pick(source.stop),
+            on_stop: pick(source.on_stop),
             fallback: pick(source.fallback),
             gap: pick(source.gap),
             on_residue: pick(source.on_residue),
@@ -109,6 +163,20 @@ impl Palette {
             .copied()
             .flatten()
             .unwrap_or(self.fallback)
+    }
+
+    /// Background of an amino acid of translated DNA.
+    pub(super) fn amino(&self, code: u8) -> Color {
+        match code {
+            b'-' | b'?' | b'~' => self.gap,
+            b'*' => self.stop,
+            _ => self
+                .amino
+                .get(code as usize)
+                .copied()
+                .flatten()
+                .unwrap_or(self.fallback),
+        }
     }
 
     /// `color` mixed with the selection color by `amount` (0 to 0.25), for

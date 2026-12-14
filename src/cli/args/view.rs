@@ -94,6 +94,25 @@ pub(crate) struct ViewAlignArgs {
             .map(|s| s.parse::<usize>().expect("Failed parsing window size")),
     )]
     pub(crate) window: usize,
+    #[arg(
+        long = "table",
+        help = "NCBI genetic code for translated views",
+        default_value = "1",
+        value_name = "NUMBER",
+        value_parser = builder::PossibleValuesParser::new([
+            "1", "2", "3", "4", "5", "6", "9", "10", "11", "12", "13", "14", "16", "21", "22",
+            "23", "24", "25", "26", "29", "30", "33",
+        ]),
+    )]
+    pub(crate) table: String,
+    #[arg(
+        long = "reading-frame",
+        help = "Reading frame for translated views, counted from each partition",
+        default_value_t = 1,
+        value_parser = builder::PossibleValuesParser::new(["1", "2", "3"])
+            .map(|s| s.parse::<usize>().expect("Failed parsing reading frame")),
+    )]
+    pub(crate) reading_frame: usize,
 }
 
 #[derive(Args)]

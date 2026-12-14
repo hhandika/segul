@@ -57,7 +57,15 @@ impl<'a> AlignViewParser<'a> {
             .residue_colors
             .parse::<ResidueScheme>()
             .unwrap_or_default();
-        let mut app = App::new(&files, &input_fmt, &datatype, view, self.args.window);
+        let mut app = App::new(
+            &files,
+            &input_fmt,
+            &datatype,
+            view,
+            self.args.window,
+            &self.args.table,
+            self.args.reading_frame - 1,
+        );
         run(&mut app, theme, scheme).expect("Failed running the alignment viewer");
     }
 }

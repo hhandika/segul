@@ -201,6 +201,105 @@ pub fn translate_bytes(seq: &[u8], frame: usize, table: &CodonTable, out: &mut V
     }
 }
 
+/// Amino acid code for a stop codon.
+pub const STOP: u8 = b'*';
+
+/// Code for a codon that mixes gaps and bases, as a frameshift leaves.
+pub const BROKEN_CODON: u8 = b'!';
+
+// IUPAC nucleotide codes as bit sets of A (1), C (2), G (4), and T or U (8).
+const BASE_MASK: [u8; 256] = {
+    let mut table = [0u8; 256];
+    let codes: [(u8, u8); 16] = [
+        (b'A', 1),
+        (b'C', 2),
+        (b'G', 4),
+        (b'T', 8),
+        (b'U', 8),
+        (b'R', 5),
+        (b'Y', 10),
+        (b'S', 6),
+        (b'W', 9),
+        (b'K', 12),
+        (b'M', 3),
+        (b'B', 14),
+        (b'D', 13),
+        (b'H', 11),
+        (b'V', 7),
+        (b'N', 15),
+    ];
+    let mut i = 0;
+    while i < codes.len() {
+        let (code, mask) = codes[i];
+        table[code as usize] = mask;
+        table[code.to_ascii_lowercase() as usize] = mask;
+        i += 1;
+    }
+    table
+};
+
+/// Translate one codon with `table` for viewing alignments.
+///
+/// Returns `-` for `---`, `?` for a codon of only gaps and missing data
+/// with at least one `?`, [`BROKEN_CODON`] for gaps mixed with bases, and
+/// `X` when ambiguity codes code for more than one amino acid or a base is
+/// not a nucleotide code. Ambiguous codons that code for one amino acid,
+/// such as `CTN`, translate to it.
+///
+/// ```
+/// use segul_core::helper::translation::{codon_table, translate_codon, BROKEN_CODON};
+/// use segul_core::helper::types::GeneticCodes;
+///
+/// let table = codon_table(GeneticCodes::StandardCode);
+/// assert_eq!(translate_codon(b"ATG", &table), b'M');
+/// assert_eq!(translate_codon(b"CTN", &table), b'L');
+/// assert_eq!(translate_codon(b"A-G", &table), BROKEN_CODON);
+/// ```
+#[inline]
+pub fn translate_codon(codon: &[u8; 3], table: &CodonTable) -> u8 {
+    let masks = codon.map(|b| BASE_MASK[b as usize]);
+    // One bit set in every mask: plain bases, the common case.
+    if masks.iter().all(|m| m.is_power_of_two()) {
+        let index = masks
+            .iter()
+            .fold(0usize, |acc, m| (acc << 2) | m.trailing_zeros() as usize);
+        return table[index];
+    }
+    let gaps = codon.iter().filter(|&&b| b == b'-').count();
+    let missing = codon.iter().filter(|&&b| b == b'?').count();
+    if gaps == 3 {
+        return b'-';
+    }
+    if gaps + missing == 3 {
+        return b'?';
+    }
+    if gaps > 0 {
+        return BROKEN_CODON;
+    }
+    if masks.contains(&0) {
+        return b'X';
+    }
+    let mut amino_acid = None;
+    for b0 in bases_of(masks[0]) {
+        for b1 in bases_of(masks[1]) {
+            for b2 in bases_of(masks[2]) {
+                let aa = table[(b0 << 4) | (b1 << 2) | b2];
+                match amino_acid {
+                    None => amino_acid = Some(aa),
+                    Some(first) if first != aa => return b'X',
+                    Some(_) => (),
+                }
+            }
+        }
+    }
+    amino_acid.unwrap_or(b'X')
+}
+
+// Two-bit codes of the bases in an IUPAC bit set.
+fn bases_of(mask: u8) -> impl Iterator<Item = usize> {
+    (0..4).filter(move |i| mask & (1 << i) != 0)
+}
+
 lazy_static! {
     /// A version of lazyly initialized of standard translation code.
     /// It may provide better performance than the `NcbiTables::standard_code()` method.
@@ -614,6 +713,26 @@ impl NcbiTables<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_translate_codon() {
+        let table = codon_table(GeneticCodes::StandardCode);
+        assert_eq!(translate_codon(b"ATG", &table), b'M');
+        assert_eq!(translate_codon(b"atg", &table), b'M');
+        assert_eq!(translate_codon(b"TAA", &table), STOP);
+        assert_eq!(translate_codon(b"UGA", &table), STOP);
+        assert_eq!(translate_codon(b"---", &table), b'-');
+        assert_eq!(translate_codon(b"?-?", &table), b'?');
+        assert_eq!(translate_codon(b"AT-", &table), BROKEN_CODON);
+        assert_eq!(translate_codon(b"A?G", &table), b'X');
+        // Fourfold degenerate and twofold resolving codons.
+        assert_eq!(translate_codon(b"GGN", &table), b'G');
+        assert_eq!(translate_codon(b"TAR", &table), STOP);
+        assert_eq!(translate_codon(b"AAN", &table), b'X');
+        assert_eq!(translate_codon(b"AZG", &table), b'X');
+        let mt = codon_table(GeneticCodes::VertMtDna);
+        assert_eq!(translate_codon(b"AGA", &mt), STOP);
+    }
 
     #[test]
     fn codon_tables_match_ncbi_tables_exhaustively() {

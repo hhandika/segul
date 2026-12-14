@@ -10,10 +10,13 @@ use std::path::{Path, PathBuf};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers, MouseButton, MouseEvent, MouseEventKind};
 use ratatui::layout::{Position, Rect};
 
-use crate::core::align::view::{AlignmentView, PartitionTrack, WindowStat};
-use crate::helper::types::{DataType, InputFmt};
+use crate::cli::view::count;
+use crate::core::align::view::{
+    AlignmentView, CodonFrame, PartitionTrack, StopSummary, WindowStat,
+};
+use crate::helper::types::{DataType, GeneticCodes, InputFmt};
 
-use super::palette::ColorMode;
+use super::palette::{ColorMode, Translation};
 
 /// Cell widths, in terminal columns per site.
 pub(super) const ZOOM_LEVELS: [usize; 3] = [1, 2, 3];
@@ -51,6 +54,8 @@ pub(super) enum OverviewMode {
     Variable,
     /// Data and gaps of every taxon.
     Missing,
+    /// Stop codons along the alignment.
+    Stops,
 }
 
 impl OverviewMode {
@@ -59,7 +64,8 @@ impl OverviewMode {
             OverviewMode::Residues => OverviewMode::Occupancy,
             OverviewMode::Occupancy => OverviewMode::Variable,
             OverviewMode::Variable => OverviewMode::Missing,
-            OverviewMode::Missing => OverviewMode::Residues,
+            OverviewMode::Missing => OverviewMode::Stops,
+            OverviewMode::Stops => OverviewMode::Residues,
         }
     }
 
@@ -69,6 +75,7 @@ impl OverviewMode {
             OverviewMode::Occupancy => "Site occupancy",
             OverviewMode::Variable => "Variable sites",
             OverviewMode::Missing => "Missing data",
+            OverviewMode::Stops => "Stop codons",
         }
     }
 }
@@ -109,6 +116,14 @@ pub(super) struct App<'a> {
     pub(super) left_site: usize,
     pub(super) zoom: usize,
     pub(super) color: ColorMode,
+    pub(super) translation: Translation,
+    /// Reading frame, 0 to 2, counted from each partition when there are any.
+    pub(super) frame: usize,
+    pub(super) genetic_code: GeneticCodes,
+    /// NCBI table number of the genetic code, for the toolbar.
+    pub(super) table: String,
+    // Stop codons of the current frame, counted on first use.
+    stops: Option<StopSummary>,
     pub(super) overview: OverviewMode,
     /// Site profile of the last overview width, kept between draws.
     profile: Option<(usize, Vec<WindowStat>)>,
@@ -143,6 +158,8 @@ impl<'a> App<'a> {
         datatype: &'a DataType,
         view: AlignmentView,
         window_size: usize,
+        table: &str,
+        frame: usize,
     ) -> Self {
         let (partitions, message) = detect_partitions(&files[0], &view);
         Self {
@@ -163,6 +180,11 @@ impl<'a> App<'a> {
             left_site: 0,
             zoom: DEFAULT_ZOOM,
             color: ColorMode::Base,
+            translation: Translation::Off,
+            frame: frame % 3,
+            genetic_code: table.parse().unwrap_or(GeneticCodes::StandardCode),
+            table: table.to_string(),
+            stops: None,
             overview: OverviewMode::Residues,
             profile: None,
             letters: true,
@@ -274,6 +296,23 @@ impl<'a> App<'a> {
         self.profile.as_ref().map_or(&[], |(_, p)| p)
     }
 
+    /// How codons lie over the sites: the frame, counted from each
+    /// partition when there are any, and the genetic code.
+    pub(super) fn codon_frame(&self) -> CodonFrame {
+        let anchors: Vec<usize> = match &self.partitions {
+            Some(track) => track.blocks.iter().map(|b| b.start).collect(),
+            None => Vec::new(),
+        };
+        CodonFrame::new(self.genetic_code, self.frame, &anchors)
+    }
+
+    /// Stop codons in the current frame, counted on first use.
+    pub(super) fn stop_summary(&mut self) -> &StopSummary {
+        let frame = self.codon_frame();
+        self.stops
+            .get_or_insert_with(|| self.view.stop_summary(&frame))
+    }
+
     /// Files whose names contain the picker query, as indices into `files`.
     pub(super) fn matching_files(&self, query: &str) -> Vec<usize> {
         let query = query.to_lowercase();
@@ -328,6 +367,8 @@ impl<'a> App<'a> {
                 KeyCode::Char('l' | 'L') => self.letters = !self.letters,
                 KeyCode::Char('o' | 'O') => self.cycle_overview(),
                 KeyCode::Char('t' | 'T') => self.toggle_sidebar_tab(),
+                KeyCode::Char('a' | 'A') => self.cycle_translation(),
+                KeyCode::Char('r' | 'R') => self.cycle_frame(),
                 _ => self.message = Some(String::from("Unknown chord")),
             }
             return;
@@ -339,7 +380,7 @@ impl<'a> App<'a> {
             KeyCode::Char('k') if ctrl => {
                 self.is_chord = true;
                 self.message = Some(String::from(
-                    "Ctrl+K: C color · L letters · O overview · T sidebar tab",
+                    "Ctrl+K: C color · L letters · O overview · T sidebar · A translate · R frame",
                 ));
             }
             KeyCode::Char('g') if ctrl => {
@@ -368,6 +409,8 @@ impl<'a> App<'a> {
             KeyCode::Char('f') if alt => self.move_site(JUMP_SITES as isize),
             KeyCode::Char('[') => self.step_window(-1),
             KeyCode::Char(']') => self.step_window(1),
+            KeyCode::Char('(') => self.step_stop(false),
+            KeyCode::Char(')') => self.step_stop(true),
             KeyCode::Char('{') => self.step_partition(-1),
             KeyCode::Char('}') => self.step_partition(1),
             KeyCode::Char('<' | ',') => self.resize_names(-2),
@@ -810,7 +853,73 @@ impl<'a> App<'a> {
 
     fn cycle_overview(&mut self) {
         self.overview = self.overview.next();
+        if self.overview == OverviewMode::Stops && !self.view.is_dna() {
+            self.overview = self.overview.next();
+        }
         self.message = Some(format!("Overview: {}", self.overview.label()));
+    }
+
+    fn cycle_translation(&mut self) {
+        if !self.view.is_dna() {
+            self.message = Some(String::from("Translation needs DNA"));
+            return;
+        }
+        self.translation = self.translation.next();
+        self.message = Some(match self.translation {
+            Translation::Off => String::from("Translation off"),
+            _ => self.frame_note(),
+        });
+    }
+
+    fn cycle_frame(&mut self) {
+        if !self.view.is_dna() {
+            self.message = Some(String::from("Translation needs DNA"));
+            return;
+        }
+        self.frame = (self.frame + 1) % 3;
+        self.stops = None;
+        self.message = Some(self.frame_note());
+    }
+
+    // Mode, frame, and stop counts, with the stops of every frame.
+    fn frame_note(&mut self) -> String {
+        let label = self.translation.label();
+        let frame = self.frame;
+        let summary = self.stop_summary();
+        let others: Vec<String> = summary
+            .per_frame
+            .iter()
+            .enumerate()
+            .map(|(i, n)| format!("{}: {}", i + 1, count(*n)))
+            .collect();
+        format!(
+            "{label} · frame {} · {} stops (by frame {})",
+            frame + 1,
+            count(summary.total),
+            others.join(", ")
+        )
+    }
+
+    // Moves the cursor to the next or previous stop codon.
+    fn step_stop(&mut self, forward: bool) {
+        if !self.view.is_dna() {
+            self.message = Some(String::from("Translation needs DNA"));
+            return;
+        }
+        let frame = self.codon_frame();
+        match self.view.next_stop(&frame, self.row, self.site, forward) {
+            Some((row, site)) => {
+                self.jump_to(row, site);
+                self.center_on_cursor();
+            }
+            None => {
+                self.message = Some(String::from(if forward {
+                    "No stop codon after the cursor"
+                } else {
+                    "No stop codon before the cursor"
+                }))
+            }
+        }
     }
 
     fn toggle_sidebar_tab(&mut self) {
@@ -968,8 +1077,12 @@ impl<'a> App<'a> {
                 }
                 self.partitions = partitions;
                 self.message = message;
+                if !view.is_dna() {
+                    self.translation = Translation::Off;
+                }
                 self.view = view;
                 self.profile = None;
+                self.stops = None;
                 self.file_index = index;
                 self.selected.clear();
                 self.anchor = None;
@@ -1020,7 +1133,7 @@ mod test {
     fn app<'a>(files: &'a [PathBuf]) -> App<'a> {
         let view = AlignmentView::open(&files[0], &InputFmt::Auto, &DataType::Ignore)
             .expect("Failed opening fixture");
-        let mut app = App::new(files, &InputFmt::Auto, &DataType::Ignore, view, 2);
+        let mut app = App::new(files, &InputFmt::Auto, &DataType::Ignore, view, 2, "1", 0);
         app.grid_rows = 2;
         app.grid_cols = 3;
         app
@@ -1044,6 +1157,29 @@ mod test {
         assert_eq!((app.row, app.site, app.left_site), (0, 0, 0));
         app.handle_key(with(KeyCode::Right, KeyModifiers::CONTROL));
         assert_eq!(app.site, 5);
+    }
+
+    #[test]
+    fn test_translation_keys() {
+        let files = [PathBuf::from("tests/files/codons.fas")];
+        let mut app = app(&files);
+        let ctrl_k = with(KeyCode::Char('k'), KeyModifiers::CONTROL);
+        app.handle_key(ctrl_k);
+        app.handle_key(key(KeyCode::Char('a')));
+        assert_eq!(app.translation, Translation::Amino);
+        let note = app.message.clone().unwrap_or_default();
+        assert!(note.contains("frame 1 · 1 stops (by frame 1: 1, 2: 3, 3: 0)"));
+        app.handle_key(key(KeyCode::Char(')')));
+        assert_eq!((app.row, app.site), (1, 3));
+        app.handle_key(key(KeyCode::Char(')')));
+        assert_eq!((app.row, app.site), (1, 3));
+        assert!(app.message.is_some());
+        app.handle_key(ctrl_k);
+        app.handle_key(key(KeyCode::Char('r')));
+        assert_eq!(app.frame, 1);
+        assert_eq!(app.stop_summary().total, 3);
+        app.handle_key(key(KeyCode::Char('(')));
+        assert_eq!((app.row, app.site), (0, 1));
     }
 
     #[test]
