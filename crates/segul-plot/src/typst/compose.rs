@@ -217,6 +217,29 @@ impl CompositionLayout {
         if self.landscape { (h, w) } else { (w, h) }
     }
 
+    /// This layout with the settings `style` replaces.
+    pub fn for_page(&self, style: &PageStyle) -> Self {
+        Self {
+            page: style.page.unwrap_or(self.page),
+            landscape: style.landscape.unwrap_or(self.landscape),
+            margin_mm: style.margin_mm.unwrap_or(self.margin_mm),
+            column_gutter_mm: style.column_gutter_mm.unwrap_or(self.column_gutter_mm),
+            row_gutter_mm: style.row_gutter_mm.unwrap_or(self.row_gutter_mm),
+            title: self.title.clone(),
+            panel_labels: style.panel_labels.unwrap_or(self.panel_labels),
+            label_suffix: style
+                .label_suffix
+                .clone()
+                .or_else(|| self.label_suffix.clone()),
+            panel_title: style.panel_title.unwrap_or(self.panel_title),
+            label_size_pt: style.label_size_pt.unwrap_or(self.label_size_pt),
+            caption_size_pt: style.caption_size_pt.unwrap_or(self.caption_size_pt),
+            theme: style.theme.unwrap_or(self.theme),
+            background: style.background(self),
+            font_family: self.font_family.clone(),
+        }
+    }
+
     fn title(&self) -> Option<&str> {
         self.title
             .as_deref()
@@ -379,14 +402,44 @@ pub struct PageGrid {
     pub rows: usize,
 }
 
-/// Settings of one page that replace the layout's.
-#[derive(Debug, Clone, Copy, PartialEq, Default, Serialize, Deserialize)]
+/// Settings of one page that replace the layout's; none uses the layout's.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PageStyle {
-    /// Margin of this page; none uses the layout's.
+    /// Paper of this page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageSize>,
+    /// Turns the paper sideways.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<bool>,
+    /// Margin of this page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub margin_mm: Option<f64>,
-    /// Background of this page; none uses the layout's.
+    /// Gap between columns.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_gutter_mm: Option<f64>,
+    /// Gap between rows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub row_gutter_mm: Option<f64>,
+    /// Labels of the panels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_labels: Option<PanelLabels>,
+    /// Text after automatic labels; empty adds none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_suffix: Option<String>,
+    /// Where panel titles go.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub panel_title: Option<PanelTitlePlacement>,
+    /// Size of the labels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub label_size_pt: Option<f64>,
+    /// Size of the captions.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub caption_size_pt: Option<f64>,
+    /// Theme of this page. It also replaces the layout's background.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub theme: Option<Theme>,
+    /// Background of this page.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub background: Option<Rgb>,
 }
@@ -399,7 +452,10 @@ impl PageStyle {
 
     /// Background of the page, or none for the theme's.
     pub fn background(&self, layout: &CompositionLayout) -> Option<Rgb> {
-        self.background.or(layout.background)
+        match self.theme {
+            Some(_) => self.background,
+            None => self.background.or(layout.background),
+        }
     }
 }
 
@@ -463,13 +519,14 @@ pub struct PanelBox {
 /// Spans wider than the grid are narrowed to it, and pages gain rows when
 /// the panels need more than the grid has.
 pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Vec<Vec<PanelBox>>> {
-    let (page_w, page_h) = layout.page_size_pt();
-    let col_gap = layout.column_gutter_mm.max(0.0) * PT_PER_MM;
-    let row_gap = layout.row_gutter_mm.max(0.0) * PT_PER_MM;
     let mut number = 0;
     let mut all = Vec::with_capacity(pages.len());
     for (page, (grid, style, slots)) in pages.iter().enumerate() {
-        let margin = style.margin_pt(layout);
+        let layout = layout.for_page(style);
+        let (page_w, page_h) = layout.page_size_pt();
+        let col_gap = layout.column_gutter_mm.max(0.0) * PT_PER_MM;
+        let row_gap = layout.row_gutter_mm.max(0.0) * PT_PER_MM;
+        let margin = style.margin_pt(&layout);
         let usable_w = page_w - 2.0 * margin;
         if grid.columns == 0 {
             bail!("Page {} needs at least one column", page + 1);
@@ -687,7 +744,7 @@ impl Composition {
             .iter()
             .map(|p| {
                 let slots = p.panels.iter().map(|x| x.slot.clone()).collect();
-                (p.grid, p.style, slots)
+                (p.grid, p.style.clone(), slots)
             })
             .collect()
     }
@@ -760,12 +817,20 @@ impl Composition {
         };
         emit_text_rule(&mut out, &options, &tokens);
         for (page_index, (page, page_boxes)) in self.pages.iter().zip(&boxes).enumerate() {
-            // Each page is its own `page` call, so pages can differ in fill.
-            let tokens = ChartTokens::with_background(&layout.theme, page.style.background(layout));
-            let margin = page.style.margin_pt(layout);
+            // Each page is its own `page` call, so pages can differ in fill
+            // and size.
+            let layout = layout.for_page(&page.style);
+            let tokens = ChartTokens::with_background(&layout.theme, layout.background);
+            let margin = page.style.margin_pt(&layout);
             out.push('\n');
             let _ = writeln!(out, "// Page {}", page_index + 1);
-            let _ = writeln!(out, "#page(fill: {})[", rgb(tokens.background));
+            let size = layout.page_size_pt();
+            let own_size = if size == (page_w, page_h) {
+                String::new()
+            } else {
+                format!(", width: {}pt, height: {}pt", num(size.0), num(size.1))
+            };
+            let _ = writeln!(out, "#page(fill: {}{})[", rgb(tokens.background), own_size);
             let _ = writeln!(out, "#set text(fill: {})", rgb(tokens.text));
             if page_index == 0
                 && let Some(title) = layout.title()
@@ -784,7 +849,7 @@ impl Composition {
                 let _ = writeln!(out, "#box()");
             }
             for (panel, b) in page.panels.iter().zip(page_boxes) {
-                emit_panel(&mut out, panel, b, layout, &tokens);
+                emit_panel(&mut out, panel, b, &layout, &tokens);
             }
             let _ = writeln!(out, "]");
         }
@@ -1200,10 +1265,11 @@ mod test {
         let own = PageStyle {
             margin_mm: Some(2.0),
             background: Some(Rgb::new(0, 0, 0)),
+            ..PageStyle::default()
         };
         let pages = [
             (grid, PageStyle::default(), vec![slot(1, 1)]),
-            (grid, own, vec![slot(1, 1)]),
+            (grid, own.clone(), vec![slot(1, 1)]),
         ];
         let boxes = panel_boxes(&layout, &pages).unwrap();
         assert!((boxes[0][0].x_pt - 12.0 * PT_PER_MM).abs() < 1e-9);
@@ -1222,6 +1288,44 @@ mod test {
         // Pages without a style keep the layout's background.
         let json = serde_json::to_string(&composition.pages[0]).unwrap();
         assert!(!json.contains("margin_mm"));
+    }
+
+    #[test]
+    fn test_page_style_replaces_layout() {
+        let layout = CompositionLayout {
+            label_suffix: Some(".".into()),
+            background: Some(Rgb::new(0, 0, 0)),
+            ..CompositionLayout::default()
+        };
+        assert_eq!(layout.for_page(&PageStyle::default()), layout);
+        let style = PageStyle {
+            landscape: Some(true),
+            column_gutter_mm: Some(10.0),
+            panel_labels: Some(PanelLabels::Upper),
+            label_suffix: Some(String::new()),
+            theme: Some(Theme::Light),
+            ..PageStyle::default()
+        };
+        let own = layout.for_page(&style);
+        // A page's own theme drops the background of the layout.
+        assert!(own.background.is_none());
+        assert_eq!(own.panel_label(&slot(1, 1), 1).unwrap(), "B");
+        let composition = Composition::new(vec![
+            ComposedPage::new(2, 1, vec![Panel::new(block())]),
+            ComposedPage::new(2, 1, vec![Panel::new(block())]).with_style(style),
+        ])
+        .with_layout(layout.clone());
+        let boxes = composition.panel_boxes().unwrap();
+        let (width, height) = layout.page_size_pt();
+        let margins = 24.0 * PT_PER_MM;
+        let expected = |page: f64, gap: f64| (page - margins - gap * PT_PER_MM) / 2.0;
+        assert!((boxes[0][0].width_pt - expected(width, 4.0)).abs() < 1e-9);
+        assert!((boxes[1][0].width_pt - expected(height, 10.0)).abs() < 1e-9);
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("\"(a).\""));
+        assert!(source.contains("\"B\""));
+        let own_size = format!("width: {}pt, height: {}pt)[", num(height), num(width));
+        assert_eq!(source.matches(&own_size).count(), 1);
     }
 
     #[test]
@@ -1330,6 +1434,8 @@ mod test {
             ComposedPage::new(1, 1, vec![Panel::new(block())]).with_style(PageStyle {
                 margin_mm: Some(4.0),
                 background: Some(Rgb::new(20, 20, 40)),
+                landscape: Some(true),
+                ..PageStyle::default()
             }),
             ComposedPage::new(1, 1, Vec::new()),
         ]);

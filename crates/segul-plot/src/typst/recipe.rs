@@ -282,7 +282,7 @@ impl FigureRecipe {
             .iter()
             .map(|p| {
                 let slots = p.panels.iter().map(|x| x.slot.clone()).collect();
-                (p.grid, p.style, slots)
+                (p.grid, p.style.clone(), slots)
             })
             .collect();
         panel_boxes(&self.layout, &slots)
@@ -310,7 +310,7 @@ impl FigureRecipe {
             }
             pages.push(ComposedPage {
                 grid: page.grid,
-                style: page.style,
+                style: page.style.clone(),
                 panels,
             });
         }
