@@ -5,7 +5,7 @@
 //! Each page is a grid of columns and rows; panels fill the cells in reading
 //! order and may span several columns or rows. Panels hold a chart
 //! ([`PlotSpec`]) or a ready Typst block, such as a tree figure from
-//! `segul-core`. Text, lines, rectangles, and images go anywhere over them;
+//! `segul-core`. Text, lines, shapes, and images go anywhere over them;
 //! see [`items`](crate::typst::items). Every panel is placed at an exact
 //! position, so
 //! [`panel_boxes`] gives the same geometry the compiled pages show.
@@ -1610,7 +1610,9 @@ mod test {
 <rect width="20" height="10" fill="#1B9E77"/></svg>"##;
 
     fn items_page() -> ComposedPage {
-        use crate::typst::items::{ImageItem, LineItem, RectItem, TextItem};
+        use crate::typst::items::{
+            ImageItem, LineItem, ShapeDirection, ShapeItem, ShapeKind, TextItem,
+        };
 
         ComposedPage::new(1, 1, Vec::new()).with_items(vec![
             PageItem::Text(TextItem {
@@ -1624,11 +1626,17 @@ mod test {
                 end_arrow: true,
                 ..LineItem::default()
             }),
-            PageItem::Rect(RectItem {
+            PageItem::Shape(ShapeItem {
                 fill: Some(Rgb::new(200, 0, 0)),
                 fill_opacity: 0.4,
                 radius_pt: 3.0,
-                ..RectItem::default()
+                ..ShapeItem::default()
+            }),
+            PageItem::Shape(ShapeItem {
+                shape: ShapeKind::Callout,
+                direction: ShapeDirection::Down,
+                radius_pt: 6.0,
+                ..ShapeItem::default()
             }),
             PageItem::Image(ImageItem {
                 source: "image-1".into(),

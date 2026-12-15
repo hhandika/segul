@@ -1,4 +1,4 @@
-//! Free items of a composed page: text, lines, rectangles, and images
+//! Free items of a composed page: text, lines, shapes, and images
 //! placed anywhere over the panels.
 //!
 //! Positions and sizes are millimeters from the top-left corner of the page.
@@ -154,10 +154,41 @@ pub struct LineItem {
     pub end_arrow: bool,
 }
 
-/// A square or rectangle.
+/// Outline of a shape item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeKind {
+    /// A square or rectangle.
+    #[default]
+    Rect,
+    /// A circle or ellipse.
+    Ellipse,
+    Triangle,
+    Diamond,
+    /// A block arrow.
+    Arrow,
+    /// A speech bubble.
+    Callout,
+}
+
+/// Side a block arrow or the pointer of a speech bubble points to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShapeDirection {
+    #[default]
+    Right,
+    Left,
+    Up,
+    Down,
+}
+
+/// A shape stretched to its box.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct RectItem {
+pub struct ShapeItem {
+    pub shape: ShapeKind,
+    /// Used by arrows and speech bubbles.
+    pub direction: ShapeDirection,
     pub x_mm: f64,
     pub y_mm: f64,
     pub width_mm: f64,
@@ -169,13 +200,16 @@ pub struct RectItem {
     pub fill: Option<Rgb>,
     /// Opacity of the fill, from 0 to 1.
     pub fill_opacity: f64,
-    /// Corner radius.
+    /// Corner radius. Ellipses have none, and the pointer of a speech bubble
+    /// stays sharp.
     pub radius_pt: f64,
 }
 
-impl Default for RectItem {
+impl Default for ShapeItem {
     fn default() -> Self {
         Self {
+            shape: ShapeKind::Rect,
+            direction: ShapeDirection::Right,
             x_mm: 0.0,
             y_mm: 0.0,
             width_mm: 30.0,
@@ -232,7 +266,9 @@ impl Default for ImageItem {
 pub enum PageItem {
     Text(TextItem),
     Line(LineItem),
-    Rect(RectItem),
+    // Figures made before other shapes call it `rect`.
+    #[serde(alias = "rect")]
+    Shape(ShapeItem),
     Image(ImageItem),
 }
 
@@ -255,7 +291,7 @@ impl PageItem {
                 vec![i.x1_mm, i.y1_mm, i.x2_mm, i.y2_mm],
                 vec![i.stroke.width_pt],
             ),
-            Self::Rect(i) => (
+            Self::Shape(i) => (
                 vec![
                     i.x_mm,
                     i.y_mm,
@@ -286,7 +322,7 @@ impl PageItem {
         match self {
             Self::Text(item) => emit_text(out, item, tokens),
             Self::Line(item) => emit_line(out, item, tokens),
-            Self::Rect(item) => emit_rect(out, item, tokens),
+            Self::Shape(item) => emit_shape(out, item, tokens),
             Self::Image(item) => {
                 if let Some(path) = image_path(&item.source) {
                     emit_image(out, item, &path, tokens);
@@ -376,23 +412,153 @@ fn emit_line(out: &mut String, item: &LineItem, tokens: &ChartTokens) {
     }
 }
 
-fn emit_rect(out: &mut String, item: &RectItem, tokens: &ChartTokens) {
+fn emit_shape(out: &mut String, item: &ShapeItem, tokens: &ChartTokens) {
     let fill = item.fill.map_or_else(
         || "none".to_string(),
         |color| rgba(color, item.fill_opacity),
     );
+    let paint = format!("fill: {}, stroke: {}", fill, item.stroke.typst(tokens));
+    let size = format!(
+        "width: {}pt, height: {}pt",
+        mm(item.width_mm),
+        mm(item.height_mm)
+    );
+    let radius = item.radius_pt.max(0.0);
+    let body = match item.shape {
+        ShapeKind::Rect => format!("rect({size}, radius: {}pt, {paint})", num(radius)),
+        ShapeKind::Ellipse => format!("ellipse({size}, {paint})"),
+        _ => format!("curve({paint}, {})", curve_segments(&corners(item), radius)),
+    };
     let _ = writeln!(
         out,
-        "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, radius: {}pt, \
-         fill: {}, stroke: {}))",
+        "#place(top + left, dx: {}pt, dy: {}pt, {})",
         mm(item.x_mm),
         mm(item.y_mm),
-        mm(item.width_mm),
-        mm(item.height_mm),
-        num(item.radius_pt.max(0.0)),
-        fill,
-        item.stroke.typst(tokens)
+        body
     );
+}
+
+/// A corner of a shape in points from the top left of its box.
+struct Corner {
+    at: (f64, f64),
+    /// Whether the corner radius applies.
+    is_rounded: bool,
+}
+
+/// Corners of a triangle, diamond, arrow, or speech bubble. SEGUI outlines
+/// the same corners to select shapes.
+fn corners(item: &ShapeItem) -> Vec<Corner> {
+    let width = item.width_mm * PT_PER_MM;
+    let height = item.height_mm * PT_PER_MM;
+    let round = |x: f64, y: f64| Corner {
+        at: (x, y),
+        is_rounded: true,
+    };
+    // Arrows and bubbles are laid out pointing right, then turned.
+    let (along, across) = match item.direction {
+        ShapeDirection::Right | ShapeDirection::Left => (width, height),
+        ShapeDirection::Up | ShapeDirection::Down => (height, width),
+    };
+    let turned = |(a, c): (f64, f64), is_rounded: bool| Corner {
+        at: match item.direction {
+            ShapeDirection::Right => (a, c),
+            ShapeDirection::Left => (along - a, c),
+            ShapeDirection::Down => (c, a),
+            ShapeDirection::Up => (c, along - a),
+        },
+        is_rounded,
+    };
+    match item.shape {
+        ShapeKind::Rect | ShapeKind::Ellipse => Vec::new(),
+        ShapeKind::Triangle => vec![
+            round(width / 2.0, 0.0),
+            round(width, height),
+            round(0.0, height),
+        ],
+        ShapeKind::Diamond => vec![
+            round(width / 2.0, 0.0),
+            round(width, height / 2.0),
+            round(width / 2.0, height),
+            round(0.0, height / 2.0),
+        ],
+        ShapeKind::Arrow => {
+            let neck = along - (across / 2.0).min(along / 2.0);
+            [
+                (0.0, across * 0.25),
+                (neck, across * 0.25),
+                (neck, 0.0),
+                (along, across / 2.0),
+                (neck, across),
+                (neck, across * 0.75),
+                (0.0, across * 0.75),
+            ]
+            .into_iter()
+            .map(|at| turned(at, true))
+            .collect()
+        }
+        ShapeKind::Callout => {
+            let edge = along * 0.75;
+            [
+                (0.0, 0.0, true),
+                (edge, 0.0, true),
+                (edge, across * 0.25, false),
+                (along, across * 0.25, false),
+                (edge, across * 0.5, false),
+                (edge, across, true),
+                (0.0, across, true),
+            ]
+            .into_iter()
+            .map(|(a, c, is_rounded)| turned((a, c), is_rounded))
+            .collect()
+        }
+    }
+}
+
+/// Closed Typst curve through `corners`, rounded by up to `radius`.
+fn curve_segments(corners: &[Corner], radius: f64) -> String {
+    let point = |(x, y): (f64, f64)| format!("({}pt, {}pt)", num(x), num(y));
+    let mut segments: Vec<String> = Vec::new();
+    let add_line = |segments: &mut Vec<String>, at: (f64, f64)| {
+        let command = if segments.is_empty() { "move" } else { "line" };
+        segments.push(format!("curve.{command}({})", point(at)));
+    };
+    for (i, corner) in corners.iter().enumerate() {
+        let at = corner.at;
+        let previous = corners[(i + corners.len() - 1) % corners.len()].at;
+        let next = corners[(i + 1) % corners.len()].at;
+        let (before, after) = (offset(at, previous), offset(at, next));
+        let (before_len, after_len) = (before.0.hypot(before.1), after.0.hypot(after.1));
+        let cos = (before.0 * after.0 + before.1 * after.1) / (before_len * after_len);
+        let half_angle = cos.clamp(-1.0, 1.0).acos() / 2.0;
+        let is_flat = !half_angle.is_finite() || half_angle.cos() < 1e-6;
+        if !corner.is_rounded || radius <= 0.0 || is_flat {
+            add_line(&mut segments, at);
+            continue;
+        }
+        // Rounding takes at most half of either side.
+        let trim = (radius / half_angle.tan()).min(before_len.min(after_len) / 2.0);
+        let arc = std::f64::consts::PI - 2.0 * half_angle;
+        let handle = 4.0 / 3.0 * (arc / 4.0).tan() * trim * half_angle.tan();
+        let toward = |side: (f64, f64), length: f64, distance: f64| {
+            (
+                at.0 + side.0 / length * distance,
+                at.1 + side.1 / length * distance,
+            )
+        };
+        add_line(&mut segments, toward(before, before_len, trim));
+        segments.push(format!(
+            "curve.cubic({}, {}, {})",
+            point(toward(before, before_len, trim - handle)),
+            point(toward(after, after_len, trim - handle)),
+            point(toward(after, after_len, trim))
+        ));
+    }
+    segments.push("curve.close()".to_string());
+    segments.join(", ")
+}
+
+fn offset(from: (f64, f64), to: (f64, f64)) -> (f64, f64) {
+    (to.0 - from.0, to.1 - from.1)
 }
 
 fn emit_image(out: &mut String, item: &ImageItem, path: &str, tokens: &ChartTokens) {
@@ -578,29 +744,96 @@ mod test {
     }
 
     #[test]
-    fn test_rect_fill_and_border() {
-        let clear = emit(PageItem::Rect(RectItem::default()));
+    fn test_shape_fill_and_border() {
+        let clear = emit(PageItem::Shape(ShapeItem::default()));
         assert!(clear.contains("fill: none"));
-        let filled = emit(PageItem::Rect(RectItem {
+        let filled = emit(PageItem::Shape(ShapeItem {
             fill: Some(Rgb::new(255, 0, 0)),
             fill_opacity: 0.5,
             stroke: LineStroke {
                 width_pt: 0.0,
                 ..LineStroke::default()
             },
-            ..RectItem::default()
+            ..ShapeItem::default()
         }));
         assert!(filled.contains("fill: rgb(\"#FF000080\")"));
         assert!(filled.contains("stroke: none"));
     }
 
     #[test]
-    fn test_validate() {
-        let flat = RectItem {
-            height_mm: 0.0,
-            ..RectItem::default()
+    fn test_shape_outlines() {
+        let draw = |shape, radius_pt| {
+            emit(PageItem::Shape(ShapeItem {
+                shape,
+                radius_pt,
+                ..ShapeItem::default()
+            }))
         };
-        assert!(PageItem::Rect(flat).validate().is_err());
+        assert!(draw(ShapeKind::Ellipse, 0.0).contains("ellipse("));
+        for (shape, corners, rounded) in [
+            (ShapeKind::Triangle, 3, 3),
+            (ShapeKind::Diamond, 4, 4),
+            (ShapeKind::Arrow, 7, 7),
+            (ShapeKind::Callout, 7, 4),
+        ] {
+            let sharp = draw(shape, 0.0);
+            assert_eq!(sharp.matches("curve.line").count(), corners - 1);
+            assert!(!sharp.contains("cubic"));
+            let round = draw(shape, 2.0);
+            assert_eq!(round.matches("curve.cubic").count(), rounded);
+            assert!(!round.contains("NaN"));
+        }
+    }
+
+    #[test]
+    fn test_shape_direction_stays_in_box() {
+        for shape in [ShapeKind::Arrow, ShapeKind::Callout] {
+            for (direction, tip) in [
+                (ShapeDirection::Right, (20.0, None)),
+                (ShapeDirection::Left, (0.0, None)),
+                (ShapeDirection::Up, (0.0, Some(()))),
+                (ShapeDirection::Down, (10.0, Some(()))),
+            ] {
+                let item = ShapeItem {
+                    shape,
+                    direction,
+                    width_mm: 20.0 / PT_PER_MM,
+                    height_mm: 10.0 / PT_PER_MM,
+                    ..ShapeItem::default()
+                };
+                let corners = corners(&item);
+                assert!(corners.iter().all(|c| {
+                    (-1e-9..=20.0 + 1e-9).contains(&c.at.0)
+                        && (-1e-9..=10.0 + 1e-9).contains(&c.at.1)
+                }));
+                let at = corners[3].at;
+                let reached = if tip.1.is_some() { at.1 } else { at.0 };
+                assert!((reached - tip.0).abs() < 1e-9);
+            }
+        }
+    }
+
+    #[test]
+    fn test_reads_rect_as_shape() {
+        let item: PageItem = serde_json::from_str(r#"{"kind":"rect","radius_pt":2}"#).unwrap();
+        let PageItem::Shape(shape) = &item else {
+            panic!("Expected a shape");
+        };
+        assert_eq!((shape.shape, shape.radius_pt), (ShapeKind::Rect, 2.0));
+        assert!(
+            serde_json::to_string(&item)
+                .unwrap()
+                .contains("\"kind\":\"shape\"")
+        );
+    }
+
+    #[test]
+    fn test_validate() {
+        let flat = ShapeItem {
+            height_mm: 0.0,
+            ..ShapeItem::default()
+        };
+        assert!(PageItem::Shape(flat).validate().is_err());
         let lost = TextItem {
             x_mm: f64::NAN,
             ..TextItem::default()

@@ -101,7 +101,7 @@ pub struct RecipePage {
     #[serde(flatten)]
     pub style: PageStyle,
     pub panels: Vec<RecipePanel>,
-    /// Text, lines, rectangles, and images over the panels, in drawing
+    /// Text, lines, shapes, and images over the panels, in drawing
     /// order. Images name a source of kind [`IMAGE_SOURCE`].
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub items: Vec<PageItem>,
@@ -377,7 +377,7 @@ fn resolve(path: &Path, dir: Option<&Path>) -> PathBuf {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::typst::items::{ImageItem, LineItem, RectItem, TextItem};
+    use crate::typst::items::{ImageItem, LineItem, ShapeItem, TextItem};
 
     fn recipe(dir: &Path) -> FigureRecipe {
         let mut recipe = FigureRecipe::default();
@@ -440,7 +440,7 @@ mod test {
                 x2_mm: 10.0,
                 ..LineItem::default()
             }),
-            PageItem::Rect(RectItem::default()),
+            PageItem::Shape(ShapeItem::default()),
             PageItem::Image(image),
         ];
         assert!(recipe.to_json().is_err());
@@ -449,7 +449,7 @@ mod test {
             RecipeSource::new(IMAGE_SOURCE, "photo.png"),
         );
         let json = recipe.to_json().unwrap();
-        assert!(json.contains("\"kind\": \"rect\""));
+        assert!(json.contains("\"kind\": \"shape\""));
         assert_eq!(FigureRecipe::from_json(&json).unwrap(), recipe);
         assert_eq!(recipe.image_sources().len(), 1);
     }
