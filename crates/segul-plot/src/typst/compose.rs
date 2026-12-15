@@ -5,7 +5,9 @@
 //! Each page is a grid of columns and rows; panels fill the cells in reading
 //! order and may span several columns or rows. Panels hold a chart
 //! ([`PlotSpec`]) or a ready Typst block, such as a tree figure from
-//! `segul-core`. Every panel is placed at an exact position, so
+//! `segul-core`. Text, lines, rectangles, and images go anywhere over them;
+//! see [`items`](crate::typst::items). Every panel is placed at an exact
+//! position, so
 //! [`panel_boxes`] gives the same geometry the compiled pages show.
 //!
 //! ```rust
@@ -19,6 +21,7 @@
 //! let composition = Composition::new(vec![page]);
 //! assert!(composition.to_typst().unwrap().contains("(a)"));
 //! ```
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
 
@@ -33,9 +36,10 @@ use crate::fonts::PlotFonts;
 use crate::spec::PlotFormat;
 use crate::spec::PlotSpec;
 use crate::typst::emit::{emit_chart_block, emit_text_rule};
+use crate::typst::items::{ImageAsset, LineStroke, PageItem, image_names};
 use crate::typst::markup::{num, rgb, string};
 #[cfg(feature = "typst")]
-use crate::typst::{TypstDocumentMode, TypstPdfStandard};
+use crate::typst::{TypstDocumentMode, TypstPdfStandard, compile};
 use crate::typst::{TypstOptions, write_bytes};
 
 /// Points per millimeter.
@@ -50,6 +54,8 @@ const PANEL_TITLE_GAP_PT: f64 = 2.0;
 const LABEL_INSET_PT: f64 = 2.0;
 /// Smallest panel side that still draws, in points.
 const MIN_PANEL_PT: f64 = 24.0;
+/// Folder the images are read from when compiling.
+const IMAGE_DIR: &str = "images";
 /// Room taken off each grid row so rounding never spills onto a new page.
 const ROUNDING_PT: f64 = 0.05;
 
@@ -296,8 +302,36 @@ pub enum PanelContent {
     },
 }
 
-/// Cells a panel covers, its title, and its caption.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// A frame around a panel with its title and caption.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PanelBorder {
+    pub stroke: LineStroke,
+    /// Corner radius.
+    pub radius_pt: f64,
+    /// Space between the frame and the panel.
+    pub padding_pt: f64,
+}
+
+impl Default for PanelBorder {
+    fn default() -> Self {
+        Self {
+            stroke: LineStroke::default(),
+            radius_pt: 0.0,
+            padding_pt: 4.0,
+        }
+    }
+}
+
+impl PanelBorder {
+    /// Room the frame and its padding take on each side, in points.
+    pub fn inset_pt(&self) -> f64 {
+        self.stroke.width_pt.max(0.0) + self.padding_pt.max(0.0)
+    }
+}
+
+/// Cells a panel covers, its title, its caption, and its border.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct PanelSlot {
     pub col_span: usize,
@@ -314,6 +348,9 @@ pub struct PanelSlot {
     /// the last labeled one.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub hide_label: bool,
+    /// Frame around the panel.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub border: Option<PanelBorder>,
 }
 
 impl Default for PanelSlot {
@@ -325,6 +362,7 @@ impl Default for PanelSlot {
             caption: None,
             label: None,
             hide_label: false,
+            border: None,
         }
     }
 }
@@ -391,6 +429,11 @@ impl Panel {
 
     pub fn without_label(mut self) -> Self {
         self.slot.hide_label = true;
+        self
+    }
+
+    pub fn with_border(mut self, border: PanelBorder) -> Self {
+        self.slot.border = Some(border);
         self
     }
 }
@@ -470,6 +513,9 @@ pub struct ComposedPage {
     #[serde(flatten)]
     pub style: PageStyle,
     pub panels: Vec<Panel>,
+    /// Items over the panels, in drawing order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<PageItem>,
 }
 
 impl ComposedPage {
@@ -478,11 +524,17 @@ impl ComposedPage {
             grid: PageGrid { columns, rows },
             style: PageStyle::default(),
             panels,
+            items: Vec::new(),
         }
     }
 
     pub fn with_style(mut self, style: PageStyle) -> Self {
         self.style = style;
+        self
+    }
+
+    pub fn with_items(mut self, items: Vec<PageItem>) -> Self {
+        self.items = items;
         self
     }
 }
@@ -505,12 +557,14 @@ pub struct PanelBox {
     pub y_pt: f64,
     /// Height of the title row above `y_pt`, or 0 without a title.
     pub title_height_pt: f64,
-    /// Width of the cells the panel covers.
+    /// Width left for the panel content inside its border.
     pub width_pt: f64,
     /// Height of the cells the panel covers, with the caption.
     pub cell_height_pt: f64,
     /// Height left for the panel content above its caption.
     pub height_pt: f64,
+    /// Room the border takes on each side, or 0 without one.
+    pub inset_pt: f64,
 }
 
 /// Places the panels of `pages` and returns their boxes, page by page.
@@ -568,10 +622,12 @@ pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Ve
             } else {
                 0.0
             };
-            let height = cell_h - panel_title_h - caption_h;
-            if height < MIN_PANEL_PT {
+            let inset = slot.border.map_or(0.0, |b| b.inset_pt());
+            let width = width - 2.0 * inset;
+            let height = cell_h - panel_title_h - caption_h - 2.0 * inset;
+            if width < MIN_PANEL_PT || height < MIN_PANEL_PT {
                 bail!(
-                    "Panel {} of page {} is too small for its title and caption",
+                    "Panel {} of page {} is too small for its title, caption, and border",
                     index + 1,
                     page + 1
                 );
@@ -584,12 +640,17 @@ pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Ve
                 row: cell.row,
                 col_span: cell.col_span,
                 row_span: cell.row_span,
-                x_pt: margin + cell.column as f64 * (col_w + col_gap),
-                y_pt: margin + title_h + cell.row as f64 * (row_h + row_gap) + panel_title_h,
+                x_pt: margin + cell.column as f64 * (col_w + col_gap) + inset,
+                y_pt: margin
+                    + title_h
+                    + cell.row as f64 * (row_h + row_gap)
+                    + inset
+                    + panel_title_h,
                 title_height_pt: panel_title_h,
                 width_pt: width,
                 cell_height_pt: cell_h,
                 height_pt: height,
+                inset_pt: inset,
             });
             if !slot.hide_label {
                 number += 1;
@@ -655,6 +716,9 @@ pub struct Composition {
     #[serde(default)]
     pub layout: CompositionLayout,
     pub pages: Vec<ComposedPage>,
+    /// Images the items draw, by source id.
+    #[serde(skip)]
+    pub images: BTreeMap<String, ImageAsset>,
 }
 
 impl Composition {
@@ -662,6 +726,7 @@ impl Composition {
         Self {
             layout: CompositionLayout::default(),
             pages,
+            images: BTreeMap::new(),
         }
     }
 
@@ -670,46 +735,59 @@ impl Composition {
         self
     }
 
+    /// Adds the image that items with source `id` draw.
+    pub fn with_image(mut self, id: impl Into<String>, image: ImageAsset) -> Self {
+        self.images.insert(id.into(), image);
+        self
+    }
+
     /// Boxes of every panel, page by page.
     pub fn panel_boxes(&self) -> Result<Vec<Vec<PanelBox>>> {
         panel_boxes(&self.layout, &self.slots())
     }
 
-    /// Typst source of the whole composition.
+    /// Typst source of the whole composition. Images are read from
+    /// `images/`.
     pub fn to_typst(&self) -> Result<String> {
-        self.source(self.layout.font_family.as_deref())
+        self.source(self.layout.font_family.as_deref(), IMAGE_DIR)
     }
 
-    /// Writes the Typst source to `output`.
+    /// Writes the Typst source to `output`, with its images in a folder
+    /// beside it, as `<name>-images/`.
     pub fn write_typst(&self, output: &Path) -> Result<()> {
-        write_bytes(output, self.to_typst()?.as_bytes())
+        let family = self.layout.font_family.as_deref();
+        self.write_typst_files(output, family).map(|_| ())
     }
 
     /// Compiles the composition to a PDF with one page per composed page.
     #[cfg(feature = "typst")]
     pub fn render_pdf(&self, fonts: &PlotFonts, pdf_standard: TypstPdfStandard) -> Result<Vec<u8>> {
-        let (source, options) = self.compile_source(fonts, pdf_standard)?;
-        crate::typst::compile_to_pdf(&source, fonts, &options)
+        let (doc, options) = self.compile(fonts, pdf_standard)?;
+        compile::export_pdf(&doc, &options)
     }
 
     /// Compiles the composition to one SVG per page.
     #[cfg(feature = "typst")]
     pub fn render_svg_pages(&self, fonts: &PlotFonts) -> Result<Vec<String>> {
-        let (source, options) = self.compile_source(fonts, TypstPdfStandard::Default)?;
-        crate::typst::compile_to_svg(&source, fonts, &options)
+        let (doc, _) = self.compile(fonts, TypstPdfStandard::Default)?;
+        Ok(doc.pages().iter().map(compile::export_svg_page).collect())
     }
 
     /// Compiles the composition to one PNG per page. `png_scale` is pixels
     /// per CSS pixel, as in [`PlotStyle::png_scale`](crate::spec::PlotStyle).
     #[cfg(feature = "typst")]
     pub fn render_png_pages(&self, fonts: &PlotFonts, png_scale: f32) -> Result<Vec<Vec<u8>>> {
-        let (source, options) = self.compile_source(fonts, TypstPdfStandard::Default)?;
-        crate::typst::compile_to_png(&source, fonts, &options, png_scale)
+        let (doc, _) = self.compile(fonts, TypstPdfStandard::Default)?;
+        doc.pages()
+            .iter()
+            .map(|page| compile::export_png_page(page, png_scale))
+            .collect()
     }
 
     /// Writes the composition to `output` in `format` and returns the files
     /// written. PDF and Typst write one file. SVG and PNG write one file per
     /// page, numbered `name-1.svg`, `name-2.svg`, ... when there are several.
+    /// Typst also writes the images it reads to `name-images/`.
     #[cfg(feature = "typst")]
     pub fn render(
         &self,
@@ -721,8 +799,8 @@ impl Composition {
     ) -> Result<Vec<PathBuf>> {
         let pages: Vec<Vec<u8>> = match format {
             PlotFormat::Typst => {
-                let (source, _) = self.compile_source(fonts, pdf_standard)?;
-                vec![source.into_bytes()]
+                let family = self.family(fonts);
+                return self.write_typst_files(output, family.as_deref());
             }
             PlotFormat::Pdf => vec![self.render_pdf(fonts, pdf_standard)?],
             PlotFormat::Svg => self
@@ -753,8 +831,20 @@ impl Composition {
         if self.pages.is_empty() {
             bail!("The figure has no pages");
         }
-        if self.pages.iter().all(|p| p.panels.is_empty()) {
+        if self
+            .pages
+            .iter()
+            .all(|p| p.panels.is_empty() && p.items.is_empty())
+        {
             bail!("The figure has no panels");
+        }
+        for item in self.pages.iter().flat_map(|p| &p.items) {
+            item.validate()?;
+            if let Some(id) = item.source()
+                && !self.images.contains_key(id)
+            {
+                bail!("The figure has no image named {id}");
+            }
         }
         for panel in self.pages.iter().flat_map(|p| &p.panels) {
             match &panel.content {
@@ -774,17 +864,31 @@ impl Composition {
     }
 
     #[cfg(feature = "typst")]
-    fn compile_source(
+    fn family(&self, fonts: &PlotFonts) -> Option<String> {
+        self.layout
+            .font_family
+            .clone()
+            .or_else(|| fonts.family().map(str::to_string))
+    }
+
+    #[cfg(feature = "typst")]
+    fn compile(
         &self,
         fonts: &PlotFonts,
         pdf_standard: TypstPdfStandard,
-    ) -> Result<(String, TypstOptions)> {
-        let family = self
-            .layout
-            .font_family
-            .clone()
-            .or_else(|| fonts.family().map(str::to_string));
-        let source = self.source(family.as_deref())?;
+    ) -> Result<(typst_layout::PagedDocument, TypstOptions)> {
+        let family = self.family(fonts);
+        let source = self.source(family.as_deref(), IMAGE_DIR)?;
+        let names = image_names(&self.images);
+        let files = self
+            .images
+            .iter()
+            .map(|(id, image)| {
+                let path = format!("{IMAGE_DIR}/{}", names[id.as_str()]);
+                (path, image.shared_bytes())
+            })
+            .collect();
+        let doc = compile::compile_document(&source, fonts, family.as_deref(), &files)?;
         let options = TypstOptions {
             mode: TypstDocumentMode::Standalone,
             theme: self.layout.theme,
@@ -793,11 +897,32 @@ impl Composition {
             pdf_standard,
             ..TypstOptions::default()
         };
-        Ok((source, options))
+        Ok((doc, options))
     }
 
-    fn source(&self, family: Option<&str>) -> Result<String> {
+    // Writes the Typst source and its images, and returns the files.
+    fn write_typst_files(&self, output: &Path, family: Option<&str>) -> Result<Vec<PathBuf>> {
+        let stem = output
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let dir_name = format!("{stem}-images");
+        let source = self.source(family, &dir_name)?;
+        write_bytes(output, source.as_bytes())?;
+        let mut written = vec![output.to_path_buf()];
+        let dir = output.with_file_name(&dir_name);
+        let names = image_names(&self.images);
+        for (id, image) in &self.images {
+            let path = dir.join(&names[id.as_str()]);
+            write_bytes(&path, image.bytes())?;
+            written.push(path);
+        }
+        Ok(written)
+    }
+
+    fn source(&self, family: Option<&str>, image_dir: &str) -> Result<String> {
         self.validate()?;
+        let image_names = image_names(&self.images);
         let boxes = self.panel_boxes()?;
         let layout = &self.layout;
         let tokens = ChartTokens::with_background(&layout.theme, layout.background);
@@ -851,6 +976,13 @@ impl Composition {
             for (panel, b) in page.panels.iter().zip(page_boxes) {
                 emit_panel(&mut out, panel, b, &layout, &tokens);
             }
+            for item in &page.items {
+                item.emit(&mut out, &tokens, |id| {
+                    image_names
+                        .get(id)
+                        .map(|name| format!("{image_dir}/{name}"))
+                });
+            }
             let _ = writeln!(out, "]");
         }
         Ok(out)
@@ -866,6 +998,9 @@ fn emit_panel(
 ) {
     let label = layout.panel_label(&panel.slot, b.number);
     let _ = writeln!(out, "// Panel {}", b.index + 1);
+    if let Some(border) = &panel.slot.border {
+        emit_panel_border(out, border, b, tokens);
+    }
     // Captions sit under what is drawn, so short blocks keep theirs close.
     let content_h = match &panel.content {
         PanelContent::Chart(spec) => {
@@ -971,6 +1106,22 @@ fn emit_panel(
     }
 }
 
+// The frame lies inside the cell, so frames of neighbors never overlap.
+fn emit_panel_border(out: &mut String, border: &PanelBorder, b: &PanelBox, tokens: &ChartTokens) {
+    let half = border.stroke.width_pt.max(0.0) / 2.0;
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, radius: {}pt, \
+         stroke: {}))",
+        num(b.x_pt - b.inset_pt + half),
+        num(b.y_pt - b.title_height_pt - b.inset_pt + half),
+        num(b.width_pt + 2.0 * (b.inset_pt - half)),
+        num(b.cell_height_pt - 2.0 * half),
+        num(border.radius_pt.max(0.0)),
+        border.stroke.typst(tokens)
+    );
+}
+
 /// `output` for one page, or `name-1.ext`, `name-2.ext`, ... beside it for
 /// several.
 pub fn page_paths(output: &Path, pages: usize) -> Vec<PathBuf> {
@@ -1018,6 +1169,7 @@ mod test {
             caption: None,
             label: None,
             hide_label: false,
+            border: None,
         }
     }
 
@@ -1408,6 +1560,142 @@ mod test {
         let json = serde_json::to_string(&composition).unwrap();
         let back: Composition = serde_json::from_str(&json).unwrap();
         assert_eq!(back, composition);
+    }
+
+    #[test]
+    fn test_panel_border_insets_content() {
+        let layout = CompositionLayout::default();
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let border = PanelBorder {
+            stroke: LineStroke {
+                width_pt: 2.0,
+                ..LineStroke::default()
+            },
+            padding_pt: 6.0,
+            ..PanelBorder::default()
+        };
+        for has_text in [false, true] {
+            let mut plain = slot(1, 1);
+            if has_text {
+                plain.title = Some("Tree".into());
+                plain.caption = Some("Caption".into());
+            }
+            let mut framed = plain.clone();
+            framed.border = Some(border);
+            let boxes = |slot| {
+                panel_boxes(&layout, &[(grid, PageStyle::default(), vec![slot])]).unwrap()[0][0]
+                    .clone()
+            };
+            let (plain, framed) = (boxes(plain), boxes(framed));
+            assert_eq!(plain.inset_pt, 0.0);
+            assert_eq!(framed.inset_pt, 8.0);
+            assert!((framed.x_pt - plain.x_pt - 8.0).abs() < 1e-9);
+            assert!((framed.y_pt - plain.y_pt - 8.0).abs() < 1e-9);
+            assert!((plain.width_pt - framed.width_pt - 16.0).abs() < 1e-9);
+            assert!((plain.height_pt - framed.height_pt - 16.0).abs() < 1e-9);
+            assert_eq!(framed.cell_height_pt, plain.cell_height_pt);
+        }
+        let page = ComposedPage::new(1, 1, vec![Panel::new(block()).with_border(border)]);
+        let composition = Composition::new(vec![page]);
+        let source = composition.to_typst().unwrap();
+        assert_eq!(source.matches("rect(width:").count(), 1);
+        let json = serde_json::to_string(&Panel::new(block())).unwrap();
+        assert!(!json.contains("border"));
+    }
+
+    const SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10">
+<rect width="20" height="10" fill="#1B9E77"/></svg>"##;
+
+    fn items_page() -> ComposedPage {
+        use crate::typst::items::{ImageItem, LineItem, RectItem, TextItem};
+
+        ComposedPage::new(1, 1, Vec::new()).with_items(vec![
+            PageItem::Text(TextItem {
+                text: "Note #1\nline".into(),
+                ..TextItem::default()
+            }),
+            PageItem::Line(LineItem {
+                x2_mm: 40.0,
+                y2_mm: 20.0,
+                start_arrow: true,
+                end_arrow: true,
+                ..LineItem::default()
+            }),
+            PageItem::Rect(RectItem {
+                fill: Some(Rgb::new(200, 0, 0)),
+                fill_opacity: 0.4,
+                radius_pt: 3.0,
+                ..RectItem::default()
+            }),
+            PageItem::Image(ImageItem {
+                source: "image-1".into(),
+                border: Some(LineStroke::default()),
+                alt: Some("A \"map\"".into()),
+                ..ImageItem::default()
+            }),
+        ])
+    }
+
+    #[test]
+    fn test_items_need_their_image() {
+        let composition = Composition::new(vec![items_page()]);
+        assert!(composition.to_typst().is_err());
+        let composition = composition.with_image("image-1", ImageAsset::new(SVG.to_vec()).unwrap());
+        let source = composition.to_typst().unwrap();
+        assert!(source.contains("image(\"images/image-1.svg\""));
+        let dir = tempfile::tempdir().unwrap();
+        let output = dir.path().join("map.typ");
+        composition.write_typst(&output).unwrap();
+        let written = std::fs::read_to_string(&output).unwrap();
+        assert!(written.contains("image(\"map-images/image-1.svg\""));
+        let image = dir.path().join("map-images").join("image-1.svg");
+        assert_eq!(std::fs::read(image).unwrap(), SVG);
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_render_items() {
+        let fonts = PlotFonts::system();
+        if fonts.is_empty() {
+            return;
+        }
+        let svg = ImageAsset::new(SVG.to_vec()).unwrap();
+        assert_eq!(svg.size_px().unwrap(), (20.0, 10.0));
+        let chart_page = ComposedPage::new(
+            1,
+            1,
+            vec![Panel::new(PanelContent::Chart(Box::new(chart())))],
+        );
+        // A rendered page is a PNG to place.
+        let png = Composition::new(vec![chart_page])
+            .render_png_pages(&fonts, 0.5)
+            .unwrap()
+            .remove(0);
+        let png = ImageAsset::new(png).unwrap();
+        let (width, height) = png.size_px().unwrap();
+        assert!(width > 0.0 && height > width);
+        for image in [svg, png] {
+            let composition = Composition::new(vec![items_page()]).with_image("image-1", image);
+            let dir = tempfile::tempdir().unwrap();
+            for (name, format, files) in [
+                ("figure.pdf", PlotFormat::Pdf, 1),
+                ("figure.svg", PlotFormat::Svg, 1),
+                ("figure.png", PlotFormat::Png, 1),
+                ("figure.typ", PlotFormat::Typst, 2),
+            ] {
+                let standard = TypstPdfStandard::PdfA2b;
+                let written = composition
+                    .render(&dir.path().join(name), &format, &fonts, standard, 1.0)
+                    .unwrap();
+                assert_eq!(written.len(), files);
+                assert!(written.iter().all(|p| p.is_file()));
+            }
+        }
+        let broken = ImageAsset::new(b"\x89PNG\r\n\x1a\nnot a png".to_vec()).unwrap();
+        assert!(broken.size_px().is_err());
     }
 
     #[test]

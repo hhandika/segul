@@ -32,6 +32,7 @@ use crate::typst::compose::{
     ComposedPage, Composition, CompositionLayout, PageGrid, PageStyle, Panel, PanelBox,
     PanelContent, PanelSlot, panel_boxes,
 };
+use crate::typst::items::PageItem;
 use crate::typst::write_bytes;
 
 /// Value of the `schema` field.
@@ -40,6 +41,8 @@ pub const RECIPE_SCHEMA: &str = "segul-figure";
 pub const RECIPE_VERSION: u32 = 1;
 /// File name ending of recipes, without the leading dot.
 pub const RECIPE_EXTENSION: &str = "segul-figure.json";
+/// Source kind of image files.
+pub const IMAGE_SOURCE: &str = "image";
 
 /// Export format remembered in a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -74,7 +77,7 @@ impl Default for RecipeExport {
 }
 
 /// A panel that draws the source named `source`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RecipePanel {
     pub source: String,
     #[serde(flatten)]
@@ -98,6 +101,10 @@ pub struct RecipePage {
     #[serde(flatten)]
     pub style: PageStyle,
     pub panels: Vec<RecipePanel>,
+    /// Text, lines, rectangles, and images over the panels, in drawing
+    /// order. Images name a source of kind [`IMAGE_SOURCE`].
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub items: Vec<PageItem>,
 }
 
 impl RecipePage {
@@ -106,6 +113,7 @@ impl RecipePage {
             grid: PageGrid { columns, rows },
             style: PageStyle::default(),
             panels,
+            items: Vec::new(),
         }
     }
 }
@@ -289,7 +297,9 @@ impl FigureRecipe {
     }
 
     /// Builds the figure. `draw` turns a source into the content of the box
-    /// a panel fills, such as a tree as wide as its cell.
+    /// a panel fills, such as a tree as wide as its cell. Images are not
+    /// read here; add those of [`Self::image_sources`] with
+    /// [`Composition::with_image`].
     pub fn to_composition(
         &self,
         mut draw: impl FnMut(&str, &RecipeSource, &PanelBox) -> Result<PanelContent>,
@@ -312,12 +322,28 @@ impl FigureRecipe {
                 grid: page.grid,
                 style: page.style.clone(),
                 panels,
+                items: page.items.clone(),
             });
         }
         Ok(Composition {
             layout: self.layout.clone(),
             pages,
+            images: BTreeMap::new(),
         })
+    }
+
+    /// Sources the image items of all pages draw, by id.
+    pub fn image_sources(&self) -> BTreeMap<&str, &RecipeSource> {
+        self.item_sources()
+            .filter_map(|id| Some((id, self.sources.get(id)?)))
+            .collect()
+    }
+
+    fn item_sources(&self) -> impl Iterator<Item = &str> {
+        self.pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter_map(PageItem::source)
     }
 
     fn check(&self) -> Result<()> {
@@ -331,9 +357,10 @@ impl FigureRecipe {
                 RECIPE_VERSION
             );
         }
-        for panel in self.pages.iter().flat_map(|p| &p.panels) {
-            if !self.sources.contains_key(&panel.source) {
-                bail!("Figure recipe has no source named {}", panel.source);
+        let panels = self.pages.iter().flat_map(|p| &p.panels);
+        for source in panels.map(|p| p.source.as_str()).chain(self.item_sources()) {
+            if !self.sources.contains_key(source) {
+                bail!("Figure recipe has no source named {source}");
             }
         }
         Ok(())
@@ -350,6 +377,7 @@ fn resolve(path: &Path, dir: Option<&Path>) -> PathBuf {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::typst::items::{ImageItem, LineItem, RectItem, TextItem};
 
     fn recipe(dir: &Path) -> FigureRecipe {
         let mut recipe = FigureRecipe::default();
@@ -394,6 +422,36 @@ mod test {
             .pages
             .push(RecipePage::new(1, 1, vec![RecipePanel::new("none")]));
         assert!(recipe.to_json().is_err());
+    }
+
+    #[test]
+    fn test_items_round_trip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recipe = recipe(dir.path());
+        // Recipes without items keep their JSON.
+        assert!(!recipe.to_json().unwrap().contains("\"items\""));
+        let image = ImageItem {
+            source: "image-1".into(),
+            ..ImageItem::default()
+        };
+        recipe.pages[0].items = vec![
+            PageItem::Text(TextItem::default()),
+            PageItem::Line(LineItem {
+                x2_mm: 10.0,
+                ..LineItem::default()
+            }),
+            PageItem::Rect(RectItem::default()),
+            PageItem::Image(image),
+        ];
+        assert!(recipe.to_json().is_err());
+        recipe.sources.insert(
+            "image-1".into(),
+            RecipeSource::new(IMAGE_SOURCE, "photo.png"),
+        );
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"kind\": \"rect\""));
+        assert_eq!(FigureRecipe::from_json(&json).unwrap(), recipe);
+        assert_eq!(recipe.image_sources().len(), 1);
     }
 
     #[test]

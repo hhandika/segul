@@ -8,6 +8,7 @@
 mod compile;
 pub mod compose;
 mod emit;
+pub mod items;
 pub mod markup;
 pub mod recipe;
 
@@ -23,6 +24,8 @@ use crate::fonts::PlotFonts;
 #[cfg(feature = "typst")]
 use crate::spec::PlotFormat;
 use crate::spec::PlotSpec;
+#[cfg(feature = "typst")]
+use crate::typst::compile::TypstFiles;
 
 /// Controls whether emitted `.typ` output is a complete standalone file or an
 /// embeddable fragment without page setup rules.
@@ -321,7 +324,12 @@ impl<'a> TypstDocument<'a> {
     #[cfg(feature = "typst")]
     pub fn render_svg_merged(&self, fonts: &PlotFonts, gap_pt: f64) -> Result<String> {
         let (source, opts) = self.compile_source(fonts)?;
-        let doc = compile::compile_document(&source, fonts, opts.font_family.as_deref())?;
+        let doc = compile::compile_document(
+            &source,
+            fonts,
+            opts.font_family.as_deref(),
+            &TypstFiles::new(),
+        )?;
         Ok(compile::export_svg_merged(&doc, gap_pt))
     }
 
@@ -354,7 +362,12 @@ impl<'a> TypstDocument<'a> {
                     .first()
                     .map(|f| f.spec.style.png_scale)
                     .unwrap_or(crate::spec::DEFAULT_PNG_SCALE);
-                let doc = compile::compile_document(&source, fonts, opts.font_family.as_deref())?;
+                let doc = compile::compile_document(
+                    &source,
+                    fonts,
+                    opts.font_family.as_deref(),
+                    &TypstFiles::new(),
+                )?;
                 let bytes = compile::export_png_merged(&doc, scale, 12.0)?;
                 write_bytes(output, &bytes)
             }
@@ -433,7 +446,12 @@ pub(crate) fn png_pixel_per_pt(png_scale: f32) -> f64 {
 /// Compile arbitrary Typst source to PDF using `fonts` and PDF options from `options`.
 #[cfg(feature = "typst")]
 pub fn compile_to_pdf(source: &str, fonts: &PlotFonts, options: &TypstOptions) -> Result<Vec<u8>> {
-    let doc = compile::compile_document(source, fonts, options.font_family.as_deref())?;
+    let doc = compile::compile_document(
+        source,
+        fonts,
+        options.font_family.as_deref(),
+        &TypstFiles::new(),
+    )?;
     compile::export_pdf(&doc, options)
 }
 
@@ -444,7 +462,12 @@ pub fn compile_to_svg(
     fonts: &PlotFonts,
     options: &TypstOptions,
 ) -> Result<Vec<String>> {
-    let doc = compile::compile_document(source, fonts, options.font_family.as_deref())?;
+    let doc = compile::compile_document(
+        source,
+        fonts,
+        options.font_family.as_deref(),
+        &TypstFiles::new(),
+    )?;
     Ok(doc.pages().iter().map(compile::export_svg_page).collect())
 }
 
@@ -456,7 +479,12 @@ pub fn compile_to_png(
     options: &TypstOptions,
     png_scale: f32,
 ) -> Result<Vec<Vec<u8>>> {
-    let doc = compile::compile_document(source, fonts, options.font_family.as_deref())?;
+    let doc = compile::compile_document(
+        source,
+        fonts,
+        options.font_family.as_deref(),
+        &TypstFiles::new(),
+    )?;
     doc.pages()
         .iter()
         .map(|page| compile::export_png_page(page, png_scale))

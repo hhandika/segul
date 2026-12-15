@@ -1,4 +1,5 @@
 //! Embedded Typst compiler and PDF/SVG/PNG exporters (`typst` feature).
+use std::collections::HashMap;
 use std::sync::{Arc, LazyLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -9,6 +10,7 @@ use typst::layout::Abs;
 use typst::syntax::{FileId, RootedPath, Source, VirtualPath, VirtualRoot};
 use typst::text::{Font, FontBook};
 use typst::utils::{LazyHash, Scalar};
+use typst::visualize::{Image, ImageFormat, RasterImage, SvgImage, VectorFormat};
 use typst::{Library, LibraryExt, World, WorldExt};
 use typst_layout::{Page, PagedDocument};
 use typst_pdf::{PdfOptions, PdfStandard, PdfStandards, Timestamp};
@@ -26,14 +28,18 @@ const KEPT_COMPILES: usize = 3;
 static LIBRARY: LazyLock<LazyHash<Library>> =
     LazyLock::new(|| LazyHash::new(<Library as LibraryExt>::default()));
 
+/// Files Typst source may read, by path.
+pub(crate) type TypstFiles = HashMap<String, Arc<[u8]>>;
+
 struct PlotWorld {
     fonts: Arc<TypstFontSet>,
     main_id: FileId,
     source: Source,
+    files: HashMap<String, Bytes>,
 }
 
 impl PlotWorld {
-    fn new(source: &str, fonts: Arc<TypstFontSet>) -> Self {
+    fn new(source: &str, fonts: Arc<TypstFontSet>, files: &TypstFiles) -> Self {
         let vpath = VirtualPath::new("plot.typ").expect("Valid virtual path");
         let main_id = FileId::new(RootedPath::new(VirtualRoot::Project, vpath));
         let source = Source::new(main_id, source.to_string());
@@ -41,6 +47,10 @@ impl PlotWorld {
             fonts,
             main_id,
             source,
+            files: files
+                .iter()
+                .map(|(path, bytes)| (path.clone(), Bytes::new(Arc::clone(bytes))))
+                .collect(),
         }
     }
 }
@@ -68,10 +78,13 @@ impl World for PlotWorld {
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.main_id {
-            Ok(Bytes::from_string(self.source.text().to_string()))
-        } else {
-            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+            return Ok(Bytes::from_string(self.source.text().to_string()));
         }
+        let path = id.vpath().get_without_slash();
+        self.files
+            .get(path)
+            .cloned()
+            .ok_or_else(|| FileError::NotFound(path.into()))
     }
 
     fn font(&self, index: usize) -> Option<Font> {
@@ -87,9 +100,10 @@ pub(crate) fn compile_document(
     source: &str,
     fonts: &PlotFonts,
     requested_family: Option<&str>,
+    files: &TypstFiles,
 ) -> Result<PagedDocument> {
     let font_set = fonts.typst_fonts(requested_family)?;
-    let world = PlotWorld::new(source, font_set);
+    let world = PlotWorld::new(source, font_set, files);
     let warned = typst::compile::<PagedDocument>(&world);
     // Keep results the last few compiles used, so editing one part of a
     // figure reuses the rest, and drop older ones so long-running apps do
@@ -108,6 +122,22 @@ pub(crate) fn compile_document(
             bail!("Failed compiling Typst plot: {}", messages.join("; "))
         }
     }
+}
+
+/// Decodes an image and returns its width and height in pixels.
+pub(crate) fn image_size(bytes: Arc<[u8]>) -> Result<(f64, f64)> {
+    let bytes = Bytes::new(bytes);
+    let image = match ImageFormat::detect(&bytes) {
+        Some(ImageFormat::Raster(format)) => Image::plain(
+            RasterImage::plain(bytes, format)
+                .map_err(|e| anyhow!("Failed reading the image: {e}"))?,
+        ),
+        Some(ImageFormat::Vector(VectorFormat::Svg)) => {
+            Image::plain(SvgImage::new(bytes).map_err(|_| anyhow!("Failed reading the SVG image"))?)
+        }
+        _ => bail!("Unsupported image format"),
+    };
+    Ok((image.width(), image.height()))
 }
 
 pub(crate) fn export_pdf(doc: &PagedDocument, options: &TypstOptions) -> Result<Vec<u8>> {
