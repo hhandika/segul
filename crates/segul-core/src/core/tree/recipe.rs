@@ -292,7 +292,8 @@ impl CladeMark {
     }
 
     /// Heights in rows of the first and last row the marked tips show on;
-    /// a tip inside a folded clade shows on the clade's row. None when no
+    /// a tip inside a folded clade shows on the clade's row, unless the clade
+    /// keeps its rows. None when no
     /// tip is in the tree.
     pub fn rows(&self, view: &TreeView) -> Option<(f64, f64)> {
         let tree = view.tree();
@@ -302,11 +303,13 @@ impl CladeMark {
             let Some(&tip) = ids.get(name.as_str()) else {
                 continue;
             };
-            let shown = ancestors(tree, tip)
-                .into_iter()
-                .find(|&id| view.is_folded(id))
-                .unwrap_or(tip);
-            if let Some(y) = view.y(shown) {
+            let y = view.placed_y(tip).or_else(|| {
+                let folded = ancestors(tree, tip)
+                    .into_iter()
+                    .find(|&id| view.is_folded(id))?;
+                view.y(folded)
+            });
+            if let Some(y) = y {
                 top = top.min(y);
                 bottom = bottom.max(y);
             }

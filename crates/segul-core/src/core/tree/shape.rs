@@ -40,7 +40,8 @@ pub struct ShapePoint {
     /// Distance from the root, the radius in circular trees.
     pub depth: f64,
     /// For circular trees, the angles of the first and last child, which an
-    /// arc joins.
+    /// arc joins. For folded clades that keep their rows, the angles the
+    /// clade is drawn between.
     pub child_angles: Option<(f64, f64)>,
     /// A tip or folded clade.
     pub is_leaf: bool,
@@ -55,7 +56,8 @@ pub struct ShapeLayout {
 
 /// Places the rows of `view` in `shape`, with depths along `scale`.
 /// `open_angle` in degrees sets how far a circular tree goes around: 360
-/// for a full circle, less for a fan. Fails past [`SHAPE_ROW_LIMIT`] rows.
+/// for a full circle, less for a fan. Fails past [`SHAPE_ROW_LIMIT`] tips
+/// and folded clades.
 pub fn shape_layout(
     view: &TreeView,
     scale: TreeScale,
@@ -63,7 +65,11 @@ pub fn shape_layout(
     open_angle: f64,
 ) -> Result<ShapeLayout> {
     let rows = view.row_count();
-    if rows > SHAPE_ROW_LIMIT {
+    // A folded clade may be on several rows in a row.
+    let drawn = (0..rows)
+        .filter(|&row| row == 0 || view.row_node(row) != view.row_node(row - 1))
+        .count();
+    if drawn > SHAPE_ROW_LIMIT {
         bail!("This shape draws at most {SHAPE_ROW_LIMIT} rows; fold clades to draw the tree");
     }
     let tree = view.tree();
@@ -101,7 +107,7 @@ pub fn shape_layout(
             }
         }
         TreeShape::Circular => place_circular(view, &mut points, rows, open_angle),
-        TreeShape::Unrooted => place_unrooted(&mut points),
+        TreeShape::Unrooted => place_unrooted(view, &mut points),
     }
     Ok(ShapeLayout { shape, points })
 }
@@ -134,19 +140,23 @@ fn place_circular(view: &TreeView, points: &mut [ShapePoint], rows: usize, open_
         }
     }
     for (p, span) in points.iter_mut().zip(spans) {
-        p.child_angles = span;
+        let fold = view.fold_span(p.node);
+        p.child_angles = span.or(fold.map(|(top, bottom)| (angle_of(top), angle_of(bottom))));
     }
 }
 
 // Equal-angle layout: each clade gets a wedge as wide as its share of tips,
 // and branches leave their parent along the middle of their wedge.
-fn place_unrooted(points: &mut [ShapePoint]) {
+fn place_unrooted(view: &TreeView, points: &mut [ShapePoint]) {
     let n = points.len();
     // Tips below each point; children come after parents in preorder.
     let mut leaves = vec![0usize; n];
     for i in (0..n).rev() {
         if points[i].is_leaf {
-            leaves[i] = 1;
+            leaves[i] = match view.fold_span(points[i].node) {
+                Some(_) => view.tips_below(points[i].node),
+                None => 1,
+            };
         }
         if let Some(parent) = points[i].parent {
             leaves[parent] += leaves[i];
@@ -227,5 +237,20 @@ mod test {
         view.toggle_fold(ab);
         let folded = shape_layout(&view, TreeScale::Length, TreeShape::Unrooted, 360.0).unwrap();
         assert_eq!(folded.points.len(), 7);
+        // Keeping its rows, it keeps its share of the circle too.
+        view.set_keeps_folded_rows(true);
+        let at = |view: &TreeView, shape, node| {
+            let layout = shape_layout(view, TreeScale::Length, shape, 360.0).unwrap();
+            layout.points.into_iter().find(|p| p.node == node).unwrap()
+        };
+        for shape in [TreeShape::Circular, TreeShape::Unrooted] {
+            let folded = at(&view, shape, ab);
+            view.toggle_fold(ab);
+            let open = at(&view, shape, ab);
+            view.toggle_fold(ab);
+            assert_eq!((folded.x, folded.y), (open.x, open.y));
+            assert_eq!(folded.child_angles, open.child_angles);
+            assert!(folded.is_leaf);
+        }
     }
 }

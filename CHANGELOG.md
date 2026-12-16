@@ -15,7 +15,7 @@ New Features:
 - Support for combined summaries and plots in per-locus alignment summaries.
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Local MCP server for running SEGUL tasks from AI assistants.
-- Text, lines, shapes, images, and panel borders in composed figures (`segul-plot`).
+- Text, lines, shapes, images, and panel borders in composed figures.
 
 Performance:
 

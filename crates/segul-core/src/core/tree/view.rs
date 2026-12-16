@@ -36,16 +36,20 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use ahash::AHashSet;
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
-use crate::core::tree::collapse::{CollapseMap, CollapseRule, collapse_mapped};
-use crate::core::tree::estimate::rooting::{reroot_midpoint_mapped, reroot_on_branch_mapped};
-use crate::core::tree::support::{SupportParts, is_support_label, node_support_parts};
-use crate::parser::tree::{
-    AnnotationValue, NodeId, ParseOptions, Rootedness, SupportSource, Tree, TreeFmt, TreeReader,
-    split_entries,
+use crate::core::tree::collapse::{CollapseMap, CollapseRule};
+use crate::core::tree::support::is_support_label;
+use crate::parser::tree::{NodeId, ParseOptions, Rootedness, Tree, TreeFmt, TreeReader};
+
+mod layers;
+mod rooting;
+mod rows;
+
+pub use layers::{
+    AnnotationLayer, BranchLengthLayer, LayerValue, SupportLayer, SupportPartLayer, TreeLayer,
+    annotation_keys, support_layers, tip_values_vary,
 };
 
 const HIDDEN: u32 = u32::MAX;
@@ -113,6 +117,8 @@ pub struct TreeView {
     cladogram_max: f64,
     tips_below: Vec<u32>,
     folded: Vec<bool>,
+    // Whether a folded clade keeps the rows of its tips.
+    keeps_folded_rows: bool,
     // Row to the tip or folded clade shown there.
     rows: Vec<NodeId>,
     // Node to its row, or `HIDDEN` inside a folded clade.
@@ -213,6 +219,7 @@ impl TreeView {
             cladogram_max,
             tips_below,
             folded: vec![false; len],
+            keeps_folded_rows: false,
             rows: Vec::new(),
             node_rows: vec![HIDDEN; len],
             node_ys: vec![0.0; len],
@@ -374,214 +381,6 @@ impl TreeView {
         self.tree.metadata.rootedness
     }
 
-    /// Whether the view is rooted somewhere other than in the file.
-    pub fn is_rerooted(&self) -> bool {
-        self.original.is_some()
-    }
-
-    /// Whether the view is rooted at the midpoint with
-    /// [`TreeView::root_at_midpoint`].
-    pub fn is_midpoint_rooted(&self) -> bool {
-        self.is_midpoint && self.is_rerooted()
-    }
-
-    /// Root on the middle of the branch above `id`, keeping support values
-    /// and annotations with their branches. Clades are unfolded. Returns the
-    /// new id of `id`.
-    pub fn root_on(&mut self, id: NodeId) -> Result<NodeId> {
-        let source_id = self.source_id(id);
-        let (tree, mapped) = reroot_on_branch_mapped(self.source_tree(), source_id)?;
-        self.replace_tree(tree)?;
-        Ok(mapped
-            .get(source_id.index())
-            .copied()
-            .flatten()
-            .map(|id| self.collapsed_id(id))
-            .unwrap_or_else(|| self.tree.root()))
-    }
-
-    /// Root at the middle of the longest path between two tips. Needs branch
-    /// lengths. Returns the new root.
-    pub fn root_at_midpoint(&mut self) -> Result<NodeId> {
-        let (tree, _) = reroot_midpoint_mapped(self.source_tree())?;
-        self.replace_tree(tree)?;
-        self.is_midpoint = true;
-        Ok(self.tree.root())
-    }
-
-    /// Go back to the root from the file. Returns whether anything changed.
-    /// Collapsed branches stay collapsed.
-    pub fn restore_root(&mut self) -> bool {
-        let Some(original) = self.original.take() else {
-            return false;
-        };
-        let rule = self.collapsed.take().map(|c| c.rule);
-        *self = Self::new(original);
-        if let Some(rule) = rule {
-            // The tree as read has the same support values, so this works
-            // whenever the collapse did.
-            let _ = self.set_collapse(Some(rule));
-        }
-        true
-    }
-
-    // Lays out a rerooted tree, keeping the tree from the file, and collapses
-    // it again.
-    fn replace_tree(&mut self, tree: Tree) -> Result<()> {
-        let collapse = match self.collapse_rule() {
-            Some(rule) => Some((rule.clone(), collapse_mapped(&tree, rule)?)),
-            None => None,
-        };
-        let original = match self.original.take() {
-            Some(original) => original,
-            None => self.take_source(),
-        };
-        self.rebuild(tree, Some(original), collapse);
-        Ok(())
-    }
-
-    /// Collapses branches with support below the cutoff of `rule` into
-    /// polytomies, or brings them back with `None`. Rooting changes apply
-    /// before the collapse. Clades are unfolded and ladder order is kept.
-    /// Returns how many branches are collapsed.
-    pub fn set_collapse(&mut self, rule: Option<CollapseRule>) -> Result<usize> {
-        let collapse = match rule {
-            Some(rule) => {
-                let collapsed = collapse_mapped(self.source_tree(), &rule)?;
-                Some((rule, collapsed))
-            }
-            None if self.collapsed.is_none() => return Ok(0),
-            None => None,
-        };
-        let ladder = self.ladder;
-        let is_midpoint = self.is_midpoint;
-        let original = self.original.take();
-        let source = self.take_source();
-        self.rebuild(source, original, collapse);
-        self.is_midpoint = is_midpoint;
-        self.ladderize(ladder);
-        Ok(self.collapsed_count())
-    }
-
-    // Lays out `source`, or its collapsed tree when given.
-    fn rebuild(
-        &mut self,
-        source: Tree,
-        original: Option<Tree>,
-        collapse: Option<(CollapseRule, (Tree, CollapseMap))>,
-    ) {
-        match collapse {
-            Some((rule, (tree, map))) => {
-                *self = Self::with_original(tree, original);
-                self.collapsed = Some(Box::new(Collapsed { rule, source, map }));
-            }
-            None => *self = Self::with_original(source, original),
-        }
-    }
-
-    // Takes the tree before collapsing out of the view.
-    fn take_source(&mut self) -> Tree {
-        match self.collapsed.take() {
-            Some(collapsed) => collapsed.source,
-            None => std::mem::take(&mut self.tree),
-        }
-    }
-
-    /// Whether weak branches are collapsed.
-    pub fn is_collapsed(&self) -> bool {
-        self.collapsed.is_some()
-    }
-
-    /// Branches collapsed into polytomies.
-    pub fn collapsed_count(&self) -> usize {
-        self.collapsed.as_ref().map_or(0, |c| c.map.count)
-    }
-
-    /// Rule used to collapse weak branches, if any.
-    pub fn collapse_rule(&self) -> Option<&CollapseRule> {
-        self.collapsed.as_ref().map(|c| &c.rule)
-    }
-
-    /// Where support is read from, as set by [`TreeView::set_support_source`].
-    pub fn support_source(&self) -> &SupportSource {
-        self.tree.support_source()
-    }
-
-    /// Reads support from `source` in the tree, the tree as read, and the
-    /// tree before collapsing. A collapse by support is redone with the new
-    /// values, and dropped when they cannot collapse it. Returns how many
-    /// branches are collapsed.
-    pub fn set_support_source(&mut self, source: SupportSource) -> Result<usize> {
-        if self.tree.support_source() == &source {
-            return Ok(self.collapsed_count());
-        }
-        self.tree.set_support_source(source.clone());
-        if let Some(original) = self.original.as_mut() {
-            original.set_support_source(source.clone());
-        }
-        let Some(collapsed) = self.collapsed.as_mut() else {
-            return Ok(0);
-        };
-        collapsed.source.set_support_source(source);
-        let rule = collapsed.rule.clone();
-        match self.set_collapse(Some(rule)) {
-            Ok(count) => Ok(count),
-            Err(error) => {
-                self.set_collapse(None)?;
-                Err(error)
-            }
-        }
-    }
-
-    /// The tree before weak branches were collapsed, rerooted if the view
-    /// is. The same as [`TreeView::tree`] when nothing is collapsed.
-    pub fn source_tree(&self) -> &Tree {
-        self.collapsed.as_ref().map_or(&self.tree, |c| &c.source)
-    }
-
-    /// Id of shown node `id` in [`TreeView::source_tree`].
-    pub fn source_id(&self, id: NodeId) -> NodeId {
-        self.collapsed
-            .as_ref()
-            .and_then(|c| c.map.to_old.get(id.index()).copied())
-            .unwrap_or(id)
-    }
-
-    /// Shown id of node `id` in [`TreeView::source_tree`]; collapsed nodes
-    /// give the node their children joined.
-    pub fn collapsed_id(&self, id: NodeId) -> NodeId {
-        self.collapsed
-            .as_ref()
-            .and_then(|c| c.map.to_new.get(id.index()).copied())
-            .unwrap_or(id)
-    }
-
-    /// Rows in the current layout: one per tip or folded clade.
-    pub fn row_count(&self) -> usize {
-        self.rows.len()
-    }
-
-    /// Tip or folded clade on `row`.
-    pub fn row_node(&self, row: usize) -> NodeId {
-        self.rows[row]
-    }
-
-    /// Row of `id`, or `None` when it is inside a folded clade. Internal
-    /// nodes sit midway between their first and last child.
-    pub fn row_of(&self, id: NodeId) -> Option<usize> {
-        match self.node_rows[id.index()] {
-            HIDDEN => None,
-            row => Some(row as usize),
-        }
-    }
-
-    /// Exact height of `id` in rows, or `None` when it is inside a folded
-    /// clade. Internal nodes sit midway between their first and last child,
-    /// so they may fall between rows.
-    pub fn y(&self, id: NodeId) -> Option<f64> {
-        self.row_of(id).map(|_| self.node_ys[id.index()])
-    }
-
     /// Horizontal position of `id` from the root.
     pub fn x(&self, id: NodeId, scale: TreeScale) -> f64 {
         match (scale, &self.height_x) {
@@ -650,91 +449,6 @@ impl TreeView {
             return Some((from + lo, from + hi));
         }
         None
-    }
-
-    /// Whether `id` is folded into one row.
-    pub fn is_folded(&self, id: NodeId) -> bool {
-        self.folded[id.index()]
-    }
-
-    /// Fold or unfold the clade of `id`. Tips cannot be folded. Returns
-    /// whether anything changed.
-    pub fn toggle_fold(&mut self, id: NodeId) -> bool {
-        if self.tree.is_leaf(id) {
-            return false;
-        }
-        self.folded[id.index()] = !self.folded[id.index()];
-        self.layout_rows();
-        true
-    }
-
-    /// Unfold every clade.
-    pub fn unfold_all(&mut self) {
-        self.folded.iter_mut().for_each(|f| *f = false);
-        self.layout_rows();
-    }
-
-    /// Unfold the clades hiding `id`, so it gets a row.
-    pub fn reveal(&mut self, id: NodeId) {
-        let mut changed = false;
-        let mut current = self.tree.parent(id);
-        while let Some(node) = current {
-            if self.folded[node.index()] {
-                self.folded[node.index()] = false;
-                changed = true;
-            }
-            current = self.tree.parent(node);
-        }
-        if changed {
-            self.layout_rows();
-        }
-    }
-
-    /// Branches and connectors that cross rows `first..first + count`, with
-    /// positions on `scale`.
-    ///
-    /// Walks up from each row only until it reaches a node already seen, so
-    /// the cost grows with the rows asked for plus the tree depth.
-    pub fn segments(&self, first: usize, count: usize, scale: TreeScale) -> Vec<Segment> {
-        let end = first.saturating_add(count).min(self.rows.len());
-        let mut seen = AHashSet::new();
-        let mut segments = Vec::new();
-        for row in first..end {
-            let mut current = Some(self.rows[row]);
-            while let Some(id) = current {
-                if !seen.insert(id) {
-                    break;
-                }
-                let x = self.x(id, scale);
-                let node_row = self.node_rows[id.index()] as usize;
-                if (first..end).contains(&node_row) {
-                    let from = self.tree.parent(id).map_or(x, |p| self.x(p, scale));
-                    segments.push(Segment::Branch {
-                        node: id,
-                        row: node_row,
-                        y: self.node_ys[id.index()],
-                        from,
-                        to: x,
-                    });
-                }
-                if let Some((top, bottom)) = self.child_span(id)
-                    && top < end
-                    && bottom >= first
-                {
-                    let (top_y, bottom_y) = self.children_ys(id);
-                    segments.push(Segment::Connector {
-                        node: id,
-                        x,
-                        top,
-                        bottom,
-                        top_y,
-                        bottom_y,
-                    });
-                }
-                current = self.tree.parent(id);
-            }
-        }
-        segments
     }
 
     /// Tips whose names contain `query`, ignoring case, in row order.
@@ -833,34 +547,6 @@ impl TreeView {
         }
     }
 
-    // First and last child rows of a visible, unfolded internal node.
-    fn child_span(&self, id: NodeId) -> Option<(usize, usize)> {
-        if self.node_rows[id.index()] == HIDDEN {
-            return None;
-        }
-        self.children_rows(id)
-    }
-
-    // First and last child rows, before the node itself has a row.
-    fn children_rows(&self, id: NodeId) -> Option<(usize, usize)> {
-        if self.folded[id.index()] {
-            return None;
-        }
-        let first = self.tree.first_child(id)?;
-        let last = self.tree.children(id).last()?;
-        Some((
-            self.node_rows[first.index()] as usize,
-            self.node_rows[last.index()] as usize,
-        ))
-    }
-
-    // Exact heights of the first and last child of an unfolded node.
-    fn children_ys(&self, id: NodeId) -> (f64, f64) {
-        let first = self.tree.first_child(id).expect("Connector has children");
-        let last = self.tree.children(id).last().unwrap_or(first);
-        (self.node_ys[first.index()], self.node_ys[last.index()])
-    }
-
     fn search_names(&self) -> &[(NodeId, String)] {
         self.search_names.get_or_init(|| {
             self.tree
@@ -868,39 +554,6 @@ impl TreeView {
                 .map(|id| (id, self.tree.label(id).unwrap_or("").to_lowercase()))
                 .collect()
         })
-    }
-
-    // Gives each tip or folded clade a row, then places internal nodes
-    // midway between their first and last child. Heights are kept exact, so
-    // nested clades stay centered; rows are the heights rounded.
-    fn layout_rows(&mut self) {
-        self.rows.clear();
-        self.node_rows.iter_mut().for_each(|r| *r = HIDDEN);
-        if self.tree.is_empty() {
-            return;
-        }
-        let mut visited = Vec::new();
-        let mut stack = vec![self.tree.root()];
-        while let Some(id) = stack.pop() {
-            visited.push(id);
-            if self.tree.is_leaf(id) || self.folded[id.index()] {
-                self.node_rows[id.index()] = self.rows.len() as u32;
-                self.node_ys[id.index()] = self.rows.len() as f64;
-                self.rows.push(id);
-                continue;
-            }
-            let start = stack.len();
-            stack.extend(self.tree.children(id));
-            stack[start..].reverse();
-        }
-        for &id in visited.iter().rev() {
-            if self.children_rows(id).is_some() {
-                let (top, bottom) = self.children_ys(id);
-                let y = (top + bottom) / 2.0;
-                self.node_ys[id.index()] = y;
-                self.node_rows[id.index()] = y.round() as u32;
-            }
-        }
     }
 }
 
@@ -961,254 +614,10 @@ pub fn count_trees(path: &Path, fmt: TreeFmt) -> Result<usize> {
     TreeReader::open(path, fmt, ParseOptions::default())?.skip_trees(usize::MAX)
 }
 
-/// A value a layer shows for a node.
-#[derive(Debug, Clone, PartialEq)]
-pub enum LayerValue {
-    Number(f64),
-    /// An interval, such as a 95% HPD, from low to high.
-    Range(f64, f64),
-    Text(String),
-}
-
-impl LayerValue {
-    /// The value with exactly `decimals` digits after the point, or, with
-    /// `None`, whole numbers without decimals and others with up to four.
-    pub fn format(&self, decimals: Option<usize>) -> String {
-        match self {
-            Self::Number(v) => format_number(*v, decimals),
-            Self::Range(lo, hi) => format!(
-                "{{{},{}}}",
-                format_number(*lo, decimals),
-                format_number(*hi, decimals)
-            ),
-            Self::Text(s) => s.clone(),
-        }
-    }
-}
-
-impl std::fmt::Display for LayerValue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.format(None))
-    }
-}
-
-fn format_number(v: f64, decimals: Option<usize>) -> String {
-    if let Some(decimals) = decimals {
-        return format!("{v:.decimals$}");
-    }
-    if v.fract() == 0.0 && v.abs() < 1e15 {
-        return format!("{v:.0}");
-    }
-    let text = format!("{v:.4}");
-    text.trim_end_matches('0').trim_end_matches('.').to_string()
-}
-
-/// Per-node values drawn over the tree, such as support or annotations.
-///
-/// Implement this to add a new layer; viewers decide how to draw the values
-/// (as labels or branch colors).
-pub trait TreeLayer: Send + Sync {
-    /// Short name shown in the viewer.
-    fn name(&self) -> &str;
-
-    /// Value for `id`, if it has one.
-    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue>;
-}
-
-/// Branch support from labels or annotations.
-pub struct SupportLayer;
-
-impl TreeLayer for SupportLayer {
-    fn name(&self) -> &str {
-        "Support"
-    }
-
-    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
-        if tree.is_leaf(id) {
-            return None;
-        }
-        tree.support_value(id).map(LayerValue::Number)
-    }
-}
-
-/// One value of support labels with several, such as UFboot in IQ-TREE
-/// `82.1/99`.
-pub struct SupportPartLayer {
-    index: usize,
-    name: String,
-}
-
-impl SupportPartLayer {
-    pub fn new(index: usize, name: &str) -> Self {
-        Self {
-            index,
-            name: name.to_string(),
-        }
-    }
-}
-
-impl TreeLayer for SupportPartLayer {
-    fn name(&self) -> &str {
-        &self.name
-    }
-
-    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
-        node_support_parts(tree, id)
-            .get(self.index)
-            .copied()
-            .flatten()
-            .map(LayerValue::Number)
-    }
-}
-
-/// Support layers of `tree`: one [`SupportLayer`], or one
-/// [`SupportPartLayer`] per value when labels hold several, named from
-/// [`SupportParts`] or `names`.
-pub fn support_layers(tree: &Tree, names: Option<&[String]>) -> Vec<Box<dyn TreeLayer>> {
-    let mut parts = SupportParts::detect(tree);
-    if parts.len() < 2 {
-        return vec![Box::new(SupportLayer)];
-    }
-    if let Some(names) = names {
-        parts = parts.with_names(names);
-    }
-    parts
-        .names()
-        .iter()
-        .enumerate()
-        .map(|(i, name)| Box::new(SupportPartLayer::new(i, name)) as Box<dyn TreeLayer>)
-        .collect()
-}
-
-/// Length of the branch leading to each node.
-pub struct BranchLengthLayer;
-
-impl TreeLayer for BranchLengthLayer {
-    fn name(&self) -> &str {
-        "Lengths"
-    }
-
-    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
-        if tree.is_root(id) {
-            return None;
-        }
-        tree.branch_length(id).map(LayerValue::Number)
-    }
-}
-
-/// One key from BEAST, FigTree, MrBayes, or NHX annotations.
-pub struct AnnotationLayer {
-    key: String,
-}
-
-impl AnnotationLayer {
-    pub fn new(key: &str) -> Self {
-        Self {
-            key: key.to_string(),
-        }
-    }
-}
-
-impl TreeLayer for AnnotationLayer {
-    fn name(&self) -> &str {
-        &self.key
-    }
-
-    fn value(&self, tree: &Tree, id: NodeId) -> Option<LayerValue> {
-        tree.node_annotations(id)
-            .iter()
-            .chain(tree.branch_annotations(id))
-            .flat_map(|a| split_entries(&a.entries))
-            .find(|(k, _)| *k == self.key)
-            .map(|(_, v)| match &v {
-                AnnotationValue::Float(x) => LayerValue::Number(*x),
-                AnnotationValue::Int(x) => LayerValue::Number(*x as f64),
-                AnnotationValue::Str(s) => s
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .filter(|x| x.is_finite())
-                    .map_or_else(|| LayerValue::Text(s.clone()), LayerValue::Number),
-                AnnotationValue::Array(items) => match items.as_slice() {
-                    [lo, hi] => match (number(lo), number(hi)) {
-                        (Some(lo), Some(hi)) => LayerValue::Range(lo, hi),
-                        _ => LayerValue::Text(v.to_string()),
-                    },
-                    _ => LayerValue::Text(v.to_string()),
-                },
-                other => LayerValue::Text(other.to_string()),
-            })
-    }
-}
-
-// A finite number from an annotation value.
-fn number(value: &AnnotationValue) -> Option<f64> {
-    match value {
-        AnnotationValue::Float(x) => Some(*x),
-        AnnotationValue::Int(x) => Some(*x as f64),
-        AnnotationValue::Str(s) => s.trim().parse::<f64>().ok(),
-        _ => None,
-    }
-    .filter(|x| x.is_finite())
-}
-
-/// Whether tips of `tree` differ in `layer`. Values that are the same on
-/// every tip, such as height 0 in trees without tip dates, say nothing
-/// about a tip, so viewers leave them off tip labels.
-pub fn tip_values_vary(layer: &dyn TreeLayer, tree: &Tree) -> bool {
-    let mut values = tree.leaves().map(|id| layer.value(tree, id));
-    let Some(first) = values.next() else {
-        return false;
-    };
-    values.any(|value| value != first)
-}
-
-/// Annotation keys used anywhere in `tree`, in the order first seen.
-pub fn annotation_keys(tree: &Tree) -> Vec<String> {
-    let mut seen = AHashSet::new();
-    let mut keys = Vec::new();
-    for id in tree.preorder() {
-        let annotations = tree.node_annotations(id).iter();
-        for annotation in annotations.chain(tree.branch_annotations(id)) {
-            for (key, _) in split_entries(&annotation.entries) {
-                if seen.insert(key.clone()) {
-                    keys.push(key);
-                }
-            }
-        }
-    }
-    // Keys joined by `/` whose parts are keys of their own repeat them.
-    let combined: Vec<String> = keys
-        .iter()
-        .filter(|key| key.contains('/') && key.split('/').all(|part| seen.contains(part.trim())))
-        .cloned()
-        .collect();
-    keys.retain(|key| !combined.contains(key));
-    // IQ-TREE `label` holds the support the Support value already shows.
-    if label_gives_support(tree) {
-        keys.retain(|key| !key.eq_ignore_ascii_case("label"));
-    }
-    keys
-}
-
-// Whether support comes from a numeric `label` annotation, as in IQ-TREE
-// concordance trees.
-fn label_gives_support(tree: &Tree) -> bool {
-    let reads_label = match tree.support_source() {
-        SupportSource::Auto => true,
-        SupportSource::Label => false,
-        SupportSource::Annotation(key) => key.eq_ignore_ascii_case("label"),
-    };
-    reads_label
-        && tree
-            .preorder()
-            .filter(|&id| !tree.is_leaf(id))
-            .any(|id| tree.annotation_number(id, "label").is_some())
-}
-
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::parser::tree::SupportSource;
 
     use crate::parser::tree::parse_tree_str;
 
@@ -1216,6 +625,50 @@ mod test {
 
     fn view(newick: &str) -> TreeView {
         TreeView::new(parse_tree_str(newick).expect("Failed parsing tree"))
+    }
+
+    #[test]
+    fn test_folded_clades_keep_rows() {
+        let mut view = view("(((A,B),(C,D)),E,(F,G));");
+        view.set_keeps_folded_rows(true);
+        let ys: Vec<Option<f64>> = view.tree().preorder().map(|id| view.y(id)).collect();
+        let ab = view.tree().parent(view.row_node(0)).unwrap();
+        let abcd = view.tree().parent(ab).unwrap();
+        assert!(view.toggle_fold(abcd));
+        assert_eq!(view.row_count(), 7);
+        assert!((0..4).all(|row| view.row_node(row) == abcd));
+        assert_eq!(view.y(abcd), Some(1.5));
+        assert_eq!(view.fold_span(abcd), Some((0.5, 2.5)));
+        assert_eq!(view.row_span(abcd), Some((0, 3)));
+        // Nodes in the clade are hidden, and no other node moves.
+        assert_eq!(view.y(ab), None);
+        assert_eq!(view.placed_y(ab), Some(0.5));
+        for (id, y) in view.tree().preorder().zip(&ys) {
+            assert!(view.y(id).is_none() || view.y(id) == *y);
+        }
+        // A fold inside another is drawn once the outer one opens.
+        view.toggle_fold(ab);
+        assert_eq!(view.fold_span(ab), None);
+        view.toggle_fold(abcd);
+        assert_eq!(view.fold_span(ab), Some((0.0, 1.0)));
+        // A folded clade has no connector of its own.
+        let segments = view.segments(0, 7, TreeScale::Cladogram);
+        assert!(!segments.iter().any(|s| matches!(
+            s,
+            Segment::Connector { node, .. } if *node == ab
+        )));
+        view.root_on(view.row_node(4)).unwrap();
+        assert!(view.keeps_folded_rows);
+        view.restore_root();
+        assert!(view.keeps_folded_rows);
+        view.set_keeps_folded_rows(false);
+        let fg = view.tree().parent(view.row_node(6)).unwrap();
+        view.toggle_fold(fg);
+        assert_eq!(view.row_count(), 6);
+        assert_eq!(
+            (view.fold_span(fg), view.row_span(fg)),
+            (None, Some((5, 5)))
+        );
     }
 
     fn row_labels(view: &TreeView) -> Vec<String> {
