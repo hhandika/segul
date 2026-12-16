@@ -41,13 +41,15 @@ pub enum TreeLegendBackground {
     None,
 }
 
-/// Where legend rows put their names: before or after their keys. Stacked
-/// rows line names and keys up in columns either way.
+/// Where legend rows put their names: before or after their keys, or
+/// nowhere. Stacked rows line names and keys up in columns.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreeLegendNames {
     #[default]
     First,
     Last,
+    /// Keys only.
+    Hidden,
 }
 
 /// A row of a [`TreeLegend`]: a name, such as the support value, and its

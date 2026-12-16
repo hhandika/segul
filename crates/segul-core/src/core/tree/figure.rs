@@ -616,7 +616,7 @@ mod test {
     }
 
     #[test]
-    fn test_legend_names_first_or_last() {
+    fn test_legend_names_first_last_or_hidden() {
         let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
         let source = |legend: TreeLegend| {
             let style = TreeFigureStyle {
@@ -658,6 +658,22 @@ mod test {
         });
         assert!(row.contains("stack(dir: ltr"));
         assert!(at(&row, "\"UFboot\"") < at(&row, "\"≥95\""));
+
+        // Hidden names leave the title and keys in one column.
+        for is_row in [false, true] {
+            let hidden = source(TreeLegend {
+                is_row,
+                names: TreeLegendNames::Hidden,
+                ..legend()
+            });
+            for name in ["UFboot", "rate", "height_95%_HPD", "Collapsed"] {
+                assert!(!hidden.contains(name), "{name} shown");
+            }
+            for key in ["\"≥95\"", "\"0.1\"", "\"< 50\"", "Key \\\"A"] {
+                assert!(hidden.contains(key), "{key} missing");
+            }
+            assert!(!hidden.contains("grid(columns: 2, column-gutter"));
+        }
     }
 
     fn marked(marks: &[CladeMark]) -> TreeScene {
@@ -1076,6 +1092,8 @@ mod test {
             (false, TreeLegendBackground::Card, TreeLegendNames::First),
             (true, TreeLegendBackground::Outline, TreeLegendNames::Last),
             (false, TreeLegendBackground::None, TreeLegendNames::Last),
+            (false, TreeLegendBackground::Card, TreeLegendNames::Hidden),
+            (true, TreeLegendBackground::Card, TreeLegendNames::Hidden),
         ] {
             let style = TreeFigureStyle {
                 theme: Theme::Dark,

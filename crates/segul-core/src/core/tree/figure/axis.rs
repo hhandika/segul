@@ -23,9 +23,8 @@ impl<'a> Layout<'a> {
             return;
         }
         let gap = markup::num(size * 0.4);
-        let is_last = legend.names == TreeLegendNames::Last;
-        // Each row as its name and its keys, in the order shown.
-        let pairs: Vec<[String; 2]> = legend
+        // Each row as its name, unless hidden, and its keys, in the order shown.
+        let rows: Vec<Vec<String>> = legend
             .entries
             .iter()
             .map(|entry| {
@@ -36,9 +35,18 @@ impl<'a> Layout<'a> {
                     gap,
                     keys.join(", ")
                 );
-                if is_last { [keys, name] } else { [name, keys] }
+                match legend.names {
+                    TreeLegendNames::First => vec![name, keys],
+                    TreeLegendNames::Last => vec![keys, name],
+                    TreeLegendNames::Hidden => vec![keys],
+                }
             })
             .collect();
+        let columns = if legend.names == TreeLegendNames::Hidden {
+            1
+        } else {
+            2
+        };
         let title = legend
             .title
             .as_deref()
@@ -52,13 +60,14 @@ impl<'a> Layout<'a> {
                 )
             });
         let content = if legend.is_row {
-            let mut rows: Vec<String> = pairs
+            let mut rows: Vec<String> = rows
                 .iter()
-                .map(|pair| {
+                .map(|row| {
                     format!(
-                        "grid(columns: 2, column-gutter: {}pt, align: horizon, {})",
+                        "grid(columns: {}, column-gutter: {}pt, align: horizon, {})",
+                        columns,
                         gap,
-                        pair.join(", ")
+                        row.join(", ")
                     )
                 })
                 .collect();
@@ -71,12 +80,13 @@ impl<'a> Layout<'a> {
         } else {
             // One grid, so names and keys line up in columns.
             let mut cells: Vec<String> = title
-                .map(|t| format!("grid.cell(colspan: 2, {t})"))
+                .map(|t| format!("grid.cell(colspan: {columns}, {t})"))
                 .into_iter()
                 .collect();
-            cells.extend(pairs.into_iter().flatten());
+            cells.extend(rows.into_iter().flatten());
             format!(
-                "grid(columns: 2, column-gutter: {}pt, row-gutter: {}pt, align: left + horizon, {})",
+                "grid(columns: {}, column-gutter: {}pt, row-gutter: {}pt, align: left + horizon, {})",
+                columns,
                 markup::num(size * 0.8),
                 markup::num(size * 0.4),
                 cells.join(", ")
