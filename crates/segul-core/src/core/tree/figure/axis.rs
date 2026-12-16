@@ -145,24 +145,26 @@ impl<'a> Layout<'a> {
                 strong,
                 weak,
                 label,
-            } => (
-                text(label, dim),
-                vec![
+            } => {
+                let mut keys = vec![
                     format!(
                         "circle(radius: {}pt, fill: {}, stroke: none)",
                         r,
                         markup::rgb(self.line)
                     ),
                     text(strong, value),
-                    format!(
+                ];
+                if !weak.is_empty() {
+                    keys.push(format!(
                         "circle(radius: {}pt, fill: {}, stroke: 0.6pt + {})",
                         r,
                         markup::rgb(self.tokens.background),
                         markup::rgb(self.line)
-                    ),
-                    text(weak, value),
-                ],
-            ),
+                    ));
+                    keys.push(text(weak, value));
+                }
+                (text(label, dim), keys)
+            }
             TreeLegendEntry::Colors { label, min, max } => {
                 let stops: Vec<String> = (0..=4)
                     .map(|i| markup::rgb(self.style.colormap.at(f64::from(i) / 4.0)))

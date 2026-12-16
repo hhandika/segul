@@ -56,8 +56,8 @@ pub enum TreeLegendNames {
 /// key.
 #[derive(Debug, Clone, PartialEq)]
 pub enum TreeLegendEntry {
-    /// Support symbols: filled for `strong`, open for `weak`, named by the
-    /// support value.
+    /// Support symbols: filled for `strong`, open for `weak` unless it is
+    /// empty, named by the support value.
     Symbols {
         strong: String,
         weak: String,

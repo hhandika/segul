@@ -676,6 +676,27 @@ mod test {
         }
     }
 
+    #[test]
+    fn test_legend_without_weak_symbol() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let circles = |weak: &str| {
+            let style = TreeFigureStyle {
+                legend: Some(TreeLegend {
+                    entries: vec![TreeLegendEntry::Symbols {
+                        strong: "≥95".to_string(),
+                        weak: weak.to_string(),
+                        label: "UFboot".to_string(),
+                    }],
+                    ..TreeLegend::default()
+                }),
+                ..TreeFigureStyle::default()
+            };
+            let source = TreeFigure::new(&scene, &style).to_typst();
+            source.matches("circle(radius").count()
+        };
+        assert_eq!(circles("70–95"), circles("") + 1);
+    }
+
     fn marked(marks: &[CladeMark]) -> TreeScene {
         let view = TreeView::new(parse_tree_str("(((A:1,B:1):1,C:2):1,(D:1,E:1):2);").unwrap());
         let mut scene = TreeScene::from_view(&view, TreeScale::Length);
