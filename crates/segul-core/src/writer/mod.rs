@@ -58,20 +58,36 @@ trait FileWriter {
     }
 }
 
-/// Create a new file, with a clear error when it already exists.
-fn create_new_file(path: &Path) -> Result<File> {
+/// Create a new output file for writing, creating its folder when needed.
+///
+/// Task outputs never replace existing files, so a rerun into the same
+/// folder and prefix returns an error naming the file. Reports and plots are
+/// the exception: they are rewritten in place.
+pub fn create_new_file(path: &Path) -> Result<File> {
     create_parent_directory(path)?;
+    ensure_new_file(path)?;
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Failed writing to {}", path.display()))
+}
+
+/// Return an error when `path` already exists. Use it before writing an
+/// output file without [`create_new_file`], such as when copying one.
+pub fn ensure_new_file(path: &Path) -> Result<()> {
     if path.exists() {
         bail!(
             "Output file already exists: {}. Choose another output folder or prefix.",
             path.display()
         );
     }
-    OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(path)
-        .with_context(|| format!("Failed writing to {}", path.display()))
+    Ok(())
+}
+
+/// A CSV writer on a new output file. See [`create_new_file`].
+pub fn create_csv_writer(path: &Path) -> Result<csv::Writer<File>> {
+    Ok(csv::Writer::from_writer(create_new_file(path)?))
 }
 
 fn create_parent_directory(path: &Path) -> Result<()> {

@@ -29,6 +29,7 @@ use crate::report::spec::{AlignFilterCriterion, AlignFilterParams, TaskKind};
 use crate::report::stats::FilterStats;
 use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::stats::sequence;
+use crate::writer::ensure_new_file;
 
 pub enum FilteringParameters {
     /// Filtered by minimum number of taxa.
@@ -323,7 +324,7 @@ impl<'a> AlignmentFiltering<'a> {
     fn copy_files(&self, origin: &Path) -> Result<()> {
         let fname = origin.file_name().unwrap();
         let destination = self.output.join(fname);
-
+        ensure_new_file(&destination).map_err(std::io::Error::other)?;
         fs::copy(origin, destination)?;
 
         Ok(())

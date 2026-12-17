@@ -1,11 +1,10 @@
 //! Iterative phylogenetic tree writers for Newick, Extended Newick, NHX, and NEXUS.
 
-use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::Path;
 
 use ahash::AHashMap;
-use anyhow::{Context, Result};
+use anyhow::Result;
 use flate2::{Compression, write::GzEncoder};
 use indexmap::IndexSet;
 
@@ -281,18 +280,7 @@ impl<'a> TreeWriter<'a> {
     }
 
     fn open_writer(&self) -> Result<Box<dyn Write>> {
-        if let Some(parent) = self.output.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).with_context(|| {
-                format!(
-                    "Failed creating output directory for {}",
-                    self.output.display()
-                )
-            })?;
-        }
-        let file = File::create(self.output)
-            .with_context(|| format!("Failed creating {}", self.output.display()))?;
+        let file = super::create_new_file(self.output)?;
         let use_gz = self.opts.gzip || files::is_gzip(self.output);
         if use_gz {
             let enc = GzEncoder::new(file, Compression::default());
@@ -855,6 +843,17 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["A", "B", "C"]
         );
+    }
+
+    #[test]
+    fn test_write_existing_file_returns_error() {
+        let tree = NewickParser::parse_str("(A,B);", &ParseOptions::default()).unwrap();
+        let dir = tempfile::TempDir::with_prefix("segul_tree_write").unwrap();
+        let output = dir.path().join("out.nwk");
+        let writer = TreeWriter::new(&output, TreeOutputFmt::Newick, TreeWriteOptions::default());
+        writer.write_trees(std::slice::from_ref(&tree)).unwrap();
+        let err = writer.write_trees(&[tree]).unwrap_err();
+        assert!(err.to_string().contains("already exists"));
     }
 
     #[test]

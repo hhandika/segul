@@ -29,7 +29,7 @@ use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
 use colored::Colorize;
@@ -44,6 +44,7 @@ use crate::report::spec::{AlignDistanceParams, DistanceGroupingSpec, TaskKind, c
 use crate::report::{ReportContext, RunReportBuilder, report_path};
 pub use crate::stats::distance::MatrixTriangle;
 use crate::stats::distance::{self, BaseFreqs, DistanceModel, DistanceSummary, PairCounts};
+use crate::writer::{create_csv_writer, create_new_file};
 
 use group::{GroupAssignment, GroupDistances, SampleGrouping};
 use report::{MAX_MATRIX_SAMPLES, ReportAccumulator};
@@ -237,6 +238,13 @@ impl<'a> AlignmentDistance<'a> {
     /// assert!(output.path().join("distance_summary.csv").exists());
     /// ```
     pub fn compute(&self, files: &[PathBuf], prefix: Option<&str>) -> DistanceFiles {
+        self.try_compute(files, prefix)
+            .expect("Failed computing pairwise distances")
+    }
+
+    /// Same as [`Self::compute`], but returns an error instead of panicking,
+    /// such as when an output file already exists.
+    pub fn try_compute(&self, files: &[PathBuf], prefix: Option<&str>) -> Result<DistanceFiles> {
         assert!(
             self.model.is_valid_for(self.datatype),
             "The {} model is not valid for {} data",
@@ -271,11 +279,11 @@ impl<'a> AlignmentDistance<'a> {
         let spin = utils::set_spinner();
         spin.set_message("Computing pairwise distances...");
         let accumulator = Mutex::new(ReportAccumulator::new(MAX_MATRIX_SAMPLES));
-        let mut results = self.par_compute(files, &accumulator);
+        let mut results = self.par_compute(files, &accumulator)?;
         results.sort_by(|a, b| alphanumeric_sort::compare_path(&a.summary.path, &b.summary.path));
         spin.set_message("Writing summary...");
         let summaries: Vec<&LocusDistance> = results.iter().map(|r| &r.summary).collect();
-        let summary = self.write_summary(&summaries, prefix);
+        let summary = self.write_summary(&summaries, prefix)?;
         let mut outputs = vec![("Summary", summary.clone())];
         let mut report_outputs: Vec<(&str, PathBuf)> = vec![("summary", summary.clone())];
         for r in &results {
@@ -303,9 +311,7 @@ impl<'a> AlignmentDistance<'a> {
         let pooled = self.grouping.as_ref().map(|_| pool_groups(&results));
         if let Some(pooled) = &pooled {
             spin.set_message("Writing group mean distances...");
-            let group_outputs = self
-                .write_group_outputs(&results, pooled, prefix)
-                .expect("Failed to write group mean distances");
+            let group_outputs = self.write_group_outputs(&results, pooled, prefix)?;
             group_mean = group_outputs.first().map(|(_, path)| path.clone());
             for (label, path) in &group_outputs {
                 let role = match *label {
@@ -321,9 +327,7 @@ impl<'a> AlignmentDistance<'a> {
         let mut pairwise_long = None;
         if self.long_format {
             spin.set_message("Writing long-format pairwise distances...");
-            let path = self
-                .write_pairwise_long(&results, prefix)
-                .expect("Failed to write long-format pairwise distances");
+            let path = self.write_pairwise_long(&results, prefix)?;
             pairwise_long = Some(path.clone());
             report_outputs.push(("pairwise_long", path.clone()));
             outputs.push(("Pairwise long", path));
@@ -347,47 +351,41 @@ impl<'a> AlignmentDistance<'a> {
         report_builder
             .compute_device(&self.compute.used_device_info())
             .outputs(self.output_dir, report_outputs)
-            .statistics(&dist_report)
-            .expect("Failed serializing distance report")
-            .write_to(&report_path)
-            .expect("Failed writing the distance report");
+            .statistics(&dist_report)?
+            .write_to(&report_path)?;
         outputs.push(("Report", report_path.clone()));
         spin.finish_with_message("Finished computing pairwise distances!\n");
         self.log_unassigned(&results);
         self.print_output_info(results.len(), &outputs);
-        DistanceFiles {
+        Ok(DistanceFiles {
             summary,
             per_locus_dir: self.output_dir.join(PER_LOCUS_DIR),
             group_mean,
             pairwise_long,
             report: report_path,
-        }
+        })
     }
 
     fn par_compute(
         &self,
         files: &[PathBuf],
         accumulator: &Mutex<ReportAccumulator>,
-    ) -> Vec<LocusResult> {
+    ) -> Result<Vec<LocusResult>> {
         let matrix_dir = self.output_dir.join(PER_LOCUS_DIR);
-        fs::create_dir_all(&matrix_dir).expect("Failed to create output directory");
+        fs::create_dir_all(&matrix_dir).context("Failed to create output directory")?;
         if self.grouping.is_some() {
             fs::create_dir_all(self.output_dir.join(PER_LOCUS_GROUP_DIR))
-                .expect("Failed to create output directory");
+                .context("Failed to create output directory")?;
         }
         if self.long_format {
             fs::create_dir_all(self.output_dir.join(LONG_TMP_DIR))
-                .expect("Failed to create temporary directory");
+                .context("Failed to create temporary directory")?;
         }
-        let (tx, rx) = mpsc::channel();
         files
             .par_iter()
             .enumerate()
-            .for_each_with(tx, |tx, (index, file)| {
-                let result = self.compute_locus(index, file, &matrix_dir, accumulator);
-                tx.send(result).expect("Failed to send summary");
-            });
-        rx.iter().collect()
+            .map(|(index, file)| self.compute_locus(index, file, &matrix_dir, accumulator))
+            .collect()
     }
 
     fn compute_locus(
@@ -396,19 +394,12 @@ impl<'a> AlignmentDistance<'a> {
         file: &Path,
         matrix_dir: &Path,
         accumulator: &Mutex<ReportAccumulator>,
-    ) -> LocusResult {
+    ) -> Result<LocusResult> {
         let (matrix, header) = SeqParser::new(file, self.datatype).get_alignment(self.input_fmt);
         let distances = self.compute_distances(&matrix);
         let locus = self.get_locus_id(file);
         let output_path = matrix_dir.join(&locus).with_extension("csv");
-        self.write_matrix(&output_path, &matrix, &distances)
-            .unwrap_or_else(|e| {
-                log::error!(
-                    "Failed to write distance matrix for {}: {}",
-                    file.display(),
-                    e
-                )
-            });
+        self.write_matrix(&output_path, &matrix, &distances)?;
         let ids: Vec<String> = matrix.keys().cloned().collect();
         accumulator
             .lock()
@@ -424,35 +415,21 @@ impl<'a> AlignmentDistance<'a> {
                 .join(PER_LOCUS_GROUP_DIR)
                 .join(&locus)
                 .with_extension("csv");
-            self.write_group_mean_matrix(&path, groups)
-                .unwrap_or_else(|e| {
-                    log::error!(
-                        "Failed to write group distance matrix for {}: {}",
-                        file.display(),
-                        e
-                    )
-                });
+            self.write_group_mean_matrix(&path, groups)?;
         }
         let long_path = if self.long_format {
             let path = self.long_tmp_path(index);
-            self.write_locus_long(&path, &locus, &ids, assignment.as_ref(), &distances)
-                .unwrap_or_else(|e| {
-                    log::error!(
-                        "Failed to write long-format distances for {}: {}",
-                        file.display(),
-                        e
-                    )
-                });
+            self.write_locus_long(&path, &locus, &ids, assignment.as_ref(), &distances)?;
             Some(path)
         } else {
             None
         };
-        LocusResult {
+        Ok(LocusResult {
             summary: LocusDistance::new(file, self.model, header.nchar, &distances),
             unassigned: assignment.map(|a| a.unassigned()).unwrap_or_default(),
             groups,
             long_path,
-        }
+        })
     }
 
     fn compute_distances(&self, matrix: &SeqMatrix) -> PairDistances {
@@ -523,8 +500,7 @@ impl<'a> AlignmentDistance<'a> {
         matrix: &SeqMatrix,
         distances: &PairDistances,
     ) -> Result<()> {
-        let mut writer = csv::Writer::from_path(output_path)
-            .with_context(|| format!("Failed to create {}", output_path.display()))?;
+        let mut writer = create_csv_writer(output_path)?;
         let ids: Vec<&String> = matrix.keys().collect();
         let mut header = vec![""];
         header.extend(ids.iter().map(|id| id.as_str()));
@@ -606,8 +582,7 @@ impl<'a> AlignmentDistance<'a> {
         groups: &GroupDistances,
         cell: impl Fn(&str, &str) -> String,
     ) -> Result<()> {
-        let mut writer = csv::Writer::from_path(output_path)
-            .with_context(|| format!("Failed to create {}", output_path.display()))?;
+        let mut writer = create_csv_writer(output_path)?;
         let names = groups.names();
         let mut header = vec![""];
         header.extend(names.iter());
@@ -652,8 +627,7 @@ impl<'a> AlignmentDistance<'a> {
         results: &[LocusResult],
         pooled: &GroupDistances,
     ) -> Result<()> {
-        let mut writer = csv::Writer::from_path(output_path)
-            .with_context(|| format!("Failed to create {}", output_path.display()))?;
+        let mut writer = create_csv_writer(output_path)?;
         writer.write_record([
             "locus", "group_1", "group_2", "n_pairs", "mean", "sd", "min", "max",
         ])?;
@@ -715,9 +689,7 @@ impl<'a> AlignmentDistance<'a> {
     /// Join the per-locus long-format rows in locus order and remove the temporary files.
     fn write_pairwise_long(&self, results: &[LocusResult], prefix: &str) -> Result<PathBuf> {
         let output_path = self.prefixed_path(prefix, "pairwise_long");
-        let file = File::create(&output_path)
-            .with_context(|| format!("Failed to create {}", output_path.display()))?;
-        let mut writer = BufWriter::new(file);
+        let mut writer = BufWriter::new(create_new_file(&output_path)?);
         let mut header = vec!["locus", "sample_1", "sample_2"];
         if self.grouping.is_some() {
             header.extend(["group_1", "group_2"]);
@@ -761,14 +733,14 @@ impl<'a> AlignmentDistance<'a> {
         }
     }
 
-    fn write_summary(&self, summary: &[&LocusDistance], prefix: &str) -> PathBuf {
+    fn write_summary(&self, summary: &[&LocusDistance], prefix: &str) -> Result<PathBuf> {
         let output_path = self.prefixed_path(prefix, "summary");
-        let mut writer = csv::Writer::from_path(&output_path).expect("Failed to create CSV writer");
-        summary.iter().for_each(|s| {
-            writer.serialize(s).expect("Failed to write summary");
-        });
-        writer.flush().expect("Failed to write summary");
-        output_path
+        let mut writer = create_csv_writer(&output_path)?;
+        for s in summary {
+            writer.serialize(s)?;
+        }
+        writer.flush()?;
+        Ok(output_path)
     }
 
     fn get_locus_id(&self, file: &Path) -> String {
@@ -949,6 +921,21 @@ mod tests {
             .lines()
             .map(|l| l.to_string())
             .collect()
+    }
+
+    #[test]
+    fn test_rerun_returns_error() {
+        let files = vec![PathBuf::from("../../tests/files/alignments/gene_2.nex")];
+        let output = TempDir::with_prefix("temp").unwrap();
+        let handle = AlignmentDistance::new(
+            &InputFmt::Nexus,
+            &DataType::Dna,
+            &DistanceModel::Uncorrected,
+            output.path(),
+        );
+        handle.try_compute(&files, None).unwrap();
+        let err = handle.try_compute(&files, None).unwrap_err();
+        assert!(err.to_string().contains("already exists"));
     }
 
     #[test]
@@ -1289,7 +1276,7 @@ mod tests {
             output.path(),
         );
         let accumulator = Mutex::new(ReportAccumulator::new(MAX_MATRIX_SAMPLES));
-        let results = handle.par_compute(&[file], &accumulator);
+        let results = handle.par_compute(&[file], &accumulator).unwrap();
         assert_eq!(results[0].summary.pairs, 0);
         assert_eq!(results[0].summary.mean, None);
     }

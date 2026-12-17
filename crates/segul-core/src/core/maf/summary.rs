@@ -294,8 +294,7 @@ impl<'a> MafSummary<'a> {
     }
 
     fn write_per_file(&self, path: &Path, stats: &[FileStats], ref_sample: &str) -> Result<()> {
-        let mut writer = csv::Writer::from_path(path)
-            .with_context(|| format!("Failed creating {}", path.display()))?;
+        let mut writer = crate::writer::create_csv_writer(path)?;
         writer.write_record([
             "path",
             "ref_species",
@@ -348,8 +347,7 @@ impl<'a> MafSummary<'a> {
     }
 
     fn write_per_species(&self, path: &Path, stats: &[FileStats], ref_sample: &str) -> Result<()> {
-        let mut writer = csv::Writer::from_path(path)
-            .with_context(|| format!("Failed creating {}", path.display()))?;
+        let mut writer = crate::writer::create_csv_writer(path)?;
         writer.write_record([
             "path",
             "name",

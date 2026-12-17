@@ -257,8 +257,7 @@ pub fn write_batch_summary(root_out: &Path, outcomes: &[SampleOutcome]) -> Resul
     }
 
     let path = root_out.join(BATCH_SUMMARY_NAME);
-    let mut writer = csv::Writer::from_path(&path)
-        .with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = crate::writer::create_csv_writer(&path)?;
     let mut header = vec![
         String::from("sample"),
         String::from("status"),

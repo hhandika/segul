@@ -652,8 +652,7 @@ impl<'a> MafConverter<'a> {
     ) -> Result<()> {
         let prefix = self.prefix.as_deref().unwrap_or(DEFAULT_REPORT_PREFIX);
         let path = self.output_dir.join(format!("{}.csv", prefix));
-        let mut writer = csv::Writer::from_path(&path)
-            .with_context(|| format!("Failed creating {}", path.display()))?;
+        let mut writer = crate::writer::create_csv_writer(&path)?;
         writer.write_record([
             "locus",
             "chrom",

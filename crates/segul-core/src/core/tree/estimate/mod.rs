@@ -505,8 +505,7 @@ impl<'a> TreeEstimation<'a> {
 
         let summary_prefix = clean_prefix.unwrap_or(DEFAULT_PREFIX);
         let summary_path = output.join(format!("{summary_prefix}_summary.csv"));
-        let mut csv_writer = csv::Writer::from_path(&summary_path)
-            .with_context(|| format!("Failed creating {}", summary_path.display()))?;
+        let mut csv_writer = crate::writer::create_csv_writer(&summary_path)?;
         for row in &csv_rows {
             csv_writer.serialize(row)?;
         }

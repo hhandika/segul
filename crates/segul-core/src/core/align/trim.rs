@@ -1,9 +1,6 @@
 //! Remove sites given a threshold of missing data.
 
-use std::{
-    fs,
-    path::{Path, PathBuf},
-};
+use std::path::{Path, PathBuf};
 
 use colored::Colorize;
 use rayon::prelude::*;
@@ -25,6 +22,7 @@ use crate::{
         stats::{TrimEntry, TrimStats},
     },
     stats::sequence::Sites,
+    writer::create_csv_writer,
     writer::sequences::SeqWriter,
 };
 
@@ -138,7 +136,7 @@ impl<'a> AlignmentTrimming<'a> {
             alphanumeric_sort::compare_path(&a.parent_path, &b.parent_path)
                 .then_with(|| alphanumeric_sort::compare_str(&a.file_name, &b.file_name))
         });
-        self.write_summary(&summary);
+        self.write_summary(&summary)?;
         spinner.finish_with_message("Alignment files trimmed successfully\n");
         self.print_output_info();
 
@@ -283,16 +281,17 @@ impl<'a> AlignmentTrimming<'a> {
         Ok(header.nchar)
     }
 
-    fn write_summary(&self, summary: &[TrimmingSummary]) {
+    fn write_summary(&self, summary: &[TrimmingSummary]) -> anyhow::Result<()> {
         let output_path = self
             .output_dir
             .join("trimming_summary")
             .with_extension("csv");
-        fs::create_dir_all(self.output_dir).expect("Failed to create output directory");
-        let mut writer = csv::Writer::from_path(output_path).expect("Failed to create CSV writer");
-        summary.iter().for_each(|s| {
-            writer.serialize(s).expect("Failed to write summary");
-        });
+        let mut writer = create_csv_writer(&output_path)?;
+        for s in summary {
+            writer.serialize(s)?;
+        }
+        writer.flush()?;
+        Ok(())
     }
 
     fn print_output_info(&self) {

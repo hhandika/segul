@@ -2,11 +2,11 @@
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
-use csv::Writer;
+use anyhow::Result;
 
 use crate::report::stats::TreeDistanceStats;
 use crate::stats::distance::MatrixTriangle;
+use crate::writer::create_csv_writer;
 
 use super::{TreeDistanceMetric, TreeEntryMeta, TreeMatrixDiagonal, TreePairDistance};
 
@@ -64,8 +64,7 @@ pub(crate) fn write_square_matrix(
         lookup[pair.index_b * n + pair.index_a] = val;
     }
 
-    let mut writer =
-        Writer::from_path(path).with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = create_csv_writer(path)?;
     let mut header = vec![""];
     header.extend(labels.iter().map(String::as_str));
     writer.write_record(&header)?;
@@ -104,8 +103,7 @@ pub(crate) fn write_rectangular_matrix(
         lookup[pair.index_a * nb + pair.index_b] = pair.value(metric);
     }
 
-    let mut writer =
-        Writer::from_path(path).with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = create_csv_writer(path)?;
     let mut header = vec![""];
     header.extend(labels_b.iter().map(String::as_str));
     writer.write_record(&header)?;
@@ -129,8 +127,7 @@ pub(crate) fn write_target_table(
     pairs: &[TreePairDistance],
     metrics: &[TreeDistanceMetric],
 ) -> Result<()> {
-    let mut writer =
-        Writer::from_path(path).with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = create_csv_writer(path)?;
     let mut header: Vec<String> = vec![
         "tree".to_string(),
         "source_file".to_string(),
@@ -173,8 +170,7 @@ pub(crate) fn write_pairwise_long(
     pairs: &[TreePairDistance],
     metrics: &[TreeDistanceMetric],
 ) -> Result<()> {
-    let mut writer =
-        Writer::from_path(path).with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = create_csv_writer(path)?;
     let mut header: Vec<String> = vec![
         "tree_1".to_string(),
         "tree_2".to_string(),
@@ -202,8 +198,7 @@ pub(crate) fn write_pairwise_long(
 
 /// Write metric summary statistics CSV.
 pub(crate) fn write_summary_csv(path: &Path, stats: &TreeDistanceStats) -> Result<()> {
-    let mut writer =
-        Writer::from_path(path).with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut writer = create_csv_writer(path)?;
     writer.write_record([
         "metric",
         "mode",

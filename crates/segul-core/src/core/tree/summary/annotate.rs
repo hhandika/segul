@@ -3,7 +3,7 @@
 use std::fmt::Write as _;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use serde::Serialize;
 
 use crate::core::tree::estimate::{RootingMethod, reroot_midpoint, reroot_outgroup};
@@ -727,8 +727,7 @@ fn build_topology_entries(
 }
 
 pub(crate) fn write_clades_csv(path: &Path, clades: &[CladeSummaryEntry]) -> Result<()> {
-    let mut w = csv::Writer::from_path(path)
-        .with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut w = crate::writer::create_csv_writer(path)?;
     for c in clades {
         w.serialize(CladeCsvRow {
             clade_id: c.clade_id,
@@ -758,8 +757,7 @@ pub(crate) fn write_topologies_csv(
     topologies: &[TopologySummaryEntry],
     max_rows: usize,
 ) -> Result<()> {
-    let mut w = csv::Writer::from_path(path)
-        .with_context(|| format!("Failed creating {}", path.display()))?;
+    let mut w = crate::writer::create_csv_writer(path)?;
     for t in topologies.iter().take(max_rows) {
         w.serialize(TopologyCsvRow {
             rank: t.rank,
