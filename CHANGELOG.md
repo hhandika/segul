@@ -38,7 +38,7 @@ Bug Fixes:
 - Fix alignment splitting order and bounds checking for merged and strided partitions.
 - Return an error naming the file, instead of crashing, when the library writes an output file that already exists, such as a rerun into the same folder and prefix.
 - Never replace existing output files from any task. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now return the same error as other outputs instead of overwriting. Reports and plots are still rewritten in place.
-- Return an error instead of logging and continuing when alignment distance fails to write a per-locus matrix. `AlignmentDistance::try_compute` returns the error instead of panicking.
+- Return an error instead of logging and continuing when alignment distance fails to write a per-locus matrix.
 
 Other Changes:
 
