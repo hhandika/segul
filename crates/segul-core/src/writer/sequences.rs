@@ -61,9 +61,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn write_fasta(&mut self, interleave: bool) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a fasta formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         let n = self.get_interleave_len();
         for (id, seq) in self.matrix.iter() {
             writer.write_all(b">")?;
@@ -91,9 +89,7 @@ impl<'a> SeqWriter<'a> {
         runs: &[(usize, usize)],
         interleave: bool,
     ) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a fasta formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         let n = self.get_interleave_len();
         for &row in rows {
             let (id, seq) = self.matrix.get_index(row).expect("Row index out of bounds");
@@ -115,9 +111,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn write_nexus(&mut self, interleave: bool) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a NEXUS formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         self.write_nex_header(&mut writer, interleave)?;
 
         // We write only instead of write line.
@@ -144,9 +138,7 @@ impl<'a> SeqWriter<'a> {
         runs: &[(usize, usize)],
         interleave: bool,
     ) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a NEXUS formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         self.write_nex_header(&mut writer, interleave)?;
         writer.write_all(b"matrix")?;
         self.id_len = self.max_id_len_rows(rows);
@@ -163,9 +155,7 @@ impl<'a> SeqWriter<'a> {
     }
 
     fn write_phylip(&mut self, interleave: bool) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a philip formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         write!(writer, "{} {}", self.header.ntax, self.header.nchar)?;
 
         if !interleave {
@@ -185,9 +175,7 @@ impl<'a> SeqWriter<'a> {
         runs: &[(usize, usize)],
         interleave: bool,
     ) -> Result<()> {
-        let mut writer = self
-            .create_output_file(self.output)
-            .expect("Failed writing a philip formatted file");
+        let mut writer = self.create_output_file(self.output)?;
         write!(writer, "{} {}", self.header.ntax, self.header.nchar)?;
         self.id_len = self.max_id_len_rows(rows);
 

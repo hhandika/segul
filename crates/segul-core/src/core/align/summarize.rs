@@ -80,8 +80,18 @@ impl<'a> AlignmentSummary<'a> {
 
     /// Write the text, taxon, and locus summaries. Returns the written files.
     pub fn summarize_all(&mut self, files: &[PathBuf], prefix: Option<&str>) -> AlignSummaryFiles {
-        self.write_summary(files, prefix, false)
+        self.try_summarize_all(files, prefix)
             .expect("Failed writing alignment summary")
+    }
+
+    /// Same as [`Self::summarize_all`], returning an error instead of
+    /// panicking, such as when an output file already exists.
+    pub fn try_summarize_all(
+        &mut self,
+        files: &[PathBuf],
+        prefix: Option<&str>,
+    ) -> anyhow::Result<AlignSummaryFiles> {
+        self.write_summary(files, prefix, false)
     }
 
     /// Write every summary of [`Self::summarize_all`], plus the taxon
@@ -283,6 +293,18 @@ impl<'a> AlignmentSummary<'a> {
 mod test {
     use super::*;
     use tempfile::TempDir;
+
+    #[test]
+    fn test_summary_rerun_returns_error() {
+        let output = TempDir::with_prefix("test").expect("Failed to create temp dir");
+        let files = vec![PathBuf::from("../../tests/files/alignments/gene_1.nex")];
+        let mut summary = AlignmentSummary::new(&InputFmt::Nexus, output.path(), 5, &DataType::Dna);
+        summary.try_summarize_all(&files, Some("test")).unwrap();
+        let error = summary
+            .try_summarize_all(&files, Some("test"))
+            .expect_err("Rerun with the same prefix should fail");
+        assert!(error.to_string().contains("already exists"), "{error}");
+    }
 
     #[test]
     fn test_summary_report() {

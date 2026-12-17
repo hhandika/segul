@@ -26,28 +26,22 @@ use std::fs::{self, File, OpenOptions};
 use std::io::BufWriter;
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 #[cfg(feature = "read")]
 use zip::ZipWriter;
 
 trait FileWriter {
+    /// Create `path` for writing. Existing files are never replaced, so a
+    /// rerun into the same folder and prefix returns an error.
     fn create_output_file(&self, path: &Path) -> Result<BufWriter<File>> {
-        create_parent_directory(path)?;
-        let file = OpenOptions::new().write(true).create_new(true).open(path);
-        match file {
-            Ok(writer) => Ok(BufWriter::with_capacity(64 * 1024, writer)),
-            Err(error) => panic!("Failed writing to {}: {}", path.display(), error),
-        }
+        let file = create_new_file(path)?;
+        Ok(BufWriter::with_capacity(64 * 1024, file))
     }
 
     /// File trait to write zip files.
     #[cfg(feature = "read")]
     fn create_zip_writer(&self, output: &Path) -> Result<ZipWriter<File>> {
-        create_parent_directory(output)?;
-        let file = OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(output)?;
+        let file = create_new_file(output)?;
         let zip: ZipWriter<File> = ZipWriter::new(file);
 
         Ok(zip)
@@ -55,12 +49,29 @@ trait FileWriter {
 
     fn append_output_file(&self, path: &Path) -> Result<BufWriter<File>> {
         create_parent_directory(path)?;
-        let file = OpenOptions::new().append(true).create(true).open(path);
-        match file {
-            Ok(writer) => Ok(BufWriter::with_capacity(64 * 1024, writer)),
-            Err(error) => panic!("Failed appending to {}: {}", path.display(), error),
-        }
+        let file = OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .with_context(|| format!("Failed appending to {}", path.display()))?;
+        Ok(BufWriter::with_capacity(64 * 1024, file))
     }
+}
+
+/// Create a new file, with a clear error when it already exists.
+fn create_new_file(path: &Path) -> Result<File> {
+    create_parent_directory(path)?;
+    if path.exists() {
+        bail!(
+            "Output file already exists: {}. Choose another output folder or prefix.",
+            path.display()
+        );
+    }
+    OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .with_context(|| format!("Failed writing to {}", path.display()))
 }
 
 fn create_parent_directory(path: &Path) -> Result<()> {

@@ -11,7 +11,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::{Mutex, RwLock},
+    sync::Mutex,
 };
 
 use colored::Colorize;
@@ -125,9 +125,9 @@ impl<'a> SequenceAddition<'a> {
             let dest = sorted_dest
                 .first()
                 .ok_or_else(|| anyhow::anyhow!("No destination file provided"))?;
-            self.add_single(dest, include_filename);
+            self.try_add_single(dest, include_filename)?;
         } else {
-            self.add(&sorted_dest, dest_fmt);
+            self.try_add(&sorted_dest, dest_fmt)?;
         }
         let written = snapshot.written_files(self.output);
         let counts = TaskCounts {
@@ -144,19 +144,30 @@ impl<'a> SequenceAddition<'a> {
     }
 
     pub fn add(&self, dest_file: &[PathBuf], dest_fmt: &InputFmt) {
+        self.try_add(dest_file, dest_fmt)
+            .expect("Failed adding sequences");
+    }
+
+    pub fn add_single(&self, dest_file: &Path, include_filename: bool) {
+        self.try_add_single(dest_file, include_filename)
+            .expect("Failed adding sequences");
+    }
+
+    fn try_add(&self, dest_file: &[PathBuf], dest_fmt: &InputFmt) -> anyhow::Result<()> {
         let spinner = utils::set_spinner();
         spinner.set_message("Adding sequences...");
-        let counter = self.add_sequences(dest_file, dest_fmt);
+        let counter = self.add_sequences(dest_file, dest_fmt)?;
         spinner.finish_with_message("Finished adding sequences.\n");
         let mut total_written = 0;
         if !self.added_only {
             let skipped_files = self.get_skipped_files(&counter, dest_file);
-            total_written = self.write_skip_files(&skipped_files);
+            total_written = self.write_skip_files(&skipped_files)?;
         }
         self.print_multi_sequence_info(&counter, total_written);
+        Ok(())
     }
 
-    pub fn add_single(&self, dest_file: &Path, include_filename: bool) {
+    fn try_add_single(&self, dest_file: &Path, include_filename: bool) -> anyhow::Result<()> {
         let spinner = utils::set_spinner();
         spinner.set_message("Adding sequences...");
         let to_matrix = Mutex::new(SeqMatrix::new());
@@ -187,19 +198,24 @@ impl<'a> SequenceAddition<'a> {
         self.clean_missing_data(&mut to_matrix);
         if to_matrix.is_empty() {
             log::warn!("No sequences to add. Exiting...");
-            return;
+            return Ok(());
         }
-        self.write_output(&to_matrix, dest_file);
+        self.write_output(&to_matrix, dest_file)?;
         self.print_single_sequence_info(&counter.into_inner().expect("Failed to get counter."));
+        Ok(())
     }
 
-    fn add_sequences(&self, dest_file: &[PathBuf], dest_fmt: &InputFmt) -> SequenceCounter {
+    fn add_sequences(
+        &self,
+        dest_file: &[PathBuf],
+        dest_fmt: &InputFmt,
+    ) -> anyhow::Result<SequenceCounter> {
         let dest_collection = self.create_dest_library(dest_file);
         let counter = Mutex::new(SequenceCounter::new(
             self.input_files.len(),
             dest_file.len(),
         ));
-        self.input_files.par_iter().for_each(|input| {
+        self.input_files.par_iter().try_for_each(|input| {
             let input_stem = self.get_file_stem(input);
             match dest_collection.get(&input_stem) {
                 Some(dest_file) => {
@@ -208,7 +224,7 @@ impl<'a> SequenceAddition<'a> {
                         self.create_final_matrix(input_matrix, dest_file, dest_fmt, &counter);
                     match dest_matrix {
                         Some(matrix) => {
-                            self.write_output(&matrix, dest_file);
+                            self.write_output(&matrix, dest_file)?;
                             counter
                                 .lock()
                                 .expect("Failed to lock counter.")
@@ -230,10 +246,11 @@ impl<'a> SequenceAddition<'a> {
                         .skip_file(&input_stem);
                 }
             };
-        });
+            anyhow::Ok(())
+        })?;
         let mut counter = counter.into_inner().expect("Failed to get counter.");
         counter.calculate_mean();
-        counter
+        Ok(counter)
     }
 
     fn get_skipped_files(&self, counter: &SequenceCounter, dest_files: &[PathBuf]) -> Vec<PathBuf> {
@@ -244,14 +261,12 @@ impl<'a> SequenceAddition<'a> {
             .collect()
     }
 
-    fn write_skip_files(&self, skipped_files: &[PathBuf]) -> usize {
-        let counter = RwLock::new(0);
-        skipped_files.par_iter().for_each(|file| {
+    fn write_skip_files(&self, skipped_files: &[PathBuf]) -> anyhow::Result<usize> {
+        skipped_files.par_iter().try_for_each(|file| {
             let final_matrix = self.get_matrix(file, self.input_fmt);
-            self.write_output(&final_matrix, file);
-            *counter.write().expect("Failed to write counter.") += 1;
-        });
-        *counter.read().expect("Failed to read counter.")
+            self.write_output(&final_matrix, file)
+        })?;
+        Ok(skipped_files.len())
     }
 
     fn create_final_matrix(
@@ -316,14 +331,11 @@ impl<'a> SequenceAddition<'a> {
         matrix.remove_bytes(|b| b == b'?' || b == b'-');
     }
 
-    fn write_output(&self, final_matrix: &SeqMatrix, file: &Path) {
+    fn write_output(&self, final_matrix: &SeqMatrix, file: &Path) -> anyhow::Result<()> {
         let output_path = files::create_output_fname(self.output, file, self.output_fmt);
         let mut header: Header = Header::new();
         header.from_seq_matrix(final_matrix, false);
-        let mut writer = SeqWriter::new(&output_path, final_matrix, &header);
-        writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed to write sequences.");
+        SeqWriter::new(&output_path, final_matrix, &header).write_sequence(self.output_fmt)
     }
 
     fn print_multi_sequence_info(&self, counter: &SequenceCounter, total_written: usize) {
@@ -540,7 +552,9 @@ mod tests {
             &OutputFmt::Fasta,
             false,
         );
-        let counter = addition.add_sequences(&dest_files, &InputFmt::Auto);
+        let counter = addition
+            .add_sequences(&dest_files, &InputFmt::Auto)
+            .unwrap();
         assert_eq!(counter.total_input_files, 2);
         assert_eq!(counter.total_sequence_added, 2);
         assert_eq!(counter.skipped_sequences, 3);

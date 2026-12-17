@@ -32,7 +32,7 @@ impl<'a> ContigSummaryWriter<'a> {
         let output_path = self.create_final_output_path();
         let mut writer = self
             .create_output_file(&output_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         self.write_records(&mut writer)?;
         writer.flush()?;
         Ok(output_path)

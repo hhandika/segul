@@ -82,9 +82,9 @@ impl<'a> SequenceID<'a> {
             .primary_inputs(&sorted)
             .parameters(&params)?;
         if map_id {
-            self.map_id();
+            self.try_map_id()?;
         } else {
-            self.get_unique();
+            self.try_get_unique()?;
         }
         let written = snapshot.written_files(out_dir);
         let output_pairs = written
@@ -130,31 +130,36 @@ impl<'a> SequenceID<'a> {
     /// assert!(output.path().join("id.txt").exists());
     /// ```
     pub fn get_unique(&self) {
-        fs::create_dir_all(self.output.parent().expect("Failed getting parent path"))
-            .expect("Failed creating output dir");
+        self.try_get_unique().expect("Failed writing results");
+    }
+
+    pub fn map_id(&self) {
+        self.try_map_id().expect("Failed writing mapped IDs");
+    }
+
+    fn try_get_unique(&self) -> anyhow::Result<()> {
+        fs::create_dir_all(self.output.parent().expect("Failed getting parent path"))?;
         let spin = utils::set_spinner();
         spin.set_message("Indexing IDs..");
         let ids = self.get_unique_id(self.files);
         spin.finish_with_message("DONE!\n");
         let writer = IdWriter::new(self.output, &ids, self.prefix);
-        writer.write_unique_id().expect("Failed writing results");
+        writer.write_unique_id()?;
         self.print_output(ids.len());
+        Ok(())
     }
 
-    pub fn map_id(&self) {
+    fn try_map_id(&self) -> anyhow::Result<()> {
         let spin = utils::set_spinner();
         spin.set_message("Mapping IDs..");
         let ids = self.get_unique_id(self.files);
         let mapped_ids = self.par_map_id(self.files, &ids);
         let writer = IdWriter::new(self.output, &ids, self.prefix);
-        writer
-            .write_unique_id()
-            .expect("Failed writing unique IDs to file");
-        writer
-            .write_mapped_id(&mapped_ids)
-            .expect("Failed writing mapped ID to file");
+        writer.write_unique_id()?;
+        writer.write_mapped_id(&mapped_ids)?;
         spin.finish_with_message("DONE!\n");
         self.print_output(ids.len());
+        Ok(())
     }
 
     fn get_unique_id(&self, files: &[PathBuf]) -> IndexSet<String> {

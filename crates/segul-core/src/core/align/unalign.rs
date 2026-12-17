@@ -133,10 +133,10 @@ impl<'a> UnalignAlignment<'a> {
             .parameters(&params)?;
         let spin = utils::set_spinner();
         spin.set_message("Converting un-aligned sequence files...");
-        sorted.par_iter().for_each(|file| {
+        sorted.par_iter().try_for_each(|file| {
             let (matrix, header) = self.get_unalign(file);
-            self.write_results(file, &matrix, &header);
-        });
+            self.write_results(file, &matrix, &header)
+        })?;
         spin.finish_with_message("Finished un-aligning alignments!\n");
         self.print_output_info();
         let written = snapshot.written_files(self.output_dir);
@@ -172,12 +172,14 @@ impl<'a> UnalignAlignment<'a> {
             .collect()
     }
 
-    fn write_results(&self, input: &Path, matrix: &SeqMatrix, header: &Header) {
+    fn write_results(
+        &self,
+        input: &Path,
+        matrix: &SeqMatrix,
+        header: &Header,
+    ) -> anyhow::Result<()> {
         let output_path = files::create_output_fname(self.output_dir, input, self.output_fmt);
-        let mut writer = SeqWriter::new(&output_path, matrix, header);
-        writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed to write unaligned sequences");
+        SeqWriter::new(&output_path, matrix, header).write_sequence(self.output_fmt)
     }
 
     fn print_output_info(&self) {

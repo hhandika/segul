@@ -67,7 +67,7 @@ impl<'a> SequenceTranslation<'a> {
         let builder = RunReportBuilder::new(TaskKind::SequenceTranslate, &self.report_context)
             .primary_inputs(&sorted)
             .parameters(&params)?;
-        self.translate(&sorted, frame, output);
+        self.try_translate(&sorted, frame, output)?;
         let written = snapshot.written_files(output);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -102,7 +102,7 @@ impl<'a> SequenceTranslation<'a> {
         let builder = RunReportBuilder::new(TaskKind::SequenceTranslate, &self.report_context)
             .primary_inputs(&sorted)
             .parameters(&params)?;
-        self.translate_all_autoframe(&sorted, output);
+        self.try_translate_all_autoframe(&sorted, output)?;
         let written = snapshot.written_files(output);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -118,44 +118,50 @@ impl<'a> SequenceTranslation<'a> {
     }
 
     pub fn translate(&self, files: &[PathBuf], frame: usize, output: &Path) {
-        let spin = utils::set_spinner();
-        spin.set_message("Translating dna sequences...");
-        fs::create_dir_all(output).expect("Failed creating an output directory");
-        let table = codon_table(*self.trans_table);
-        files.par_iter().for_each(|file| {
-            let (mut seq, _) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
-            let (trans_mat, header) = self.translate_matrix(&mut seq, frame, &table);
-            let output_fname = files::create_output_fname(output, file, self.output_fmt);
-            let mut writer = SeqWriter::new(&output_fname, &trans_mat, &header);
-            writer
-                .write_sequence(self.output_fmt)
-                .expect("Failed writing the output files");
-        });
-
-        spin.finish_with_message("Finished translating dna sequences!\n");
-        self.print_output_info(output);
+        self.try_translate(files, frame, output)
+            .expect("Failed translating sequences");
     }
 
     pub fn translate_all_autoframe(&self, files: &[PathBuf], output: &Path) {
+        self.try_translate_all_autoframe(files, output)
+            .expect("Failed translating sequences");
+    }
+
+    fn try_translate(&self, files: &[PathBuf], frame: usize, output: &Path) -> anyhow::Result<()> {
+        let spin = utils::set_spinner();
+        spin.set_message("Translating dna sequences...");
+        fs::create_dir_all(output)?;
+        let table = codon_table(*self.trans_table);
+        files.par_iter().try_for_each(|file| {
+            let (mut seq, _) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
+            let (trans_mat, header) = self.translate_matrix(&mut seq, frame, &table);
+            let output_fname = files::create_output_fname(output, file, self.output_fmt);
+            SeqWriter::new(&output_fname, &trans_mat, &header).write_sequence(self.output_fmt)
+        })?;
+
+        spin.finish_with_message("Finished translating dna sequences!\n");
+        self.print_output_info(output);
+        Ok(())
+    }
+
+    fn try_translate_all_autoframe(&self, files: &[PathBuf], output: &Path) -> anyhow::Result<()> {
         let spin = utils::set_spinner();
         spin.set_message("Translating dna sequences...");
         let table = codon_table(*self.trans_table);
-        files.par_iter().for_each(|file| {
+        fs::create_dir_all(output)?;
+        files.par_iter().try_for_each(|file| {
             let (mut seq, _) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
             let mut frame = 1;
             self.get_reading_frame(file, &seq, &mut frame, &table);
             let (trans_mat, header) = self.translate_matrix(&mut seq, frame, &table);
             let output_dir = output.join(format!("RF-{}", frame));
-            fs::create_dir_all(output).expect("Failed creating an output directory");
             let outname = files::create_output_fname(&output_dir, file, self.output_fmt);
-            let mut writer = SeqWriter::new(&outname, &trans_mat, &header);
-            writer
-                .write_sequence(self.output_fmt)
-                .expect("Failed writing the output files");
-        });
+            SeqWriter::new(&outname, &trans_mat, &header).write_sequence(self.output_fmt)
+        })?;
 
         spin.finish_with_message("Finished translating dna sequences!\n");
         self.print_output_info(output);
+        Ok(())
     }
 
     fn get_reading_frame(

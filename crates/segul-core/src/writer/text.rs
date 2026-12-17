@@ -37,7 +37,7 @@ impl<'a> IdWriter<'a> {
         let output_path = self.create_final_output_path(ID_SUFFIX, ID_EXTENSION);
         let mut writer = self
             .create_output_file(&output_path)
-            .expect("Failed creating output file");
+            .map_err(std::io::Error::other)?;
         self.id_list.iter().for_each(|id| {
             writeln!(writer, "{}", id).unwrap();
         });
@@ -49,7 +49,7 @@ impl<'a> IdWriter<'a> {
         let output_path = self.create_final_output_path(MAP_SUFFIX, MAP_EXTENSION);
         let mut writer = self
             .create_output_file(&output_path)
-            .expect("Failed creating output file");
+            .map_err(std::io::Error::other)?;
         write!(writer, "locus")?;
         self.id_list.iter().for_each(|id| {
             write!(writer, ",{}", id).expect("Failed writing a csv header");

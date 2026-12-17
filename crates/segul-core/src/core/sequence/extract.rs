@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use anyhow::Context;
 use colored::Colorize;
 use rayon::prelude::*;
 use regex::Regex;
@@ -84,7 +85,7 @@ impl<'a> SequenceExtraction<'a> {
             .primary_inputs(&sorted)
             .auxiliary_inputs(auxiliary.iter().map(|(r, p)| (r.as_str(), p.clone())))
             .parameters(&params)?;
-        self.extract(&sorted);
+        self.try_extract(&sorted)?;
         let written = snapshot.written_files(self.output_dir);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -104,42 +105,51 @@ impl<'a> SequenceExtraction<'a> {
 
     /// Extract sequences with matching IDs or regular expressions
     pub fn extract(&self, files: &[PathBuf]) {
+        self.try_extract(files)
+            .expect("Failed extracting sequences");
+    }
+
+    fn try_extract(&self, files: &[PathBuf]) -> anyhow::Result<()> {
         let file_counts = AtomicUsize::new(0);
         let spin = utils::set_spinner();
         spin.set_message("Extracting sequences with matching IDs...");
         let compiled_re = match self.opts {
             SeqExtractionParameters::Regex(re) => {
-                Some(Regex::new(re).expect("Failed capturing nexus commands"))
+                Some(Regex::new(re).with_context(|| format!("Invalid regular expression: {re}"))?)
             }
             SeqExtractionParameters::Id(_) => None,
-            SeqExtractionParameters::None => panic!("Please, specify a matching parameter!"),
+            SeqExtractionParameters::None => anyhow::bail!("Please, specify a matching parameter!"),
         };
         let id_set: Option<HashSet<&str>> = match self.opts {
             SeqExtractionParameters::Id(ids) => Some(ids.iter().map(String::as_str).collect()),
             _ => None,
         };
-        files.par_iter().for_each(|file| {
-            let (mut matrix, _) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
-            match (&compiled_re, &id_set) {
-                (Some(re), _) => matrix.retain(|id, _| re.is_match(id)),
-                (_, Some(ids)) => matrix.retain(|id, _| ids.contains(id)),
-                _ => unreachable!(),
-            }
-            if !matrix.is_empty() {
-                let header = self.get_header(&matrix);
-                let output_name =
-                    files::create_output_fname(self.output_dir, file, self.output_fmt);
-                let mut writer = SeqWriter::new(&output_name, &matrix, &header);
-                writer
-                    .write_sequence(self.output_fmt)
-                    .expect("Failed writing the output files");
-                file_counts.fetch_add(1, Ordering::Relaxed);
-            }
-        });
+        files
+            .par_iter()
+            .try_for_each(|file| -> anyhow::Result<()> {
+                let (mut matrix, _) = SeqParser::new(file, self.datatype).parse(self.input_fmt);
+                match (&compiled_re, &id_set) {
+                    (Some(re), _) => matrix.retain(|id, _| re.is_match(id)),
+                    (_, Some(ids)) => matrix.retain(|id, _| ids.contains(id)),
+                    _ => unreachable!(),
+                }
+                if !matrix.is_empty() {
+                    let header = self.get_header(&matrix);
+                    let output_name =
+                        files::create_output_fname(self.output_dir, file, self.output_fmt);
+                    SeqWriter::new(&output_name, &matrix, &header)
+                        .write_sequence(self.output_fmt)?;
+                    file_counts.fetch_add(1, Ordering::Relaxed);
+                }
+                Ok(())
+            })?;
         spin.finish_with_message("Finished extracting sequences!\n");
         let counts = file_counts.load(Ordering::Relaxed);
-        assert!(counts > 0, "No matching IDs found!");
+        if counts == 0 {
+            anyhow::bail!("No matching IDs found!");
+        }
         self.print_output_info(&counts, self.output_dir, self.output_fmt);
+        Ok(())
     }
 
     #[cfg(test)]

@@ -35,17 +35,18 @@ use crate::{
 macro_rules! filter_by_length {
     ($self: ident, $length: ident, $filter: ident) => {{
         let counter = AtomicUsize::new(0);
-        $self.files.par_iter().for_each(|file| {
+        $self.files.par_iter().try_for_each(|file| {
             let (mut matrix, mut header) = $self.get_sequence_matrix(file);
             matrix.retain(|_, seq| $self.$filter(seq, $length));
             header.ntax = matrix.len();
             if header.ntax > 0 {
-                $self.write_sequence(file, &matrix, &header);
+                $self.write_sequence(file, &matrix, &header)?;
                 counter.fetch_add(1, Ordering::Relaxed);
             }
-        });
+            anyhow::Ok(())
+        })?;
 
-        counter.into_inner()
+        Ok(counter.into_inner())
     }};
 }
 
@@ -145,7 +146,7 @@ impl<'a> SequenceFiltering<'a> {
         let builder = RunReportBuilder::new(TaskKind::SequenceFilter, &self.report_context)
             .primary_inputs(&sorted)
             .parameters(&params)?;
-        self.filter();
+        self.try_filter()?;
         let written = snapshot.written_files(self.output);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -182,17 +183,21 @@ impl<'a> SequenceFiltering<'a> {
     /// let handle = SequenceFiltering::new(&files, &input_fmt, &datatype, &output.path(), &output_fmt,  &params);
     /// handle.filter();
     pub fn filter(&self) {
+        self.try_filter().expect("Failed filtering sequences");
+    }
+
+    fn try_filter(&self) -> anyhow::Result<()> {
         let spinner = utils::set_spinner();
         spinner.set_message("Filtering sequences...");
         let filtered_aln = match self.params {
             SeqFilteringParameters::PercentMaxGap(threshold) => {
-                self.filter_gappy_sequences(threshold)
+                self.filter_gappy_sequences(threshold)?
             }
             SeqFilteringParameters::MinSequenceLength(min_length) => {
-                self.filter_sequences_by_min_length(min_length)
+                self.filter_sequences_by_min_length(min_length)?
             }
             SeqFilteringParameters::MaxSequenceLength(max_length) => {
-                self.filter_sequences_by_max_length(max_length)
+                self.filter_sequences_by_max_length(max_length)?
             }
             SeqFilteringParameters::None => {
                 log::warn!("No filtering parameters were provided!");
@@ -205,27 +210,29 @@ impl<'a> SequenceFiltering<'a> {
         } else {
             self.print_output_info(filtered_aln);
         }
+        Ok(())
     }
 
-    fn filter_gappy_sequences(&self, threshold: &f64) -> usize {
+    fn filter_gappy_sequences(&self, threshold: &f64) -> anyhow::Result<usize> {
         let counter = AtomicUsize::new(0);
-        self.files.par_iter().for_each(|file| {
+        self.files.par_iter().try_for_each(|file| {
             let (mut matrix, mut header) = self.get_sequence_matrix(file);
             self.remove_gappy_sequences(&mut matrix, &mut header, threshold);
             if header.ntax > 0 {
-                self.write_sequence(file, &matrix, &header);
+                self.write_sequence(file, &matrix, &header)?;
                 counter.fetch_add(1, Ordering::Relaxed);
             }
-        });
+            anyhow::Ok(())
+        })?;
 
-        counter.into_inner()
+        Ok(counter.into_inner())
     }
 
-    fn filter_sequences_by_min_length(&self, length: &usize) -> usize {
+    fn filter_sequences_by_min_length(&self, length: &usize) -> anyhow::Result<usize> {
         filter_by_length!(self, length, is_longer_sequence)
     }
 
-    fn filter_sequences_by_max_length(&self, length: &usize) -> usize {
+    fn filter_sequences_by_max_length(&self, length: &usize) -> anyhow::Result<usize> {
         filter_by_length!(self, length, is_shorter_sequence)
     }
 
@@ -237,12 +244,14 @@ impl<'a> SequenceFiltering<'a> {
         self.count_non_gaps(sequence) <= *length
     }
 
-    fn write_sequence(&self, file: &Path, matrix: &SeqMatrix, header: &Header) {
+    fn write_sequence(
+        &self,
+        file: &Path,
+        matrix: &SeqMatrix,
+        header: &Header,
+    ) -> anyhow::Result<()> {
         let output_path = files::create_output_fname(self.output, file, self.output_fmt);
-        let mut seq_writer = SeqWriter::new(&output_path, matrix, header);
-        seq_writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed writing the output file");
+        SeqWriter::new(&output_path, matrix, header).write_sequence(self.output_fmt)
     }
 
     fn print_output_info(&self, counter: usize) {

@@ -36,6 +36,7 @@ Bug Fixes:
 - Fix contig summary handling of empty files, single-contig length SD, and chart labels.
 - Fix automatic reading frame detection for sequences ending in a stop codon.
 - Fix alignment splitting order and bounds checking for merged and strided partitions.
+- Return an error naming the file, instead of crashing, when the library writes an output file that already exists, such as a rerun into the same folder and prefix.
 
 Other Changes:
 

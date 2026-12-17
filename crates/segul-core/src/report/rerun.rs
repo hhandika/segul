@@ -223,7 +223,7 @@ pub fn execute_task(
                 let written = summary.summarize_locus_with_report(primary, p.prefix.as_deref())?;
                 Ok(written.report)
             } else {
-                let files = summary.summarize_all(primary, p.prefix.as_deref());
+                let files = summary.try_summarize_all(primary, p.prefix.as_deref())?;
                 RunReport::from_path(&files.report)
             }
         }

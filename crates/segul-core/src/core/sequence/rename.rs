@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use anyhow::Context;
 use colored::Colorize;
 use indexmap::IndexSet;
 use rayon::prelude::*;
@@ -20,10 +21,10 @@ impl OutputPrint for SequenceRenaming<'_> {}
 
 macro_rules! process_files {
     ($self: ident, $files: ident, $func: ident, $($input: tt)*) => {
-        $files.par_iter().for_each(|file| {
+        $files.par_iter().try_for_each(|file| {
             let (matrix, header) = $self.$func(file, $($input)*);
-            $self.write_output(&matrix, &header, file);
-        });
+            $self.write_output(&matrix, &header, file)
+        })?;
     };
 }
 
@@ -216,7 +217,7 @@ impl<'a> SequenceRenaming<'a> {
         if params.dry_run {
             SequenceRenamingDry::new(self.input_fmt, self.datatype, self.opts).dry_run(&sorted);
         } else {
-            self.rename(&sorted);
+            self.try_rename(&sorted)?;
         }
         let written = snapshot.written_files(self.output_dir);
         let counts = TaskCounts {
@@ -236,6 +237,10 @@ impl<'a> SequenceRenaming<'a> {
     }
 
     pub fn rename(&self, files: &[PathBuf]) {
+        self.try_rename(files).expect("Failed renaming sequences");
+    }
+
+    fn try_rename(&self, files: &[PathBuf]) -> anyhow::Result<()> {
         let spin = utils::set_spinner();
         spin.set_message("Batch renaming dna sequence IDs...");
         match self.opts {
@@ -246,28 +251,28 @@ impl<'a> SequenceRenaming<'a> {
                 process_files!(self, files, replace_str, input_str, "");
             }
             SeqRenamingParameters::RmRegex(input_re, is_all) => {
-                let re = Regex::new(input_re).expect("Failed parsing regex");
+                let re = Regex::new(input_re)
+                    .with_context(|| format!("Invalid regular expression: {input_re}"))?;
                 process_files!(self, files, replace_re_compiled, &re, "", *is_all);
             }
             SeqRenamingParameters::RpStr(from, to) => {
                 process_files!(self, files, replace_str, from, to);
             }
             SeqRenamingParameters::RpRegex(from, to, is_all) => {
-                let re = Regex::new(from).expect("Failed parsing regex");
+                let re = Regex::new(from)
+                    .with_context(|| format!("Invalid regular expression: {from}"))?;
                 process_files!(self, files, replace_re_compiled, &re, to, *is_all);
             }
-            SeqRenamingParameters::None => unreachable!("Missing rename parameters"),
+            SeqRenamingParameters::None => anyhow::bail!("Missing rename parameters"),
         }
         spin.finish_with_message("Finished batch renaming dna sequence IDs!\n");
         self.print_output_info();
+        Ok(())
     }
 
-    fn write_output(&self, matrix: &SeqMatrix, header: &Header, file: &Path) {
+    fn write_output(&self, matrix: &SeqMatrix, header: &Header, file: &Path) -> anyhow::Result<()> {
         let output_path = files::create_output_fname(self.output_dir, file, self.output_fmt);
-        let mut writer = SeqWriter::new(&output_path, matrix, header);
-        writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed writing output sequence");
+        SeqWriter::new(&output_path, matrix, header).write_sequence(self.output_fmt)
     }
 
     fn replace_id(&self, file: &Path, names: &[(String, String)]) -> (SeqMatrix, Header) {

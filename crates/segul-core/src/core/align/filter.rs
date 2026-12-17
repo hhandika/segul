@@ -99,17 +99,19 @@ impl<'a> AlignmentFiltering<'a> {
         assert!(!ftr_aln.is_empty(), "No alignments left after filtering!");
 
         match &self.concat {
-            Some(concat) => self.concat_results(
-                &mut ftr_aln,
-                &concat.part_fmt,
-                &concat.output_fmt,
-                &concat.prefix,
-            ),
+            Some(concat) => self
+                .concat_results(
+                    &mut ftr_aln,
+                    &concat.part_fmt,
+                    &concat.output_fmt,
+                    &concat.prefix,
+                )
+                .expect("Failed concatenating filtered alignments"),
             None => {
                 let spin = utils::set_spinner();
                 fs::create_dir_all(self.output).expect("CANNOT CREATE A TARGET DIRECTORY");
                 spin.set_message("Copying matching alignments...");
-                self.par_copy_files(&ftr_aln);
+                self.par_copy_files(&ftr_aln).expect("Failed copying files");
                 spin.finish_with_message("Finished copying files!\n");
                 self.print_output(ftr_aln.len());
             }
@@ -157,12 +159,12 @@ impl<'a> AlignmentFiltering<'a> {
                 &concat.part_fmt,
                 &concat.output_fmt,
                 &concat.prefix,
-            ),
+            )?,
             None => {
                 let spin = utils::set_spinner();
                 fs::create_dir_all(self.output)?;
                 spin.set_message("Copying matching alignments...");
-                self.par_copy_files(&ftr_aln);
+                self.par_copy_files(&ftr_aln)?;
                 spin.finish_with_message("Finished copying files!\n");
                 self.print_output(retained_loci);
             }
@@ -294,10 +296,10 @@ impl<'a> AlignmentFiltering<'a> {
         ftr_aln
     }
 
-    fn par_copy_files(&self, match_path: &[PathBuf]) {
-        match_path.par_iter().for_each(|path| {
-            self.copy_files(path).expect("Failed copying files");
-        });
+    fn par_copy_files(&self, match_path: &[PathBuf]) -> Result<()> {
+        match_path
+            .par_iter()
+            .try_for_each(|path| self.copy_files(path))
     }
 
     fn count_min_pinf(&self, max_inf: &usize, perc_inf: &f64) -> usize {
@@ -310,11 +312,12 @@ impl<'a> AlignmentFiltering<'a> {
         part_fmt: &PartitionFmt,
         output_fmt: &OutputFmt,
         prefix: &Path,
-    ) {
+    ) -> anyhow::Result<()> {
         let output_dir = files::create_output_fname(self.output, prefix, output_fmt);
         let mut concat =
             AlignmentConcatenation::new(self.input_fmt, &output_dir, output_fmt, part_fmt, prefix);
-        concat.concat(ftr_files, self.datatype);
+        concat.concat_with_report(ftr_files, self.datatype, None)?;
+        Ok(())
     }
 
     fn copy_files(&self, origin: &Path) -> Result<()> {

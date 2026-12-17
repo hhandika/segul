@@ -3,7 +3,6 @@
 use std::{
     fs,
     path::{Path, PathBuf},
-    sync::mpsc,
 };
 
 use colored::Colorize;
@@ -134,7 +133,7 @@ impl<'a> AlignmentTrimming<'a> {
         let spinner = utils::set_spinner();
         spinner.set_message("Trimming alignment files...");
         spinner.set_message("Writing summary...");
-        let mut summary = self.trim_sites();
+        let mut summary = self.trim_sites()?;
         summary.sort_by(|a, b| {
             alphanumeric_sort::compare_path(&a.parent_path, &b.parent_path)
                 .then_with(|| alphanumeric_sort::compare_str(&a.file_name, &b.file_name))
@@ -177,55 +176,49 @@ impl<'a> AlignmentTrimming<'a> {
             .write_report(&report_file)
     }
 
-    fn trim_sites(&self) -> Vec<TrimmingSummary> {
+    fn trim_sites(&self) -> anyhow::Result<Vec<TrimmingSummary>> {
         match self.params {
             TrimmingParameters::MissingData(threshold) => self.par_trim_missing_data(*threshold),
             TrimmingParameters::ParsInf(threshold) => self.par_trim_informative_sites(*threshold),
             TrimmingParameters::None => {
                 log::warn!("No trimming parameters provided. Skipping trimming...");
-                Vec::new()
+                Ok(Vec::new())
             }
         }
     }
 
-    fn par_trim_informative_sites(&self, threshold: usize) -> Vec<TrimmingSummary> {
-        let (tx, rx) = mpsc::channel();
-        self.input_files.par_iter().for_each_with(tx, |tx, file| {
-            let (matrix, header) = self.parse_alignment(file);
-            let mut summary = TrimmingSummary::new(file);
-            match self.remove_site_with_informative(&matrix, threshold) {
-                Some(new_matrix) => {
-                    let nchar = self.write_output(&new_matrix, file);
-                    summary.add_summary(header.nchar, nchar);
+    fn par_trim_informative_sites(&self, threshold: usize) -> anyhow::Result<Vec<TrimmingSummary>> {
+        self.input_files
+            .par_iter()
+            .map(|file| {
+                let (matrix, header) = self.parse_alignment(file);
+                let mut summary = TrimmingSummary::new(file);
+                match self.remove_site_with_informative(&matrix, threshold) {
+                    Some(new_matrix) => {
+                        let nchar = self.write_output(&new_matrix, file)?;
+                        summary.add_summary(header.nchar, nchar);
+                    }
+                    None => {
+                        summary.add_summary(header.nchar, 0);
+                    }
                 }
-                None => {
-                    summary.add_summary(header.nchar, 0);
-                }
-            }
-            tx.send(summary).expect("Failed to send summary");
-        });
-        rx.iter().collect()
+                Ok(summary)
+            })
+            .collect()
     }
 
-    fn par_trim_missing_data(&self, threshold: f64) -> Vec<TrimmingSummary> {
-        let (tx, rx) = mpsc::channel();
-        self.input_files.par_iter().for_each_with(tx, |tx, file| {
-            let mut summary = TrimmingSummary::new(file);
-            let (matrix, header) = self.parse_alignment(file);
-            match self.remove_site_with_missing_data(&matrix, threshold) {
-                Some(new_matrix) => {
-                    let nchar = self.write_output(&new_matrix, file);
-                    summary.add_summary(header.nchar, nchar);
-                }
-                None => {
-                    let nchar = self.write_output(&matrix, file);
-                    summary.add_summary(header.nchar, nchar);
-                }
-            }
-            tx.send(summary).expect("Failed to send summary");
-        });
-
-        rx.iter().collect()
+    fn par_trim_missing_data(&self, threshold: f64) -> anyhow::Result<Vec<TrimmingSummary>> {
+        self.input_files
+            .par_iter()
+            .map(|file| {
+                let mut summary = TrimmingSummary::new(file);
+                let (matrix, header) = self.parse_alignment(file);
+                let kept = self.remove_site_with_missing_data(&matrix, threshold);
+                let nchar = self.write_output(kept.as_ref().unwrap_or(&matrix), file)?;
+                summary.add_summary(header.nchar, nchar);
+                Ok(summary)
+            })
+            .collect()
     }
 
     fn parse_alignment(&self, file: &Path) -> (SeqMatrix, Header) {
@@ -280,16 +273,14 @@ impl<'a> AlignmentTrimming<'a> {
     }
 
     // Write output and return the nchar (number of sites) in NEXUS terms
-    fn write_output(&self, matrix: &SeqMatrix, file: &Path) -> usize {
+    fn write_output(&self, matrix: &SeqMatrix, file: &Path) -> anyhow::Result<usize> {
         let alignment_dir = self.output_dir.join("trimmed_alignments");
         let output_path = files::create_output_fname(&alignment_dir, file, self.output_fmt);
         let mut header = Header::new();
         header.from_seq_matrix(matrix, true);
         let mut writer = SeqWriter::new(&output_path, matrix, &header);
-        writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed to write output file");
-        header.nchar
+        writer.write_sequence(self.output_fmt)?;
+        Ok(header.nchar)
     }
 
     fn write_summary(&self, summary: &[TrimmingSummary]) {
@@ -389,7 +380,7 @@ mod tests {
         let output_dir = TempDir::with_prefix("test").expect("Failed to create temp dir");
         let params = TrimmingParameters::MissingData(0.4);
         let align_trim = init_trimming!(&input_files, output_dir, &params);
-        let summary = align_trim.trim_sites();
+        let summary = align_trim.trim_sites().unwrap();
         let (matrix, header) = align_trim.parse_alignment(&input_files[0]);
         let site = Sites::default();
         let site_missing = site.get_site_without_missing_data(&matrix, 0.6);

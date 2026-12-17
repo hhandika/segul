@@ -102,10 +102,8 @@ impl<'a> AlignmentConcatenation<'a> {
         let part_fname = self.construct_part_fpath(&output_path);
         let part_writer = PartWriter::new(&part_fname, &concat.partition, self.part_fmt, datatype);
         spin.set_message("Writing output files...");
-        seq_writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed writing the output file");
-        part_writer.write_partition();
+        seq_writer.write_sequence(self.output_fmt)?;
+        part_writer.try_write_partition()?;
         spin.finish_with_message("Finished concatenating alignments!\n");
         self.print_output_info(concat.partition.len(), &concat.header);
         let mut out_files = vec![("alignment", output_path)];

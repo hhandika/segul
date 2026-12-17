@@ -87,7 +87,7 @@ impl<'a> ReadSummaryWriter<'a> {
         );
         let mut writer = self
             .create_output_file(&final_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         self.write_records(&mut writer, records, complete)?;
         writer.flush()?;
 
@@ -103,7 +103,7 @@ impl<'a> ReadSummaryWriter<'a> {
         );
         let mut writer = self
             .create_output_file(&output_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         writeln!(writer, "file_path,file_name,read_count")?;
         for rec in records {
             writeln!(
@@ -261,7 +261,7 @@ impl<'a> ReadPosSummaryWriter<'a> {
         let zip_path = output_path(self.output, self.prefix, PER_READ_SUFFIX, ZIP_EXTENSION);
         let mut zip = self
             .create_zip_writer(&zip_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         for report in reports {
             start_entry(
                 &mut zip,
@@ -326,7 +326,7 @@ impl<'a> ReadDistSummaryWriter<'a> {
         let zip_path = output_path(self.output, self.prefix, DISTRIBUTION_SUFFIX, ZIP_EXTENSION);
         let mut zip = self
             .create_zip_writer(&zip_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         for report in reports {
             self.write_sample(&mut zip, report)?;
         }
@@ -339,7 +339,7 @@ impl<'a> ReadDistSummaryWriter<'a> {
         let zip_path = output_path(self.output, self.prefix, DISTRIBUTION_SUFFIX, ZIP_EXTENSION);
         let mut zip = self
             .create_zip_writer(&zip_path)
-            .expect("Failed writing to file");
+            .map_err(std::io::Error::other)?;
         for sample in &report.samples {
             self.write_sample(&mut zip, sample)?;
         }

@@ -192,7 +192,7 @@ impl<'a> GenomicReadSummary<'a> {
         let files = match self.mode {
             SummaryMode::Minimal => {
                 let records = self.par_summarize_minimal(&sorted_inputs)?;
-                let summary = self.write_record_min(&spin, &records);
+                let summary = self.write_record_min(&spin, &records)?;
                 let report = self.build_minimal_report(&records);
                 let report_out = report_path(self.output, self.prefix);
                 builder
@@ -209,7 +209,7 @@ impl<'a> GenomicReadSummary<'a> {
             }
             SummaryMode::Basic => {
                 let records = self.par_summarize(&sorted_inputs, false)?;
-                let summary = self.write_record_basic(&spin, &records, false);
+                let summary = self.write_record_basic(&spin, &records, false)?;
                 let report = ReadReport::from_samples(
                     records.into_iter().map(|r| r.report).collect(),
                     self.qc_profile,
@@ -298,13 +298,11 @@ impl<'a> GenomicReadSummary<'a> {
         ReadReport::from_samples(samples, self.qc_profile)
     }
 
-    fn write_record_min(&self, spin: &ProgressBar, records: &[FastqSummaryMin]) -> PathBuf {
+    fn write_record_min(&self, spin: &ProgressBar, records: &[FastqSummaryMin]) -> Result<PathBuf> {
         let writer = ReadSummaryWriter::new(self.output, self.prefix);
         spin.set_message("Writing records\n");
         progress::report_stage(self.progress, "Writing records");
-        writer
-            .write_read_count_only(records)
-            .expect("Failed writing to file")
+        Ok(writer.write_read_count_only(records)?)
     }
 
     fn write_record_basic(
@@ -312,13 +310,11 @@ impl<'a> GenomicReadSummary<'a> {
         spin: &ProgressBar,
         records: &[FastqSummary],
         complete: bool,
-    ) -> PathBuf {
+    ) -> Result<PathBuf> {
         spin.set_message("Writing records\n");
         progress::report_stage(self.progress, "Writing records");
         let writer = ReadSummaryWriter::new(self.output, self.prefix);
-        writer
-            .write_summary(records, complete)
-            .expect("Failed writing to file")
+        Ok(writer.write_summary(records, complete)?)
     }
 
     fn write_record_complete(
@@ -327,7 +323,7 @@ impl<'a> GenomicReadSummary<'a> {
         records: Vec<FastqSummary>,
         builder: RunReportBuilder,
     ) -> Result<ReadSummaryFiles> {
-        let summary = self.write_record_basic(spin, &records, true);
+        let summary = self.write_record_basic(spin, &records, true)?;
         let report = ReadReport::from_samples(
             records.into_iter().map(|r| r.report).collect(),
             self.qc_profile,

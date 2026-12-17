@@ -76,7 +76,7 @@ impl<'a> SequenceRemoval<'a> {
         let builder = RunReportBuilder::new(TaskKind::SequenceRemove, &self.report_context)
             .primary_inputs(&sorted)
             .parameters(&params)?;
-        self.remove(&sorted);
+        self.try_remove(&sorted)?;
         let written = snapshot.written_files(self.output_dir);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -95,17 +95,22 @@ impl<'a> SequenceRemoval<'a> {
     }
 
     pub fn remove(&self, files: &[PathBuf]) {
+        self.try_remove(files).expect("Failed removing sequences");
+    }
+
+    fn try_remove(&self, files: &[PathBuf]) -> anyhow::Result<()> {
         let spin = utils::set_spinner();
         spin.set_message("Removing sequences...");
         match self.opts {
-            SeqRemovalParameters::Id(ids) => self.par_remove(files, ids),
+            SeqRemovalParameters::Id(ids) => self.par_remove(files, ids)?,
             SeqRemovalParameters::Regex(re) => {
                 let ids = self.find_matching_ids(files, re);
-                self.par_remove(files, &ids);
+                self.par_remove(files, &ids)?;
             }
         }
         spin.finish_with_message("Finished removing sequences!\n");
         self.print_output_info();
+        Ok(())
     }
 
     fn find_matching_ids(&self, files: &[PathBuf], re: &str) -> Vec<String> {
@@ -121,21 +126,19 @@ impl<'a> SequenceRemoval<'a> {
         matching_ids
     }
 
-    fn par_remove(&self, files: &[PathBuf], ids: &[String]) {
-        files.par_iter().for_each(|file| {
+    fn par_remove(&self, files: &[PathBuf], ids: &[String]) -> anyhow::Result<()> {
+        files.par_iter().try_for_each(|file| {
             let (matrix, header) = self.remove_sequence(file, ids);
-            if !matrix.is_empty() {
-                self.write_output(&matrix, &header, file);
+            if matrix.is_empty() {
+                return Ok(());
             }
+            self.write_output(&matrix, &header, file)
         })
     }
 
-    fn write_output(&self, matrix: &SeqMatrix, header: &Header, file: &Path) {
+    fn write_output(&self, matrix: &SeqMatrix, header: &Header, file: &Path) -> anyhow::Result<()> {
         let output_path = files::create_output_fname(self.output_dir, file, self.output_fmt);
-        let mut writer = SeqWriter::new(&output_path, matrix, header);
-        writer
-            .write_sequence(self.output_fmt)
-            .expect("Failed writing output sequence");
+        SeqWriter::new(&output_path, matrix, header).write_sequence(self.output_fmt)
     }
 
     fn remove_sequence(&self, fpath: &Path, ids: &[String]) -> (SeqMatrix, Header) {

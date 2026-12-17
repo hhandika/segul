@@ -278,7 +278,10 @@ fn test_lineage_workflow_export_and_rerun_concat() {
         .concat_with_report(&mut filtered_files, &DataType::Dna, Some("concat"))
         .unwrap();
     assert_eq!(step2.report.run.parent_reports.len(), 1);
-    assert_eq!(step2.report.run.parent_reports[0].kind, TaskKind::AlignFilter);
+    assert_eq!(
+        step2.report.run.parent_reports[0].kind,
+        TaskKind::AlignFilter
+    );
 
     // Export workflow from step2 report chain and rerun it.
     let step2_report_path = step2_dir.join("concat_report.json");
@@ -467,7 +470,10 @@ fn test_sequence_id_rerun() {
         },
     )
     .unwrap();
-    assert_eq!(report1.report.outputs.files.len(), rerun.outputs.files.len());
+    assert_eq!(
+        report1.report.outputs.files.len(),
+        rerun.outputs.files.len()
+    );
 }
 
 #[test]
@@ -522,7 +528,10 @@ fn test_sequence_rename_id_map_rerun() {
         },
     )
     .unwrap();
-    assert_eq!(report1.report.outputs.files.len(), rerun.outputs.files.len());
+    assert_eq!(
+        report1.report.outputs.files.len(),
+        rerun.outputs.files.len()
+    );
 }
 
 /// Record filter -> concat on `tests/files/gappy` and export it as a workflow.

@@ -73,7 +73,7 @@ impl<'a> SequenceTranspose<'a> {
         let builder = RunReportBuilder::new(TaskKind::SequenceTranspose, &self.report_context)
             .primary_inputs(&sorted)
             .parameters(&params)?;
-        self.transpose(&sorted);
+        self.try_transpose(&sorted)?;
         let written = snapshot.written_files(self.output_dir);
         let counts = TaskCounts {
             files_read: sorted.len(),
@@ -114,12 +114,18 @@ impl<'a> SequenceTranspose<'a> {
     /// assert!(output.path().join("ABCD").join("ABCD.fas").exists());
     /// ```
     pub fn transpose(&self, files: &[PathBuf]) {
+        self.try_transpose(files)
+            .expect("Failed transposing sequences");
+    }
+
+    fn try_transpose(&self, files: &[PathBuf]) -> anyhow::Result<()> {
         let spin = utils::set_spinner();
         spin.set_message("Transposing sequences...");
         let sequence_map = self.collect_sequences(files);
-        self.write_transposed_sequences(&sequence_map);
+        self.write_transposed_sequences(&sequence_map)?;
         spin.finish_with_message("Finished transposing sequences!\n");
         self.print_output_info(sequence_map.len());
+        Ok(())
     }
 
     fn collect_sequences(&self, files: &[PathBuf]) -> HashMap<String, SeqMatrix> {
@@ -153,20 +159,16 @@ impl<'a> SequenceTranspose<'a> {
             .collect()
     }
 
-    fn write_transposed_sequences(&self, sequence_map: &HashMap<String, SeqMatrix>) {
-        sequence_map.par_iter().for_each(|(sample_id, matrix)| {
+    fn write_transposed_sequences(
+        &self,
+        sequence_map: &HashMap<String, SeqMatrix>,
+    ) -> anyhow::Result<()> {
+        sequence_map.par_iter().try_for_each(|(sample_id, matrix)| {
             let output_path = self.get_output_path(sample_id);
             let mut header = Header::new();
             header.from_seq_matrix(matrix, false);
-            let mut writer = SeqWriter::new(&output_path, matrix, &header);
-            writer.write_sequence(self.output_fmt).unwrap_or_else(|e| {
-                log::error!(
-                    "Failed to write transposed sequence for sample {}: {}",
-                    sample_id,
-                    e
-                );
-            });
-        });
+            SeqWriter::new(&output_path, matrix, &header).write_sequence(self.output_fmt)
+        })
     }
 
     fn get_output_path(&self, sample_id: &str) -> PathBuf {

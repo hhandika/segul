@@ -71,10 +71,10 @@ impl<'a> AlignmentConversion<'a> {
             .parameters(&params)?;
         let spin = utils::set_spinner();
         spin.set_message("Converting sequence format...");
-        sorted.par_iter().for_each(|file| {
+        sorted.par_iter().try_for_each(|file| {
             let output_fname = files::create_output_fname(output, file, self.output_fmt);
-            self.convert_any(file, &output_fname);
-        });
+            self.convert_any(file, &output_fname)
+        })?;
         spin.finish_with_message("Finished converting sequence format!\n");
         self.print_output_info(output);
         let written = snapshot.written_files(output);
@@ -91,20 +91,20 @@ impl<'a> AlignmentConversion<'a> {
             .write_report(&report_file)
     }
 
-    fn convert_any(&self, input: &Path, output: &Path) {
+    fn convert_any(&self, input: &Path, output: &Path) -> anyhow::Result<()> {
         if self.sort {
-            self.convert_sorted(input, output);
+            self.convert_sorted(input, output)
         } else {
-            self.convert_unsorted(input, output);
+            self.convert_unsorted(input, output)
         }
     }
 
-    fn convert_unsorted(&self, input: &Path, output: &Path) {
+    fn convert_unsorted(&self, input: &Path, output: &Path) -> anyhow::Result<()> {
         let (matrix, header) = self.get_sequence(input);
-        self.write_results(&matrix, header, output);
+        self.write_results(&matrix, header, output)
     }
 
-    fn convert_sorted(&self, input: &Path, output: &Path) {
+    fn convert_sorted(&self, input: &Path, output: &Path) -> anyhow::Result<()> {
         let (mut matrix, header) = self.get_sequence(input);
         matrix.sort_keys();
         self.write_results(&matrix, header, output)
@@ -115,16 +115,40 @@ impl<'a> AlignmentConversion<'a> {
         seq.parse(self.input_fmt)
     }
 
-    fn write_results(&self, matrix: &SeqMatrix, header: Header, output: &Path) {
-        let mut convert = SeqWriter::new(output, matrix, &header);
-        convert
-            .write_sequence(self.output_fmt)
-            .expect("Failed writing output files");
+    fn write_results(
+        &self,
+        matrix: &SeqMatrix,
+        header: Header,
+        output: &Path,
+    ) -> anyhow::Result<()> {
+        SeqWriter::new(output, matrix, &header).write_sequence(self.output_fmt)
     }
 
     fn print_output_info(&self, output: &Path) {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output dir", output.display());
         self.print_output_fmt(self.output_fmt);
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn test_convert_rerun_returns_error() {
+        let output = TempDir::with_prefix("test").expect("Failed to create temp dir");
+        let files: Vec<PathBuf> = ["gene_1.nex", "gene_2.nex"]
+            .iter()
+            .map(|f| PathBuf::from("../../tests/files/alignments").join(f))
+            .collect();
+        let convert =
+            AlignmentConversion::new(&InputFmt::Nexus, &OutputFmt::Fasta, &DataType::Dna, false);
+        convert.convert_with_report(&files, output.path()).unwrap();
+        let error = convert
+            .convert_with_report(&files, output.path())
+            .expect_err("Rerun into the same folder should fail");
+        assert!(error.to_string().contains("already exists"), "{error}");
     }
 }
