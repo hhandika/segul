@@ -11,7 +11,7 @@ use crate::parser::partition::PartitionParser;
 use crate::report::spec::PartitionConvertParams;
 use crate::report::spec::canonical;
 use crate::report::stats::TaskCounts;
-use crate::report::{ReportContext, RunReport, TaskKind, write_task_report};
+use crate::report::{ReportContext, TaskKind, WrittenReport, write_task_report};
 use crate::writer::partition::PartWriter;
 
 impl PartitionPrint for PartitionConverter<'_> {}
@@ -102,7 +102,7 @@ impl<'a> PartitionConverter<'a> {
         &self,
         datatype: &DataType,
         is_uncheck: bool,
-    ) -> Result<RunReport> {
+    ) -> Result<WrittenReport> {
         self.try_convert(datatype, is_uncheck)?;
         let output_dir = self
             .output
@@ -123,7 +123,7 @@ impl<'a> PartitionConverter<'a> {
             items_skipped: None,
         };
         let inputs = [self.input.to_path_buf()];
-        let (_, report) = write_task_report(
+        let written = write_task_report(
             &self.report_ctx,
             TaskKind::PartitionConvert,
             &inputs,
@@ -134,7 +134,7 @@ impl<'a> PartitionConverter<'a> {
             Some(&counts),
             None,
         )?;
-        Ok(report)
+        Ok(written.into())
     }
 
     fn print_output_info(&self) {

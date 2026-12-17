@@ -10,7 +10,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, SeqMatrix};
 use crate::helper::{files, utils};
 use crate::report::spec::{AlignConvertParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for AlignmentConversion<'_> {}
@@ -56,7 +56,7 @@ impl<'a> AlignmentConversion<'a> {
         &self,
         files: &[PathBuf],
         output: &Path,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = AlignConvertParams {
@@ -88,7 +88,7 @@ impl<'a> AlignmentConversion<'a> {
         builder
             .outputs(output, written.into_iter().map(|p| ("alignment", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn convert_any(&self, input: &Path, output: &Path) {

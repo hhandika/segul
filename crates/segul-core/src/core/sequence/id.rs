@@ -16,7 +16,7 @@ use crate::parser::nexus::Nexus;
 use crate::parser::phylip::Phylip;
 use crate::report::spec::{SequenceIdParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::text::IdWriter;
 
 /// The `Id` struct is used to generate unique IDs
@@ -63,7 +63,7 @@ impl<'a> SequenceID<'a> {
     }
 
     /// Extract unique IDs (and optionally map IDs across alignments) and write `report.json`.
-    pub fn run_with_report(&self, map_id: bool) -> anyhow::Result<RunReport> {
+    pub fn run_with_report(&self, map_id: bool) -> anyhow::Result<WrittenReport> {
         let mut sorted = self.files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = SequenceIdParams {
@@ -108,7 +108,7 @@ impl<'a> SequenceID<'a> {
         builder
             .outputs(out_dir, output_pairs)
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Generate unique IDs from sequence alignment files.

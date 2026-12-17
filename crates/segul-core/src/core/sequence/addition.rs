@@ -27,7 +27,7 @@ use crate::{
         utils,
     },
     report::{
-        DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path,
+        DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path,
         spec::{SequenceAddParams, TaskKind, canonical},
         stats::TaskCounts,
     },
@@ -102,7 +102,7 @@ impl<'a> SequenceAddition<'a> {
         dest_fmt: &InputFmt,
         single_file: bool,
         include_filename: bool,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = self.input_files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let mut sorted_dest = dest_files.to_vec();
@@ -140,7 +140,7 @@ impl<'a> SequenceAddition<'a> {
         builder
             .outputs(self.output, written.into_iter().map(|p| ("sequences", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     pub fn add(&self, dest_file: &[PathBuf], dest_fmt: &InputFmt) {

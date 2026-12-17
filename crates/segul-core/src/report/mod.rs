@@ -308,6 +308,21 @@ pub struct RunMetadata {
     pub parent_reports: Vec<ParentReportRef>,
 }
 
+/// A `report.json` written to disk, with its path and contents.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WrittenReport {
+    /// Where the report was written.
+    pub path: PathBuf,
+    /// The report as written.
+    pub report: RunReport,
+}
+
+impl From<(PathBuf, RunReport)> for WrittenReport {
+    fn from((path, report): (PathBuf, RunReport)) -> Self {
+        Self { path, report }
+    }
+}
+
 /// Unified Schema v3 JSON report emitted by every SEGUL operation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct RunReport {
@@ -598,6 +613,15 @@ impl RunReportBuilder {
         let report = self.build()?;
         report.write(report_path)?;
         Ok(report)
+    }
+
+    /// Build the report, write it to `report_path`, and return both.
+    pub fn write_report(self, report_path: &Path) -> Result<WrittenReport> {
+        let report = self.write_to(report_path)?;
+        Ok(WrittenReport {
+            path: report_path.to_path_buf(),
+            report,
+        })
     }
 }
 

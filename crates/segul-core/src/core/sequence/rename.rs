@@ -13,7 +13,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, SeqMatrix};
 use crate::helper::utils;
 use crate::report::spec::{SequenceRenameParams, TaskKind};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for SequenceRenaming<'_> {}
@@ -205,7 +205,7 @@ impl<'a> SequenceRenaming<'a> {
         files: &[PathBuf],
         params: SequenceRenameParams,
         auxiliary: &[(String, PathBuf)],
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let snapshot = DirSnapshot::capture(self.output_dir);
@@ -232,7 +232,7 @@ impl<'a> SequenceRenaming<'a> {
                 written.into_iter().map(|p| ("sequences", p)),
             )
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     pub fn rename(&self, files: &[PathBuf]) {

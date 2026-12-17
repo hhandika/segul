@@ -18,7 +18,7 @@ use crate::helper::utils;
 use crate::parser::partition::PartitionParser;
 use crate::report::spec::{AlignSplitParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for AlignmentSplitting<'_> {}
@@ -76,7 +76,7 @@ impl<'a> AlignmentSplitting<'a> {
         partition_fmt: &PartitionFmt,
         prefix: &Option<String>,
         is_uncheck: bool,
-    ) -> Result<RunReport> {
+    ) -> Result<WrittenReport> {
         let params = AlignSplitParams {
             input_format: canonical::input_fmt(self.input_fmt).to_string(),
             datatype: canonical::datatype(self.datatype).to_string(),
@@ -106,7 +106,7 @@ impl<'a> AlignmentSplitting<'a> {
         builder
             .outputs(self.output, written.into_iter().map(|p| ("alignment", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Split the alignment by partitions, returning an error on invalid partitions or I/O failure.

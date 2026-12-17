@@ -25,7 +25,7 @@ use crate::{
         utils,
     },
     report::{
-        DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path,
+        DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path,
         spec::{SequenceFilterCriterion, SequenceFilterParams, TaskKind, canonical},
         stats::TaskCounts,
     },
@@ -116,7 +116,7 @@ impl<'a> SequenceFiltering<'a> {
     }
 
     /// Filter sequences and write a unified `report.json`.
-    pub fn filter_with_report(&self) -> anyhow::Result<RunReport> {
+    pub fn filter_with_report(&self) -> anyhow::Result<WrittenReport> {
         let mut sorted = self.files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let criterion = match self.params {
@@ -157,7 +157,7 @@ impl<'a> SequenceFiltering<'a> {
         builder
             .outputs(self.output, written.into_iter().map(|p| ("sequences", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Filter sequences based on the selected criteria.

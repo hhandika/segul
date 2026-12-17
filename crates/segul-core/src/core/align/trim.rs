@@ -19,7 +19,7 @@ use crate::{
         utils,
     },
     report::{
-        DirSnapshot, ReportContext, RunReport, RunReportBuilder,
+        DirSnapshot, ReportContext, RunReportBuilder, WrittenReport,
         paths::relative_posix,
         report_path,
         spec::{AlignTrimCriterion, AlignTrimParams, TaskKind, canonical},
@@ -106,7 +106,7 @@ impl<'a> AlignmentTrimming<'a> {
     }
 
     /// Trim alignment files and write a unified `report.json`.
-    pub fn trim_with_report(&self) -> anyhow::Result<RunReport> {
+    pub fn trim_with_report(&self) -> anyhow::Result<WrittenReport> {
         let mut sorted = self.input_files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let criterion = match self.params {
@@ -174,7 +174,7 @@ impl<'a> AlignmentTrimming<'a> {
         builder
             .outputs(self.output_dir, output_pairs)
             .statistics(&stats)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn trim_sites(&self) -> Vec<TrimmingSummary> {

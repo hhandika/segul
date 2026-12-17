@@ -27,6 +27,7 @@ Breaking Changes:
 - Standardize alignment summary CSV column names and write per-locus tables to a subfolder.
 - Default read summaries to complete mode, rename the previous default mode to basic, and rename the summary CSV output.
 - Preserve strided codon ranges and subset names when parsing partitions.
+- Return the report path with the report from the library's `*_with_report` task functions, as a `WrittenReport` with `path` and `report` fields.
 
 Bug Fixes:
 

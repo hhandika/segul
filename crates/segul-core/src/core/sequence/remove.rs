@@ -13,7 +13,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, SeqMatrix};
 use crate::helper::utils;
 use crate::report::spec::{SequenceRemoveParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for SequenceRemoval<'_> {}
@@ -57,7 +57,7 @@ impl<'a> SequenceRemoval<'a> {
     }
 
     /// Remove sequences and write a unified `report.json`.
-    pub fn remove_with_report(&self, files: &[PathBuf]) -> anyhow::Result<RunReport> {
+    pub fn remove_with_report(&self, files: &[PathBuf]) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let (mode, ids, regex) = match self.opts {
@@ -91,7 +91,7 @@ impl<'a> SequenceRemoval<'a> {
                 written.into_iter().map(|p| ("sequences", p)),
             )
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     pub fn remove(&self, files: &[PathBuf]) {

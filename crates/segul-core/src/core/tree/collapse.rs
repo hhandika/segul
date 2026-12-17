@@ -41,7 +41,7 @@ use crate::parser::tree::{
 };
 use crate::report::spec::{TaskKind, TreeCollapseParams, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::tree::{TreeWriteOptions, TreeWriter};
 
 /// Which value of support labels a [`CollapseRule`] compares.
@@ -377,7 +377,7 @@ impl<'a> TreeCollapse<'a> {
     }
 
     /// Collapse branches and write a unified `report.json`.
-    pub fn collapse_with_report(&self, files: &[PathBuf]) -> Result<RunReport> {
+    pub fn collapse_with_report(&self, files: &[PathBuf]) -> Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let snapshot = DirSnapshot::capture(self.output_dir);
@@ -396,7 +396,7 @@ impl<'a> TreeCollapse<'a> {
         builder
             .outputs(self.output_dir, written.into_iter().map(|p| ("tree", p)))
             .statistics(&task_counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn collapse_file(&self, input: &Path, branches: &AtomicUsize) -> Result<usize> {

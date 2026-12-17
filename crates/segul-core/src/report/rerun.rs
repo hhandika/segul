@@ -220,8 +220,8 @@ pub fn execute_task(
             let mut summary = AlignmentSummary::new(&input_fmt, output_dir, p.interval, &datatype)
                 .with_report_context(ctx.clone());
             if p.per_locus {
-                let files = summary.summarize_locus_with_report(primary, p.prefix.as_deref())?;
-                Ok(files)
+                let written = summary.summarize_locus_with_report(primary, p.prefix.as_deref())?;
+                Ok(written.report)
             } else {
                 let files = summary.summarize_all(primary, p.prefix.as_deref());
                 RunReport::from_path(&files.report)
@@ -306,7 +306,9 @@ pub fn execute_task(
             )
             .with_sort(p.sort)
             .with_report_context(ctx.clone());
-            concat.concat_with_report(&mut files, &datatype, p.prefix.as_deref())
+            concat
+                .concat_with_report(&mut files, &datatype, p.prefix.as_deref())
+                .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignConvert, TaskParameters::AlignConvert(p)) => {
@@ -318,6 +320,7 @@ pub fn execute_task(
             AlignmentConversion::new(&input_fmt, &output_fmt, &datatype, p.sort)
                 .with_report_context(ctx.clone())
                 .convert_with_report(primary, output_dir)
+                .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignFilter, TaskParameters::AlignFilter(p)) => {
@@ -374,7 +377,9 @@ pub fn execute_task(
             {
                 filter.set_concat(of, pf, px);
             }
-            filter.filter_with_report(p.clone(), auxiliary)
+            filter
+                .filter_with_report(p.clone(), auxiliary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignSplit, TaskParameters::AlignSplit(p)) => {
@@ -393,6 +398,7 @@ pub fn execute_task(
             AlignmentSplitting::new(input_path, &datatype, &input_fmt, output_dir, &output_fmt)
                 .with_report_context(ctx.clone())
                 .try_split_with_report(&part_path, &part_fmt, &p.prefix, p.skip_checking)
+                .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignTrim, TaskParameters::AlignTrim(p)) => {
@@ -420,6 +426,7 @@ pub fn execute_task(
             )
             .with_report_context(ctx.clone())
             .trim_with_report()
+            .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignUnalign, TaskParameters::AlignUnalign(p)) => {
@@ -431,6 +438,7 @@ pub fn execute_task(
             UnalignAlignment::new(primary, &input_fmt, &datatype, output_dir, &output_fmt)
                 .with_report_context(ctx.clone())
                 .unalign_with_report()
+                .map(|written| written.report)
         }
         #[cfg(feature = "align")]
         (TaskKind::PartitionConvert, TaskParameters::PartitionConvert(p)) => {
@@ -560,7 +568,9 @@ pub fn execute_task(
             if let Some(bed) = aux_path(auxiliary, "bed") {
                 converter = converter.with_bed(bed);
             }
-            converter.convert_with_report(auxiliary)
+            converter
+                .convert_with_report(auxiliary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceAdd, TaskParameters::SequenceAdd(p)) => {
@@ -585,6 +595,7 @@ pub fn execute_task(
             )
             .with_report_context(ctx.clone())
             .add_with_report(&dests, &dest_fmt, p.single_file, p.include_filename)
+            .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceExtract, TaskParameters::SequenceExtract(p)) => {
@@ -603,6 +614,7 @@ pub fn execute_task(
             SequenceExtraction::new(&input_fmt, &datatype, &opts, output_dir, &output_fmt)
                 .with_report_context(ctx.clone())
                 .extract_with_report(primary, p.clone(), auxiliary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceFilter, TaskParameters::SequenceFilter(p)) => {
@@ -633,6 +645,7 @@ pub fn execute_task(
             )
             .with_report_context(ctx.clone())
             .filter_with_report()
+            .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceId, TaskParameters::SequenceId(p)) => {
@@ -649,6 +662,7 @@ pub fn execute_task(
             )
             .with_report_context(ctx.clone())
             .run_with_report(p.map_id)
+            .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceRemove, TaskParameters::SequenceRemove(p)) => {
@@ -665,6 +679,7 @@ pub fn execute_task(
             SequenceRemoval::new(&input_fmt, &datatype, output_dir, &output_fmt, &opts)
                 .with_report_context(ctx.clone())
                 .remove_with_report(primary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceRename, TaskParameters::SequenceRename(p)) => {
@@ -700,6 +715,7 @@ pub fn execute_task(
             SequenceRenaming::new(&input_fmt, &datatype, output_dir, &output_fmt, &opts)
                 .with_report_context(ctx.clone())
                 .rename_with_report(primary, p.clone(), auxiliary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "sequence")]
         (TaskKind::SequenceTranslate, TaskParameters::SequenceTranslate(p)) => {
@@ -712,9 +728,13 @@ pub fn execute_task(
             let trans = SequenceTranslation::new(&input_fmt, &table, &datatype, &output_fmt)
                 .with_report_context(ctx.clone());
             if p.auto_frame {
-                trans.translate_all_autoframe_with_report(primary, output_dir)
+                trans
+                    .translate_all_autoframe_with_report(primary, output_dir)
+                    .map(|written| written.report)
             } else {
-                trans.translate_with_report(primary, p.reading_frame, output_dir)
+                trans
+                    .translate_with_report(primary, p.reading_frame, output_dir)
+                    .map(|written| written.report)
             }
         }
         #[cfg(feature = "sequence")]
@@ -727,6 +747,7 @@ pub fn execute_task(
             SequenceTranspose::new(&input_fmt, &datatype, output_dir, &output_fmt)
                 .with_report_context(ctx.clone())
                 .transpose_with_report(primary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "tree")]
         (TaskKind::TreeCollapse, TaskParameters::TreeCollapse(p)) => {
@@ -749,6 +770,7 @@ pub fn execute_task(
                 .with_write_options(write_opts)
                 .with_report_context(ctx.clone())
                 .collapse_with_report(primary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "tree")]
         (TaskKind::TreeConvert, TaskParameters::TreeConvert(p)) => {
@@ -772,6 +794,7 @@ pub fn execute_task(
                 .with_write_options(write_opts)
                 .with_report_context(ctx.clone())
                 .convert_with_report(primary, output_dir)
+                .map(|written| written.report)
         }
         #[cfg(feature = "tree")]
         (TaskKind::TreeRename, TaskParameters::TreeRename(p)) => {
@@ -814,6 +837,7 @@ pub fn execute_task(
                 .with_write_options(write_opts)
                 .with_report_context(ctx.clone())
                 .rename_with_report(primary, p.dry_run, auxiliary)
+                .map(|written| written.report)
         }
         #[cfg(feature = "tree")]
         (TaskKind::TreeInfer, TaskParameters::TreeInfer(p)) => {

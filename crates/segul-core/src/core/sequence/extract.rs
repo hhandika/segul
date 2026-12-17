@@ -15,7 +15,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, SeqMatrix};
 use crate::helper::{files, utils};
 use crate::report::spec::{SequenceExtractParams, TaskKind};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for SequenceExtraction<'_> {}
@@ -76,7 +76,7 @@ impl<'a> SequenceExtraction<'a> {
         files: &[PathBuf],
         params: SequenceExtractParams,
         auxiliary: &[(String, PathBuf)],
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let snapshot = DirSnapshot::capture(self.output_dir);
@@ -99,7 +99,7 @@ impl<'a> SequenceExtraction<'a> {
                 written.into_iter().map(|p| ("sequences", p)),
             )
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Extract sequences with matching IDs or regular expressions

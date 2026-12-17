@@ -13,7 +13,7 @@ use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, TaxonRecords};
 use crate::helper::utils;
 use crate::report::spec::{AlignSummaryParams, TaskKind, canonical};
-use crate::report::{ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{ReportContext, RunReport, RunReportBuilder, WrittenReport, report_path};
 use crate::stats::align_report::AlignReport;
 use crate::stats::sequence::{CharMatrix, CharSummary, Completeness, SiteSummary, Sites, Taxa};
 use crate::writer::summary::{CsvWriter, SummaryWriter};
@@ -104,9 +104,13 @@ impl<'a> AlignmentSummary<'a> {
         &mut self,
         files: &[PathBuf],
         prefix: Option<&str>,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let written = self.summarize_per_locus(files, prefix)?;
-        RunReport::from_path(&written.report)
+        let report = RunReport::from_path(&written.report)?;
+        Ok(WrittenReport {
+            path: written.report,
+            report,
+        })
     }
 
     fn write_summary(

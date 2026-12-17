@@ -261,7 +261,7 @@ fn test_lineage_workflow_export_and_rerun_concat() {
                 &[],
             )
             .unwrap();
-    assert!(!step1.outputs.files.is_empty());
+    assert!(!step1.report.outputs.files.is_empty());
 
     // Step 2: concat from step1 outputs -> auto-discovers parent report.
     let mut filtered_files = SeqFileFinder::new(&step1_dir).find(&InputFmt::Nexus);
@@ -277,11 +277,12 @@ fn test_lineage_workflow_export_and_rerun_concat() {
     let step2 = concat
         .concat_with_report(&mut filtered_files, &DataType::Dna, Some("concat"))
         .unwrap();
-    assert_eq!(step2.run.parent_reports.len(), 1);
-    assert_eq!(step2.run.parent_reports[0].kind, TaskKind::AlignFilter);
+    assert_eq!(step2.report.run.parent_reports.len(), 1);
+    assert_eq!(step2.report.run.parent_reports[0].kind, TaskKind::AlignFilter);
 
     // Export workflow from step2 report chain and rerun it.
     let step2_report_path = step2_dir.join("concat_report.json");
+    assert_eq!(step2.path, step2_report_path);
     let recipe =
         WorkflowRecipe::from_report_chain(&step2_report_path, Some("filter-and-concat")).unwrap();
     assert_eq!(recipe.steps.len(), 2);
@@ -466,7 +467,7 @@ fn test_sequence_id_rerun() {
         },
     )
     .unwrap();
-    assert_eq!(report1.outputs.files.len(), rerun.outputs.files.len());
+    assert_eq!(report1.report.outputs.files.len(), rerun.outputs.files.len());
 }
 
 #[test]
@@ -521,7 +522,7 @@ fn test_sequence_rename_id_map_rerun() {
         },
     )
     .unwrap();
-    assert_eq!(report1.outputs.files.len(), rerun.outputs.files.len());
+    assert_eq!(report1.report.outputs.files.len(), rerun.outputs.files.len());
 }
 
 /// Record filter -> concat on `tests/files/gappy` and export it as a workflow.

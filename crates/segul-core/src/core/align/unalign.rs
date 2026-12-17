@@ -42,7 +42,7 @@ use crate::{
         utils,
     },
     report::{
-        DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path,
+        DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path,
         spec::{AlignUnalignParams, TaskKind, canonical},
         stats::TaskCounts,
     },
@@ -113,7 +113,7 @@ impl<'a> UnalignAlignment<'a> {
     }
 
     /// Unalign sequences and write a unified `report.json`.
-    pub fn unalign_with_report(&self) -> anyhow::Result<RunReport> {
+    pub fn unalign_with_report(&self) -> anyhow::Result<WrittenReport> {
         if self.output_fmt != &OutputFmt::Fasta && self.output_fmt != &OutputFmt::FastaInt {
             anyhow::bail!(
                 "Unalign feature only supports fasta or fasta-int output format. Output format provided: {}",
@@ -153,7 +153,7 @@ impl<'a> UnalignAlignment<'a> {
                 written.into_iter().map(|p| ("sequences", p)),
             )
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn get_unalign(&self, input: &Path) -> (SeqMatrix, Header) {

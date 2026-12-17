@@ -40,7 +40,7 @@ use crate::{
         maf::{MafParagraph, MafReader},
     },
     report::{
-        DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path,
+        DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path,
         spec::{MafConvertParams, TaskKind, canonical},
         stats::MafConvertStats,
     },
@@ -285,7 +285,7 @@ impl<'a> MafConverter<'a> {
     }
 
     /// Convert MAF files and write a unified `report.json`.
-    pub fn convert_with_report(&self, auxiliary: &[(String, PathBuf)]) -> Result<RunReport> {
+    pub fn convert_with_report(&self, auxiliary: &[(String, PathBuf)]) -> Result<WrittenReport> {
         let mut input_files = self.input_files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut input_files);
         let resolver = SpeciesResolver::new(self.naming, self.filter.species.as_deref());
@@ -347,7 +347,7 @@ impl<'a> MafConverter<'a> {
         builder
             .outputs(self.output_dir, output_pairs)
             .statistics(&stats)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn convert_regions(

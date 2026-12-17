@@ -11,7 +11,7 @@ use crate::helper::types::{DataType, GeneticCodes, Header, InputFmt, OutputFmt, 
 use crate::helper::{files, utils};
 use crate::report::spec::{SequenceTranslateParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for SequenceTranslation<'_> {}
@@ -52,7 +52,7 @@ impl<'a> SequenceTranslation<'a> {
         files: &[PathBuf],
         frame: usize,
         output: &Path,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = SequenceTranslateParams {
@@ -79,7 +79,7 @@ impl<'a> SequenceTranslation<'a> {
         builder
             .outputs(output, written.into_iter().map(|p| ("sequences", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Translate sequences with automatic frame detection and write `report.json`.
@@ -87,7 +87,7 @@ impl<'a> SequenceTranslation<'a> {
         &self,
         files: &[PathBuf],
         output: &Path,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = SequenceTranslateParams {
@@ -114,7 +114,7 @@ impl<'a> SequenceTranslation<'a> {
         builder
             .outputs(output, written.into_iter().map(|p| ("sequences", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     pub fn translate(&self, files: &[PathBuf], frame: usize, output: &Path) {

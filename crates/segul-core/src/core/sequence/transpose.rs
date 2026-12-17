@@ -16,7 +16,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, SeqMatrix};
 use crate::helper::utils;
 use crate::report::spec::{SequenceTransposeParams, TaskKind, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::sequences::SeqWriter;
 
 impl OutputPrint for SequenceTranspose<'_> {}
@@ -61,7 +61,7 @@ impl<'a> SequenceTranspose<'a> {
     }
 
     /// Transpose sequences into per-sample files and write `report.json`.
-    pub fn transpose_with_report(&self, files: &[PathBuf]) -> anyhow::Result<RunReport> {
+    pub fn transpose_with_report(&self, files: &[PathBuf]) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = SequenceTransposeParams {
@@ -88,7 +88,7 @@ impl<'a> SequenceTranspose<'a> {
                 written.into_iter().map(|p| ("sequences", p)),
             )
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Transpose sequences from locus alignments into per-sample files.

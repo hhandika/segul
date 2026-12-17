@@ -31,7 +31,7 @@ use crate::helper::utils;
 use crate::parser::tree::{ParseOptions, Tree, TreeFmt, TreeOutputFmt, TreeReader};
 use crate::report::spec::{TaskKind, TreeRenameParams, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::tree::{TreeWriteOptions, TreeWriter};
 
 /// A text or regex rule to rename tips, like sequence ID renaming.
@@ -254,7 +254,7 @@ impl<'a> TreeRenaming<'a> {
         files: &[PathBuf],
         dry_run: bool,
         auxiliary: &[(String, PathBuf)],
-    ) -> Result<RunReport> {
+    ) -> Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let snapshot = DirSnapshot::capture(self.output_dir);
@@ -279,7 +279,7 @@ impl<'a> TreeRenaming<'a> {
         builder
             .outputs(self.output_dir, written.into_iter().map(|p| ("tree", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// List tip renames across `files` without writing trees. Returns the

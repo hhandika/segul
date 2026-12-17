@@ -12,7 +12,7 @@ use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, PartitionFmt};
 use crate::helper::{files, utils};
 use crate::report::spec::{AlignConcatParams, TaskKind, canonical};
 use crate::report::stats::ConcatStats;
-use crate::report::{ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::{partition::PartWriter, sequences::SeqWriter};
 
 pub struct AlignmentConcatenation<'a> {
@@ -67,7 +67,7 @@ impl<'a> AlignmentConcatenation<'a> {
         files: &mut [PathBuf],
         datatype: &DataType,
         prefix_name: Option<&str>,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         alphanumeric_sort::sort_path_slice(files);
         let prefix_label = prefix_name.map(str::to_string).or_else(|| {
             if self.output_prefix != self.output_dir {
@@ -125,7 +125,7 @@ impl<'a> AlignmentConcatenation<'a> {
         builder
             .outputs(self.output_dir, out_files)
             .statistics(&stats)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn construct_part_fpath(&mut self, output_path: &Path) -> PathBuf {

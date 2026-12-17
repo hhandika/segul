@@ -27,7 +27,7 @@ use crate::parser::nexus::Nexus;
 use crate::parser::phylip::Phylip;
 use crate::report::spec::{AlignFilterCriterion, AlignFilterParams, TaskKind};
 use crate::report::stats::FilterStats;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::stats::sequence;
 
 pub enum FilteringParameters {
@@ -121,7 +121,7 @@ impl<'a> AlignmentFiltering<'a> {
         &mut self,
         mut report_params: AlignFilterParams,
         auxiliary: &[(String, PathBuf)],
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = self.files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let snapshot = DirSnapshot::capture(self.output);
@@ -195,7 +195,7 @@ impl<'a> AlignmentFiltering<'a> {
             .parameters(&report_params)?
             .outputs(self.output, output_pairs)
             .statistics(&stats)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     /// Set the concatenation parameters. The resulting alignment will be concatenated.

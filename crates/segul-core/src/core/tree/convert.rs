@@ -10,7 +10,7 @@ use crate::helper::utils;
 use crate::parser::tree::{ParseOptions, TreeFmt, TreeOutputFmt, TreeReader};
 use crate::report::spec::{TaskKind, TreeConvertParams, canonical};
 use crate::report::stats::TaskCounts;
-use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
+use crate::report::{DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path};
 use crate::writer::tree::{TreeWriteOptions, TreeWriter};
 
 /// Convert phylogenetic tree files between supported tree formats.
@@ -79,7 +79,7 @@ impl<'a> TreeConversion<'a> {
         &self,
         files: &[PathBuf],
         output: &Path,
-    ) -> anyhow::Result<RunReport> {
+    ) -> anyhow::Result<WrittenReport> {
         let mut sorted = files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted);
         let params = TreeConvertParams {
@@ -117,7 +117,7 @@ impl<'a> TreeConversion<'a> {
         builder
             .outputs(output, written.into_iter().map(|p| ("tree", p)))
             .statistics(&counts)?
-            .write_to(&report_file)
+            .write_report(&report_file)
     }
 
     fn convert_single(&self, input: &Path, output_dir: &Path) -> anyhow::Result<usize> {
