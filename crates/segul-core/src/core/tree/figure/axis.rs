@@ -130,9 +130,16 @@ impl<'a> Layout<'a> {
 
     // Typst name and key cells of one legend row.
     pub(super) fn legend_cells(&self, entry: &TreeLegendEntry, size: f64) -> (String, Vec<String>) {
+        let (bold, italic) = self
+            .style
+            .legend
+            .as_ref()
+            .map_or((false, false), |l| (l.bold, l.italic));
+        let weight = if bold { ", weight: \"bold\"" } else { "" };
+        let slant = if italic { ", style: \"italic\"" } else { "" };
         let text = |value: &str, color: Rgb| {
             format!(
-                "text(size: {}pt, fill: {}, {})",
+                "text(size: {}pt{weight}{slant}, fill: {}, {})",
                 markup::num(size),
                 markup::rgb(color),
                 markup::string(value)

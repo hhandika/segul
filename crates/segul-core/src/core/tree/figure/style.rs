@@ -89,6 +89,10 @@ pub struct TreeLegend {
     pub names: TreeLegendNames,
     /// Text size in points.
     pub size_pt: f64,
+    /// Names and values in bold; the title is always bold.
+    pub bold: bool,
+    /// Names and values in italic.
+    pub italic: bool,
 }
 
 impl Default for TreeLegend {
@@ -101,6 +105,8 @@ impl Default for TreeLegend {
             is_row: false,
             names: TreeLegendNames::First,
             size_pt: 7.0,
+            bold: false,
+            italic: false,
         }
     }
 }

@@ -3,7 +3,7 @@
 use segul_plot::color::Rgb;
 
 use crate::core::tree::recipe::{
-    CladeBoxReach, CladeLabelAlign, CladeMark, CladeMarkAlign, CladeMarkKind,
+    CladeBoxReach, CladeLabelAlign, CladeLabelStyle, CladeMark, CladeMarkAlign, CladeMarkKind,
 };
 use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
 use crate::parser::tree::NodeId;
@@ -142,6 +142,8 @@ pub struct SceneCladeBar {
     /// Column counted outward from the tip names, so nested or overlapping
     /// clades get bars side by side.
     pub column: usize,
+    /// Text size and style, and bar width.
+    pub style: CladeLabelStyle,
 }
 
 /// A [`CladeMark`] placed on the rows of a [`TreeView`].
@@ -365,6 +367,7 @@ impl TreeScene {
                     text,
                     align,
                     align_to,
+                    style,
                 } => self.clade_bars.push(SceneCladeBar {
                     top_y: place.top_y,
                     bottom_y: place.bottom_y,
@@ -373,6 +376,7 @@ impl TreeScene {
                     align_to: *align_to,
                     color: mark.color,
                     column: place.column,
+                    style: *style,
                 }),
                 CladeMarkKind::Branches => {
                     let nodes: ahash::AHashSet<NodeId> = place.nodes.iter().copied().collect();

@@ -367,15 +367,31 @@ fn text_width(text: &str, size_pt: f64) -> f64 {
     text.chars().count() as f64 * size_pt * CHAR_SHARE
 }
 
-/// Line width of clade bars.
 /// Corner radius of a `width` by `height` box rounded by `percent` of half
 /// its shorter side.
 pub fn clade_box_radius(width: f64, height: f64, percent: u8) -> f64 {
     width.min(height) * 0.5 * f64::from(percent.min(100)) / 100.0
 }
 
-fn clade_bar_stroke(style: &TreeFigureStyle) -> f64 {
-    (style.branch_width_pt * 2.0).max(1.5)
+// Line width of a clade bar: twice the branches, at least 1.5 pt, scaled by
+// the bar's own width.
+fn clade_bar_stroke(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
+    (style.branch_width_pt * 2.0).max(1.5) * bar.style.bar_scale()
+}
+
+// Text size of a clade bar's label, scaled from the tip names.
+fn clade_label_size(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
+    style.tip_size_pt * bar.style.text_scale()
+}
+
+// Room a clade bar's label takes after the bar, with its gap; bold text
+// runs a little wider.
+fn clade_label_width(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
+    if bar.label.is_empty() {
+        return 0.0;
+    }
+    let bold = if bar.style.bold { 1.1 } else { 1.0 };
+    LABEL_GAP + text_width(&bar.label, clade_label_size(style, bar)) * bold + 2.0
 }
 
 pub(super) fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
@@ -420,7 +436,9 @@ mod test {
     use super::draw::merge_spans;
     use super::*;
     use crate::core::tree::recipe::CladeMarkAlign;
-    use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMark, CladeMarkKind};
+    use crate::core::tree::recipe::{
+        CladeBoxReach, CladeLabelAlign, CladeLabelStyle, CladeMark, CladeMarkKind,
+    };
     use crate::core::tree::view::{TreeScale, TreeView};
     use crate::parser::tree::parse_tree_str;
     use segul_plot::color::Theme;
@@ -717,6 +735,7 @@ mod test {
             text: text.to_string(),
             align: CladeLabelAlign::Center,
             align_to: CladeMarkAlign::Clade,
+            style: CladeLabelStyle::default(),
         }
     }
 
@@ -814,6 +833,7 @@ mod test {
                     text: "Clade X".to_string(),
                     align,
                     align_to: CladeMarkAlign::Clade,
+                    style: CladeLabelStyle::default(),
                 },
             )]);
             let source = TreeFigure::new(&scene, &style).to_typst();
@@ -832,6 +852,43 @@ mod test {
             label_y(CladeLabelAlign::Bottom),
         );
         assert!(top < center && center < bottom);
+    }
+
+    #[test]
+    fn test_label_style() {
+        let styled = |style: CladeLabelStyle| {
+            let scene = marked(&[mark(&["A", "B", "C"], label("Clade X")).with_label_style(style)]);
+            let figure_style = TreeFigureStyle::default();
+            let layout = Layout::new(&scene, &figure_style);
+            let source = TreeFigure::new(&scene, &figure_style).to_typst();
+            (
+                source,
+                layout.width,
+                layout::clade_bar_widths(&scene, &figure_style)[0],
+            )
+        };
+        let (plain, plain_width, plain_column) = styled(CladeLabelStyle::default());
+        let (big, big_width, big_column) = styled(CladeLabelStyle {
+            text_size: 200,
+            bold: true,
+            italic: true,
+            bar_width: 300,
+        });
+        let line = |source: &str| {
+            source
+                .lines()
+                .find(|l| l.contains("\"Clade X\""))
+                .unwrap()
+                .to_string()
+        };
+        assert!(!line(&plain).contains("weight"));
+        assert!(line(&big).contains("weight: \"bold\""));
+        assert!(line(&big).contains("style: \"italic\""));
+        let size = TreeFigureStyle::default().tip_size_pt;
+        assert!(line(&big).contains(&format!("size: {}pt", markup::num(size * 2.0))));
+        // Larger text and a wider bar take more room.
+        assert!(big_column > plain_column);
+        assert!(big_width >= plain_width);
     }
 
     // Tips at unequal depths: the short-branch tip has the longest name.
@@ -860,6 +917,7 @@ mod test {
             text: text.to_string(),
             align: CladeLabelAlign::Center,
             align_to,
+            style: CladeLabelStyle::default(),
         }
     }
 
@@ -1036,6 +1094,36 @@ mod test {
             TreeFigure::new(&scene, &style).size_pt(),
             TreeFigure::new(&scene, &TreeFigureStyle::default()).size_pt()
         );
+    }
+
+    #[test]
+    fn test_legend_text_style() {
+        let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
+        let source = |bold: bool, italic: bool| {
+            let style = TreeFigureStyle {
+                legend: Some(TreeLegend {
+                    bold,
+                    italic,
+                    ..legend()
+                }),
+                ..TreeFigureStyle::default()
+            };
+            TreeFigure::new(&scene, &style).to_typst()
+        };
+        let line = |source: String| {
+            source
+                .lines()
+                .find(|l| l.contains("\"UFboot\""))
+                .unwrap()
+                .to_string()
+        };
+        let plain = line(source(false, false));
+        assert!(!plain.contains("style: \"italic\""));
+        // Only the title is bold in a plain legend.
+        assert_eq!(plain.matches("weight: \"bold\"").count(), 1);
+        let styled = line(source(true, true));
+        assert!(styled.contains("style: \"italic\""));
+        assert!(styled.matches("weight: \"bold\"").count() > 1);
     }
 
     #[test]

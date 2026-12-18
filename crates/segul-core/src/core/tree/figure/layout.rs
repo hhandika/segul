@@ -7,7 +7,8 @@ use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 
 use super::{
     AXIS_AREA, CHAR_SHARE, CLADE_BAR_GAP, LABEL_GAP, Layout, MIN_SHOWN_TEXT, MIN_TREE_WIDTH,
-    TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke, text_width, tip_display,
+    TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke, clade_label_width, text_width,
+    tip_display,
 };
 use crate::core::tree::recipe::CladeMarkAlign;
 
@@ -83,19 +84,11 @@ impl<'a> Layout<'a> {
         };
         layout.names_end = layout.name_end(f64::NEG_INFINITY, f64::INFINITY);
         layout.bar_xs = layout.place_bars(&bar_widths);
-        let stroke = clade_bar_stroke(style);
         let bars_right = scene
             .clade_bars
             .iter()
             .zip(&layout.bar_xs)
-            .map(|(bar, x)| {
-                let label = if bar.label.is_empty() {
-                    0.0
-                } else {
-                    LABEL_GAP + text_width(&bar.label, style.tip_size_pt) + 2.0
-                };
-                x + stroke + label
-            })
+            .map(|(bar, x)| x + clade_bar_stroke(style, bar) + clade_label_width(style, bar))
             .fold(f64::NEG_INFINITY, f64::max);
         // Fitted figures end at the content; set widths never shrink.
         let content = layout
@@ -304,22 +297,17 @@ impl<'a> Layout<'a> {
 /// label.
 pub(super) fn clade_bar_widths(scene: &TreeScene, style: &TreeFigureStyle) -> Vec<f64> {
     let mut widths: Vec<f64> = Vec::new();
-    let stroke = clade_bar_stroke(style);
     for bar in &scene.clade_bars {
         if widths.len() <= bar.column {
             widths.resize(bar.column + 1, 0.0);
         }
-        let label = if bar.label.is_empty() {
-            0.0
-        } else {
-            LABEL_GAP + text_width(&bar.label, style.tip_size_pt) + 2.0
-        };
-        let w = CLADE_BAR_GAP + stroke + label;
+        let w = CLADE_BAR_GAP + clade_bar_stroke(style, bar) + clade_label_width(style, bar);
         widths[bar.column] = widths[bar.column].max(w);
     }
-    // Empty columns, if any, still keep the gap.
+    // Empty columns, if any, still keep the gap and a usual bar.
+    let usual = (style.branch_width_pt * 2.0).max(1.5);
     for w in &mut widths {
-        *w = w.max(CLADE_BAR_GAP + stroke);
+        *w = w.max(CLADE_BAR_GAP + usual);
     }
     widths
 }

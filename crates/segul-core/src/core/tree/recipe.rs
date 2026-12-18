@@ -191,7 +191,59 @@ pub enum CladeMarkKind {
         align: CladeLabelAlign,
         #[serde(default)]
         align_to: CladeMarkAlign,
+        /// Text size and style, and bar width.
+        #[serde(default, skip_serializing_if = "CladeLabelStyle::is_default")]
+        style: CladeLabelStyle,
     },
+}
+
+/// How a clade label's text and bar look, relative to the tip names and
+/// the usual bar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CladeLabelStyle {
+    /// Text size in percent of the tip names.
+    pub text_size: u16,
+    pub bold: bool,
+    pub italic: bool,
+    /// Bar width in percent of the usual bar.
+    pub bar_width: u16,
+}
+
+impl Default for CladeLabelStyle {
+    fn default() -> Self {
+        Self {
+            text_size: 100,
+            bold: false,
+            italic: false,
+            bar_width: 100,
+        }
+    }
+}
+
+impl CladeLabelStyle {
+    /// Smallest and largest percent of a size.
+    pub const SIZE_RANGE: (u16, u16) = (25, 400);
+
+    /// Whether the style is the usual one, so recipes can leave it out.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Text size as a multiple of the tip names.
+    pub fn text_scale(&self) -> f64 {
+        Self::scale(self.text_size)
+    }
+
+    /// Bar width as a multiple of the usual bar.
+    pub fn bar_scale(&self) -> f64 {
+        Self::scale(self.bar_width)
+    }
+
+    fn scale(percent: u16) -> f64 {
+        let (lo, hi) = Self::SIZE_RANGE;
+        f64::from(percent.clamp(lo, hi)) / 100.0
+    }
 }
 
 /// Which tip names a clade bar, or a box past the names, lines up after.
@@ -269,9 +321,19 @@ impl CladeMark {
                 text,
                 align,
                 align_to,
+                style: CladeLabelStyle::default(),
             },
             color,
         }
+    }
+
+    /// The mark with its label drawn in `style`; other marks are kept as
+    /// they are.
+    pub fn with_label_style(mut self, style: CladeLabelStyle) -> Self {
+        if let CladeMarkKind::Label { style: current, .. } = &mut self.kind {
+            *current = style;
+        }
+        self
     }
 
     /// The node of the marked clade in the tree `view` shows, or none when
@@ -533,6 +595,7 @@ mod test {
                 text: "Clade A".to_string(),
                 align: CladeLabelAlign::Top,
                 align_to: CladeMarkAlign::Tree,
+                style: CladeLabelStyle::default(),
             },
             color: Rgb::new(0, 0, 0),
         };
@@ -553,8 +616,27 @@ mod test {
                 text: "X".to_string(),
                 align: CladeLabelAlign::Center,
                 align_to: CladeMarkAlign::Clade,
+                style: CladeLabelStyle::default(),
             }
         );
+        // The usual style is left out of recipes; others round-trip.
+        assert!(!json.contains("\"style\""));
+        let styled = mark.clone().with_label_style(CladeLabelStyle {
+            text_size: 150,
+            bold: true,
+            italic: true,
+            bar_width: 200,
+        });
+        let json = serde_json::to_string(&styled).unwrap();
+        assert!(json.contains("\"text_size\":150"));
+        assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), styled);
+        // Sizes stay in range.
+        let tiny = CladeLabelStyle {
+            text_size: 1,
+            bar_width: 9000,
+            ..CladeLabelStyle::default()
+        };
+        assert_eq!((tiny.text_scale(), tiny.bar_scale()), (0.25, 4.0));
         let old: CladeMark =
             serde_json::from_str(r#"{"tips":["A"],"kind":"box","color":{"r":0,"g":0,"b":0}}"#)
                 .unwrap();

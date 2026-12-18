@@ -9,7 +9,7 @@ use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 use super::scene::LabelSpan;
 use super::{
     CHAR_SHARE, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE, clade_bar_stroke,
-    clade_box_radius, text_width, tip_display,
+    clade_box_radius, clade_label_size, clade_label_width, tip_display,
 };
 use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign};
 
@@ -93,10 +93,9 @@ impl<'a> Layout<'a> {
 
     pub(super) fn emit_clade_bars(&self, out: &mut String) {
         let row = self.style.row_pt;
-        let stroke = clade_bar_stroke(self.style);
-        let size = self.style.tip_size_pt;
-        let shows_text = self.shows_text(size);
         for (bar, &x) in self.scene.clade_bars.iter().zip(&self.bar_xs) {
+            let stroke = clade_bar_stroke(self.style, bar);
+            let size = clade_label_size(self.style, bar);
             // Inset from the row edges so bars of adjacent clades stay apart.
             let top = self.py(bar.top_y) - row * 0.4;
             let bottom = self.py(bar.bottom_y) + row * 0.4;
@@ -109,7 +108,7 @@ impl<'a> Layout<'a> {
                 markup::num(bottom - top),
                 markup::rgb(bar.color)
             );
-            if !shows_text || bar.label.is_empty() {
+            if !self.shows_text(size) || bar.label.is_empty() {
                 continue;
             }
             let h = row.max(size * 1.2);
@@ -122,14 +121,14 @@ impl<'a> Layout<'a> {
                 out,
                 x + stroke + LABEL_GAP,
                 y,
-                text_width(&bar.label, size) + 2.0,
+                clade_label_width(self.style, bar) - LABEL_GAP,
                 h,
                 &bar.label,
                 TextStyle {
                     size_pt: size,
                     color: self.tokens.text,
-                    bold: false,
-                    italic: false,
+                    bold: bar.style.bold,
+                    italic: bar.style.italic,
                     align: TextAlign::Left,
                 },
             );
