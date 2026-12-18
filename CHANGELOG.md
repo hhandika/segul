@@ -9,41 +9,37 @@ New Features:
 - Interactive terminal MAF alignment viewer.
 - Alignment viewer updates: partition navigation, live DNA translation, interactive editing with undo/redo, and overview graphs.
 - Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
-- Reproducible JSON reports across all tasks, with optional file checksums, analysis replay, batch workflow runs, and Methods text export.
+- Reports for every task that record how to rerun it, with optional file checksums, reruns from a report, batch runs, and ready-to-use Methods text.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
 - Contig summary JSON reports and expanded CSV statistics.
 - Support for combined summaries and plots in per-locus alignment summaries.
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
-- Local MCP server for running SEGUL tasks from AI assistants.
+- Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
+- Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
 
 Performance:
 
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
-- Faster sequence ID mapping by reading IDs without loading full sequences.
+- Faster sequence ID mapping.
 
 Breaking Changes:
 
 - Standardize alignment summary CSV column names and write per-locus tables to a subfolder.
 - Default read summaries to complete mode, rename the previous default mode to basic, and rename the summary CSV output.
-- Preserve strided codon ranges and subset names when parsing partitions.
-- Return the report path with the report from the library's `*_with_report` task functions, as a `WrittenReport` with `path` and `report` fields.
+- Keep codon ranges and subset names as written when reading partitions.
+- Library tasks that write a report now also return where the report was saved.
 
 Bug Fixes:
 
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.
-- Fix read summary quality score rounding, compressed FASTQ sample naming, and non-ACGTN base counts.
-- Fix contig summary handling of empty files, single-contig length SD, and chart labels.
+- Fix read summary quality score rounding, compressed FASTQ sample naming, and counts of bases other than A, C, G, T, and N.
+- Fix contig summaries of empty files, the length standard deviation of single contigs, and chart labels.
 - Fix automatic reading frame detection for sequences ending in a stop codon.
-- Fix alignment splitting order and bounds checking for merged and strided partitions.
-- Return an error naming the file, instead of crashing, when the library writes an output file that already exists, such as a rerun into the same folder and prefix.
-- Never replace existing output files from any task. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now return the same error as other outputs instead of overwriting. Reports and plots are still rewritten in place.
-- Return an error instead of logging and continuing when alignment distance fails to write a per-locus matrix.
-
-Other Changes:
-
-- Add a Windows PowerShell installer.
-- Remove bundled GPU support from the CLI to halve the binary size.
+- Fix alignment splitting order and range checks for merged and strided partitions.
+- Stop with an error naming the file, instead of crashing, when an output file already exists, such as when rerunning into the same folder and prefix.
+- Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.
+- Stop with an error when alignment distance cannot save a per-locus matrix, instead of carrying on.
 
 ## v0.25.0 - 2026-11-09
 
