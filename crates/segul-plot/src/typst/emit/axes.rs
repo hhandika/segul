@@ -7,7 +7,7 @@ use super::LayoutBox;
 use crate::color::Rgb;
 use crate::color::ui::ChartTokens;
 use crate::layout::{format_tick, nice_ticks, rotate_labels, truncate_label};
-use crate::spec::PlotSpec;
+use crate::spec::{LegendPosition, PlotSpec};
 use crate::typst::markup::{
     hline as emit_hline, num as fmt, rgb as typst_rgb, rgba as typst_rgba, string as typst_str,
     vline as emit_vline,
@@ -216,6 +216,7 @@ pub(super) fn emit_legend(
     out: &mut String,
     layout: &LayoutBox,
     entries: &[(String, Rgb, Rgb)],
+    position: LegendPosition,
     tokens: &ChartTokens,
 ) {
     let max_chars = entries
@@ -231,8 +232,17 @@ pub(super) fn emit_legend(
     let text_w = max_chars as f64 * layout.label_pt * 0.58 + 8.0 * layout.scale;
     let box_w = (pad * 2.0 + swatch_w + 6.0 * layout.scale + text_w).min(layout.plot_w() * 0.65);
     let box_h = pad * 2.0 + entries.len() as f64 * row_h;
-    let lx = (layout.plot_right - box_w - 6.0 * layout.scale).max(layout.plot_left + 4.0);
-    let ly = layout.plot_top + 6.0 * layout.scale;
+    let inset = 6.0 * layout.scale;
+    let lx = if position.is_left() {
+        layout.plot_left + inset
+    } else {
+        (layout.plot_right - box_w - inset).max(layout.plot_left + 4.0)
+    };
+    let ly = if position.is_top() {
+        layout.plot_top + inset
+    } else {
+        (layout.plot_bottom - box_h - inset).max(layout.plot_top)
+    };
     let stroke_pt = 0.75 * layout.scale;
 
     let _ = writeln!(

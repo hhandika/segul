@@ -15,7 +15,7 @@ use crate::layout::{
     MAX_LABEL_CHARS, PX_TO_PT, X_LABEL_AREA, Y_LABEL_AREA, format_tick, padded_range,
     truncate_label, x_label_area, y_axis_range,
 };
-use crate::spec::{ChartKind, PlotSpec};
+use crate::spec::{ChartKind, LegendPosition, PlotSpec};
 use crate::typst::markup::{
     hline as emit_hline, num as fmt, rgb as typst_rgb, rgba as typst_rgba, vline as emit_vline,
 };
@@ -272,7 +272,7 @@ pub(super) fn emit_bars(
         }
     }
 
-    if n_series > 1 {
+    if n_series > 1 && spec.legend != LegendPosition::Hidden {
         let entries: Vec<(String, Rgb, Rgb)> = spec
             .series
             .iter()
@@ -280,7 +280,7 @@ pub(super) fn emit_bars(
             .zip(lines)
             .map(|((s, fill), line)| (s.name.clone(), fill, line))
             .collect();
-        emit_legend(out, &layout, &entries, tokens);
+        emit_legend(out, &layout, &entries, spec.legend, tokens);
     }
 }
 

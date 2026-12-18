@@ -37,7 +37,7 @@ use crate::layout::{
     padded_range, rotate_labels, truncate_label, x_label_area, y_axis_range,
 };
 #[cfg(feature = "render")]
-use crate::spec::ChartKind;
+use crate::spec::{ChartKind, LegendPosition};
 use crate::spec::{PlotBackend, PlotFormat, PlotSpec};
 use crate::typst::{TypstExporter, TypstOptions};
 
@@ -356,10 +356,10 @@ impl<'a> PlotRenderer<'a> {
                     + Rectangle::new(corners, line.stroke_width(1))
             });
         }
-        if spec.series.len() > 1 {
+        if spec.series.len() > 1 && spec.legend != LegendPosition::Hidden {
             chart
                 .configure_series_labels()
-                .position(SeriesLabelPosition::UpperRight)
+                .position(series_label_position(spec.legend))
                 .background_style(self.chrome.legend.mix(0.85))
                 .border_style(self.chrome.axis.mix(0.4))
                 .label_font((FONT, LABEL_SIZE))
@@ -449,10 +449,10 @@ impl<'a> PlotRenderer<'a> {
                         + Rectangle::new(corners, line.stroke_width(1))
                 });
         }
-        if n_series > 1 {
+        if n_series > 1 && spec.legend != LegendPosition::Hidden {
             chart
                 .configure_series_labels()
-                .position(SeriesLabelPosition::UpperRight)
+                .position(series_label_position(spec.legend))
                 .background_style(self.chrome.legend.mix(0.85))
                 .border_style(self.chrome.axis.mix(0.4))
                 .label_font((FONT, LABEL_SIZE))
@@ -923,6 +923,17 @@ fn to_png(tree: &usvg::Tree, scale: f32) -> Result<Vec<u8>> {
         &mut pixmap.as_mut(),
     );
     pixmap.encode_png().context("Failed encoding PNG")
+}
+
+// Plotters' corner for a legend position. Hidden legends are not drawn.
+#[cfg(feature = "render")]
+fn series_label_position(position: LegendPosition) -> SeriesLabelPosition {
+    match position {
+        LegendPosition::TopLeft => SeriesLabelPosition::UpperLeft,
+        LegendPosition::BottomLeft => SeriesLabelPosition::LowerLeft,
+        LegendPosition::BottomRight => SeriesLabelPosition::LowerRight,
+        LegendPosition::TopRight | LegendPosition::Hidden => SeriesLabelPosition::UpperRight,
+    }
 }
 
 #[cfg(all(feature = "render", feature = "pdf"))]

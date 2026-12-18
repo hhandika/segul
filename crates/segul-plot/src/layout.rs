@@ -55,10 +55,10 @@ pub(crate) fn padded_range(values: &[f64], from_zero: bool) -> Range<f64> {
 }
 
 /// The y axis range of a chart: the padded `data` range with the spec's
-/// fixed ends, plus room for the legend unless the top end is fixed.
+/// fixed ends, plus room for a top legend unless the top end is fixed.
 pub(crate) fn y_axis_range(spec: &PlotSpec, data: Range<f64>) -> Range<f64> {
     let range = spec.y_bounds(data);
-    if spec.y_max.is_some_and(|max| range.end == max) {
+    if !spec.legend.is_top() || spec.y_max.is_some_and(|max| range.end == max) {
         range
     } else {
         legend_headroom(range, spec.series.len(), spec.style.height)

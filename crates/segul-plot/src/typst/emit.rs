@@ -8,7 +8,7 @@ use crate::layout::{
     AXIS_TITLE_SIZE, LABEL_SIZE, PX_TO_PT, TITLE_AREA, TITLE_SIZE, X_LABEL_AREA, Y_LABEL_AREA,
     padded_range, y_axis_range,
 };
-use crate::spec::{ChartKind, PlotSpec};
+use crate::spec::{ChartKind, LegendPosition, PlotSpec};
 use crate::typst::markup::{
     SYSTEM_FONTS as SYSTEM_FONT_LIST, num as fmt, rgb as typst_rgb, rgba as typst_rgba,
     string as typst_str,
@@ -454,7 +454,7 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
         }
     }
 
-    if spec.series.len() > 1 {
+    if spec.series.len() > 1 && spec.legend != LegendPosition::Hidden {
         let entries: Vec<(String, Rgb, Rgb)> = spec
             .series
             .iter()
@@ -462,7 +462,7 @@ fn emit_xy(out: &mut String, spec: &PlotSpec, width_pt: f64, height_pt: f64, tok
             .zip(lines)
             .map(|((s, fill), line)| (s.name.clone(), fill, line))
             .collect();
-        emit_legend(out, &layout, &entries, tokens);
+        emit_legend(out, &layout, &entries, spec.legend, tokens);
     }
 }
 
@@ -534,6 +534,40 @@ mod test {
             .unwrap();
         assert!(!fragment.contains("#set page("));
         assert!(fragment.starts_with("block("));
+    }
+
+    // Offsets of the legend box, from the `#place` line that draws it.
+    fn legend_offset(spec: &PlotSpec) -> Option<(f64, f64)> {
+        let typ = TypstExporter::new(spec).to_typst().unwrap();
+        let line = typ.lines().find(|l| l.ends_with("radius: 2pt))"))?;
+        let value = |key: &str| -> f64 {
+            let start = line.find(key).unwrap() + key.len();
+            let end = start + line[start..].find("pt").unwrap();
+            line[start..end].parse().unwrap()
+        };
+        Some((value("dx: "), value("dy: ")))
+    }
+
+    #[test]
+    fn test_emit_legend_position() {
+        let mut spec = scatter();
+        let (right, top) = legend_offset(&spec).unwrap();
+        spec.legend = LegendPosition::BottomLeft;
+        let (left, bottom) = legend_offset(&spec).unwrap();
+        assert!(left < right);
+        assert!(bottom > top);
+        spec.legend = LegendPosition::Hidden;
+        assert!(legend_offset(&spec).is_none());
+    }
+
+    #[test]
+    fn test_legend_headroom_only_on_top() {
+        let mut spec = scatter();
+        let data = 0.0..10.0;
+        let top = crate::layout::y_axis_range(&spec, data.clone());
+        spec.legend = LegendPosition::BottomRight;
+        let bottom = crate::layout::y_axis_range(&spec, data);
+        assert!(top.end > bottom.end);
     }
 
     #[test]

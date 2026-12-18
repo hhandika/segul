@@ -21,6 +21,32 @@ pub const DEFAULT_HEIGHT: u32 = 600;
 /// Default PNG scale factor (2x for sharp output on high-density screens).
 pub const DEFAULT_PNG_SCALE: f32 = 2.0;
 
+/// Where a chart with several series draws its legend.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum LegendPosition {
+    /// Upper right corner of the plot, with room above the data.
+    #[default]
+    TopRight,
+    TopLeft,
+    BottomLeft,
+    BottomRight,
+    /// No legend.
+    Hidden,
+}
+
+impl LegendPosition {
+    /// Whether the legend sits in the top corners, above the data.
+    pub fn is_top(self) -> bool {
+        matches!(self, Self::TopRight | Self::TopLeft)
+    }
+
+    /// Whether the legend sits on the left side of the plot.
+    pub fn is_left(self) -> bool {
+        matches!(self, Self::TopLeft | Self::BottomLeft)
+    }
+}
+
 /// Supported chart kinds.
 ///
 /// How a kind reads the data in [`PlotSpec`]:
@@ -431,6 +457,9 @@ pub struct PlotSpec {
     /// Bands behind scatter, line, and bar charts.
     #[serde(default)]
     pub zones: Vec<YZone>,
+    /// Where the legend sits when there are several series.
+    #[serde(default)]
+    pub legend: LegendPosition,
 }
 
 impl PlotSpec {
@@ -449,6 +478,7 @@ impl PlotSpec {
             y_min: None,
             y_max: None,
             zones: Vec::new(),
+            legend: LegendPosition::default(),
         }
     }
 
