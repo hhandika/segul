@@ -912,8 +912,29 @@ mod test {
         };
         assert_eq!(bands(&source(false)), 0);
         assert_eq!(bands(&source(true)), 1);
-        // It fades out toward the tips.
-        assert!(source(true).contains("gradient.linear("));
+        // It fades out toward the tips and is as tall as the bar.
+        let shaded = source(true);
+        assert!(shaded.contains("gradient.linear("));
+        let extent = |line: &str| -> (String, String) {
+            let field = |key: &str| {
+                let start = line.find(key).expect("Failed finding field") + key.len();
+                line[start..]
+                    .split("pt")
+                    .next()
+                    .unwrap_or_default()
+                    .to_string()
+            };
+            (field("dy: "), field("height: "))
+        };
+        let band = shaded
+            .lines()
+            .find(|l| l.contains("gradient.linear("))
+            .expect("Failed finding the band");
+        let bar = shaded
+            .lines()
+            .find(|l| l.contains("rect(") && !l.contains("gradient") && !l.contains(&tint))
+            .expect("Failed finding the bar");
+        assert_eq!(extent(band), extent(bar));
     }
 
     // Tips at unequal depths: the short-branch tip has the longest name.

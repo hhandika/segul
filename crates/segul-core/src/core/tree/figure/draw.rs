@@ -13,6 +13,10 @@ use super::{
 };
 use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign};
 
+/// How far a clade bar, and its shaded band, reach past the centers of its
+/// first and last rows, in rows.
+const CLADE_BAR_REACH: f64 = 0.4;
+
 impl<'a> Layout<'a> {
     pub(super) fn emit_bars(&self, out: &mut String) {
         let color = self.bar_color();
@@ -72,9 +76,9 @@ impl<'a> Layout<'a> {
             // The band runs from the names to the bar, fading out toward the tips.
             let left = self.name_start(bar.top_y, bar.bottom_y) - pad;
             let right = x;
-            // Inset like the bar, so bands of neighboring groups stay apart.
-            let top = self.py(bar.top_y) - row * 0.45;
-            let bottom = self.py(bar.bottom_y) + row * 0.45;
+            // As tall as the bar, so bands of neighboring groups stay apart.
+            let top = self.py(bar.top_y) - row * CLADE_BAR_REACH;
+            let bottom = self.py(bar.bottom_y) + row * CLADE_BAR_REACH;
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, \
@@ -126,8 +130,8 @@ impl<'a> Layout<'a> {
             let stroke = clade_bar_stroke(self.style, bar);
             let size = clade_label_size(self.style, bar);
             // Inset from the row edges so bars of adjacent clades stay apart.
-            let top = self.py(bar.top_y) - row * 0.4;
-            let bottom = self.py(bar.bottom_y) + row * 0.4;
+            let top = self.py(bar.top_y) - row * CLADE_BAR_REACH;
+            let bottom = self.py(bar.bottom_y) + row * CLADE_BAR_REACH;
             let _ = writeln!(
                 out,
                 "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
