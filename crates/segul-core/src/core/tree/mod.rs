@@ -15,5 +15,6 @@ pub(crate) mod splits;
 pub mod summary;
 pub mod support;
 pub mod tanglegram;
+pub mod tip_group;
 pub mod tip_label;
 pub mod view;

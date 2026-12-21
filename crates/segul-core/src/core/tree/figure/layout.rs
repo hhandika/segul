@@ -144,6 +144,33 @@ impl<'a> Layout<'a> {
         }
     }
 
+    /// Where the first tip name on the rows from `top_y` to `bottom_y`
+    /// starts, or the tips themselves when names are hidden.
+    pub(super) fn name_start(&self, top_y: f64, bottom_y: f64) -> f64 {
+        let mut start = f64::INFINITY;
+        for tip in &self.scene.tips {
+            if tip.y < top_y || tip.y > bottom_y {
+                continue;
+            }
+            let x = self.px(tip.x);
+            let tip_start = if !self.style.show_tip_names {
+                x
+            } else if tip.folded_tips.is_some() {
+                x + tip.wedge_width(self.style.row_pt) + LABEL_GAP
+            } else if self.style.align_tips {
+                self.label_x
+            } else {
+                x + LABEL_GAP
+            };
+            start = start.min(tip_start);
+        }
+        if start.is_finite() {
+            start
+        } else {
+            self.left + self.tree_width
+        }
+    }
+
     // Left edge of each clade bar: after the names its alignment names,
     // pushed out past bars of lower columns on overlapping rows so bars
     // never cross, then past the lower columns themselves.

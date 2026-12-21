@@ -17,6 +17,7 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
+- Group neighboring tips that share the start of their names, such as a species, under one label, with an optional shaded band behind each group in tree figures.
 
 Performance:
 
@@ -29,6 +30,7 @@ Breaking Changes:
 - Default read summaries to complete mode, rename the previous default mode to basic, and rename the summary CSV output.
 - Keep codon ranges and subset names as written when reading partitions.
 - Library tasks that write a report now also return where the report was saved.
+- `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
 
 Bug Fixes:
 

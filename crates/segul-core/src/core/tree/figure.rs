@@ -290,6 +290,7 @@ impl<'a> Layout<'a> {
             self.emit_grid(&mut out);
         }
         self.emit_clade_boxes(&mut out);
+        self.emit_clade_shades(&mut out);
         self.emit_bars(&mut out);
         self.emit_branches(&mut out);
         self.emit_highlights(&mut out);
@@ -873,6 +874,7 @@ mod test {
             bold: true,
             italic: true,
             bar_width: 300,
+            shade: false,
         });
         let line = |source: &str| {
             source
@@ -889,6 +891,27 @@ mod test {
         // Larger text and a wider bar take more room.
         assert!(big_column > plain_column);
         assert!(big_width >= plain_width);
+    }
+
+    #[test]
+    fn test_label_shade() {
+        let source = |shade: bool| {
+            let style = CladeLabelStyle {
+                shade,
+                ..CladeLabelStyle::default()
+            };
+            let scene = marked(&[mark(&["A", "B"], label("AB")).with_label_style(style)]);
+            TreeFigure::new(&scene, &TreeFigureStyle::default()).to_typst()
+        };
+        // The band is the only rect with the box tint's alpha.
+        let tint = format!("{:02X}\")", (CLADE_BOX_OPACITY * 255.0).round() as u8);
+        let bands = |s: &str| {
+            s.lines()
+                .filter(|l| l.contains("rect(") && l.contains(&tint))
+                .count()
+        };
+        assert_eq!(bands(&source(false)), 0);
+        assert_eq!(bands(&source(true)), 1);
     }
 
     // Tips at unequal depths: the short-branch tip has the longest name.

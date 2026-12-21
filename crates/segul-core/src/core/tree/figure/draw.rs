@@ -60,6 +60,32 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // Bands behind shaded clade labels, from the tip names of their rows out
+    // past the label text.
+    pub(super) fn emit_clade_shades(&self, out: &mut String) {
+        let row = self.style.row_pt;
+        let pad = row * 0.25;
+        for (bar, &x) in self.scene.clade_bars.iter().zip(&self.bar_xs) {
+            if !bar.style.shade {
+                continue;
+            }
+            let left = self.name_start(bar.top_y, bar.bottom_y) - pad;
+            let right = x + clade_bar_stroke(self.style, bar) + clade_label_width(self.style, bar);
+            // Inset like the bar, so bands of neighboring groups stay apart.
+            let top = self.py(bar.top_y) - row * 0.45;
+            let bottom = self.py(bar.bottom_y) + row * 0.45;
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+                markup::num(left),
+                markup::num(top),
+                markup::num((right - left).max(0.0)),
+                markup::num(bottom - top),
+                markup::rgba(bar.color, CLADE_BOX_OPACITY)
+            );
+        }
+    }
+
     pub(super) fn highlight_width(&self) -> f64 {
         (self.style.branch_width_pt * 2.0).max(self.style.branch_width_pt + 0.75)
     }

@@ -208,6 +208,8 @@ pub struct CladeLabelStyle {
     pub italic: bool,
     /// Bar width in percent of the usual bar.
     pub bar_width: u16,
+    /// Shades the labeled rows from the tip names out to the label.
+    pub shade: bool,
 }
 
 impl Default for CladeLabelStyle {
@@ -217,6 +219,7 @@ impl Default for CladeLabelStyle {
             bold: false,
             italic: false,
             bar_width: 100,
+            shade: false,
         }
     }
 }
@@ -626,9 +629,11 @@ mod test {
             bold: true,
             italic: true,
             bar_width: 200,
+            shade: true,
         });
         let json = serde_json::to_string(&styled).unwrap();
         assert!(json.contains("\"text_size\":150"));
+        assert!(json.contains("\"shade\":true"));
         assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), styled);
         // Sizes stay in range.
         let tiny = CladeLabelStyle {
