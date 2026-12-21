@@ -17,7 +17,7 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
-- Group neighboring tips that share the start of their names, such as a species, under one label, with an optional shaded band behind each group in tree figures.
+- Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
 
 Performance:
 

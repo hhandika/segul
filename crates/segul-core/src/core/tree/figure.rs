@@ -912,6 +912,8 @@ mod test {
         };
         assert_eq!(bands(&source(false)), 0);
         assert_eq!(bands(&source(true)), 1);
+        // It fades out toward the tips.
+        assert!(source(true).contains("gradient.linear("));
     }
 
     // Tips at unequal depths: the short-branch tip has the longest name.

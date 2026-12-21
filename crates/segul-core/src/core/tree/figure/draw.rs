@@ -69,18 +69,21 @@ impl<'a> Layout<'a> {
             if !bar.style.shade {
                 continue;
             }
+            // The band runs from the names to the bar, fading out toward the tips.
             let left = self.name_start(bar.top_y, bar.bottom_y) - pad;
-            let right = x + clade_bar_stroke(self.style, bar) + clade_label_width(self.style, bar);
+            let right = x;
             // Inset like the bar, so bands of neighboring groups stay apart.
             let top = self.py(bar.top_y) - row * 0.45;
             let bottom = self.py(bar.bottom_y) + row * 0.45;
             let _ = writeln!(
                 out,
-                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, fill: {}, stroke: none))",
+                "#place(top + left, dx: {}pt, dy: {}pt, rect(width: {}pt, height: {}pt, \
+                 fill: gradient.linear({}, {}), stroke: none))",
                 markup::num(left),
                 markup::num(top),
                 markup::num((right - left).max(0.0)),
                 markup::num(bottom - top),
+                markup::rgba(bar.color, 0.0),
                 markup::rgba(bar.color, CLADE_BOX_OPACITY)
             );
         }
