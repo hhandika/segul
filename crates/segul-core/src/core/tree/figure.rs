@@ -46,6 +46,7 @@ mod draw;
 mod layout;
 mod scene;
 mod style;
+mod timescale;
 
 pub use scene::{
     CladePlacement, LabelSpan, SceneBar, SceneBranch, SceneCladeBar, SceneCladeBox, SceneConnector,
@@ -54,13 +55,17 @@ pub use scene::{
 };
 pub use style::{
     TreeAxisKind, TreeFigureStyle, TreeLegend, TreeLegendBackground, TreeLegendCorner,
-    TreeLegendEntry, TreeLegendNames, TreeScaleBarAlign,
+    TreeLegendEntry, TreeLegendNames, TreeScaleBarAlign, TreeTimescale,
 };
 
 /// Width of one character as a share of the font size, to size text boxes.
 const CHAR_SHARE: f64 = 0.6;
 /// Space between a tip and its label, in points.
 const LABEL_GAP: f64 = 3.0;
+/// Space between the tree and the axis, in points.
+const AXIS_GAP: f64 = 6.0;
+/// Average width a division's intervals need to be picked, in points.
+const TIMESCALE_MIN_BAND: f64 = 42.0;
 /// Height of the axis area below the tree, in points.
 const AXIS_AREA: f64 = 24.0;
 /// Target number of ruler ticks.
@@ -256,6 +261,8 @@ pub(super) struct Layout<'a> {
     names_end: f64,
     // Left edge of each clade bar, in the order of `scene.clade_bars`.
     bar_xs: Vec<f64>,
+    // Timescale rows, coarse to fine; empty without a timescale.
+    timescale: Vec<Vec<timescale::Cell<'a>>>,
     pub(super) width: f64,
     pub(super) height: f64,
     // Text drawn turned back, for a figure mirrored as a whole, so it
@@ -286,6 +293,7 @@ impl<'a> Layout<'a> {
         // Written straight into the block, unindented, so large trees keep
         // one copy of the source.
         self.emit_title(&mut out);
+        self.emit_timescale_shades(&mut out);
         if self.style.grid && self.style.axis == TreeAxisKind::Ruler {
             self.emit_grid(&mut out);
         }
@@ -299,6 +307,7 @@ impl<'a> Layout<'a> {
         self.emit_tips(&mut out);
         self.emit_clade_bars(&mut out);
         self.emit_axis(&mut out);
+        self.emit_timescale(&mut out);
         self.emit_legend(&mut out);
         out.push_str("]\n");
         out

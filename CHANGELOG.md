@@ -17,6 +17,7 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
+- Geologic timescale under dated trees in tree figures.
 - Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
 
 Performance:
@@ -31,9 +32,11 @@ Breaking Changes:
 - Keep codon ranges and subset names as written when reading partitions.
 - Library tasks that write a report now also return where the report was saved.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
+- `TreeFigureStyle` has a new `timescale` field; struct literals need it or `..TreeFigureStyle::default()`.
 
 Bug Fixes:
 
+- End the axis of tree figures at the tips when node bars reach past them.
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.
 - Fix read summary quality score rounding, compressed FASTQ sample naming, and counts of bases other than A, C, G, T, and N.
 - Fix contig summaries of empty files, the length standard deviation of single contigs, and chart labels.

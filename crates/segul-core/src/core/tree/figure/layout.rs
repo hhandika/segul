@@ -5,10 +5,11 @@ use std::fmt::Write as _;
 use segul_plot::color::ui::ChartTokens;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 
+use super::timescale::{numbers_height, timescale_row, timescale_rows};
 use super::{
-    AXIS_AREA, CHAR_SHARE, CLADE_BAR_GAP, LABEL_GAP, Layout, MIN_SHOWN_TEXT, MIN_TREE_WIDTH,
-    TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke, clade_label_width, text_width,
-    tip_display,
+    AXIS_AREA, AXIS_GAP, CHAR_SHARE, CLADE_BAR_GAP, LABEL_GAP, Layout, MIN_SHOWN_TEXT,
+    MIN_TREE_WIDTH, TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke, clade_label_width,
+    text_width, tip_display,
 };
 use crate::core::tree::recipe::CladeMarkAlign;
 
@@ -63,8 +64,22 @@ impl<'a> Layout<'a> {
                     }
             }
         };
-        let height =
-            top + scene.row_count as f64 * style.row_pt - style.row_pt * 0.5 + axis_h + margin;
+        let timescale = timescale_rows(scene, style, tree_width);
+        let timescale_h = if timescale.is_empty() {
+            0.0
+        } else {
+            // Large axis numbers would reach past the usual axis area.
+            let numbers = (numbers_height(style) - AXIS_AREA).max(0.0);
+            let above = match style.axis {
+                TreeAxisKind::None => AXIS_GAP,
+                _ => numbers,
+            };
+            above + timescale.len() as f64 * timescale_row(style)
+        };
+        let height = top + scene.row_count as f64 * style.row_pt - style.row_pt * 0.5
+            + axis_h
+            + timescale_h
+            + margin;
         let mut layout = Self {
             scene,
             style,
@@ -78,6 +93,7 @@ impl<'a> Layout<'a> {
             label_x,
             names_end: left + tree_width,
             bar_xs: Vec::new(),
+            timescale,
             width: 0.0,
             height,
             flip_text,

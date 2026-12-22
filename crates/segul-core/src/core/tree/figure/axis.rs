@@ -9,7 +9,8 @@ use super::style::{
     TreeAxisKind, TreeLegendBackground, TreeLegendCorner, TreeLegendEntry, TreeLegendNames,
     TreeScaleBarAlign,
 };
-use super::{CHAR_SHARE, Layout, RULER_TICKS};
+use super::timescale::{axis_end, axis_text_size, timescale_row};
+use super::{AXIS_GAP, CHAR_SHARE, Layout, RULER_TICKS};
 
 impl<'a> Layout<'a> {
     // The legend, laid out by Typst, placed in its corner of the tree
@@ -209,11 +210,11 @@ impl<'a> Layout<'a> {
     }
 
     pub(super) fn axis_top(&self) -> f64 {
-        self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5 + 6.0
+        self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5 + AXIS_GAP
     }
 
     pub(super) fn emit_grid(&self, out: &mut String) {
-        let bottom = self.axis_top() - 6.0;
+        let bottom = self.axis_top() - AXIS_GAP;
         for (x, _) in self.ruler_ticks() {
             markup::vline(
                 out,
@@ -228,7 +229,7 @@ impl<'a> Layout<'a> {
 
     pub(super) fn emit_axis(&self, out: &mut String) {
         let y = self.axis_top();
-        let size = self.style.node_label_size_pt.max(6.0);
+        let size = axis_text_size(self.style);
         let text_style = TextStyle {
             size_pt: size,
             color: self.tokens.text,
@@ -273,7 +274,7 @@ impl<'a> Layout<'a> {
                 );
             }
             TreeAxisKind::Ruler => {
-                let right = self.left + self.tree_width;
+                let right = self.px(axis_end(self.scene));
                 markup::hline(out, self.left, right, y, 0.6, self.tokens.axis);
                 let ticks = self.ruler_ticks();
                 let step = ticks.get(1).map_or(1.0, |t| (t.0 - ticks[0].0).abs());
@@ -302,10 +303,11 @@ impl<'a> Layout<'a> {
         }
         if let Some(label) = self.style.axis_label.as_deref().filter(|l| !l.is_empty()) {
             let w = self.tree_width;
+            let bands = self.timescale.len() as f64 * timescale_row(self.style);
             self.text_box(
                 out,
                 self.left,
-                y + 4.0 + size * 1.6,
+                y + 4.0 + size * 1.6 + bands,
                 w,
                 size * 1.6,
                 label,
@@ -317,14 +319,16 @@ impl<'a> Layout<'a> {
         }
     }
 
-    /// Positions across and the numbers shown there, ages when the scene
-    /// has them.
+    /// Positions across, up to the tips, and the numbers shown there, ages
+    /// when the scene has them.
     pub(super) fn ruler_ticks(&self) -> Vec<(f64, f64)> {
         let (lo, hi) = self.scene.x_range;
         let step = nice_step((hi - lo) / RULER_TICKS);
         if step.is_nan() || step <= 0.0 {
             return Vec::new();
         }
+        // Bars may reach past the tips; the axis does not.
+        let end = axis_end(self.scene);
         let mut ticks = Vec::new();
         match self.scene.age_top {
             Some(top) => {
@@ -332,7 +336,7 @@ impl<'a> Layout<'a> {
                 let mut age = (top / step).floor() * step;
                 while age >= -step * 1e-6 {
                     let x = top - age;
-                    if x >= lo - step * 1e-6 {
+                    if x >= lo - step * 1e-6 && x <= end + step * 1e-6 {
                         ticks.push((x, age.max(0.0)));
                     }
                     age -= step;
@@ -340,7 +344,7 @@ impl<'a> Layout<'a> {
             }
             None => {
                 let mut x = (lo / step).ceil() * step;
-                while x <= hi + step * 1e-6 {
+                while x <= end + step * 1e-6 {
                     ticks.push((x, x));
                     x += step;
                 }

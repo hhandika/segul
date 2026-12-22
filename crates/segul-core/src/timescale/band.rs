@@ -250,17 +250,28 @@ pub fn fit_label(name: &str, max_chars: usize) -> String {
 
 fn auto_ranks(chart: &Chart, young_ma: f64, old_ma: f64, width: f64, min_width: f64) -> Vec<Rank> {
     let (young_ma, old_ma) = ordered(young_ma, old_ma);
-    let span = old_ma - young_ma;
-    if span <= 0.0 || width <= 0.0 {
+    if old_ma <= young_ma || width <= 0.0 {
         return vec![Rank::Epoch];
     }
-    // A rank fits when its visible intervals average at least `min_width`.
-    let fits = |rank: Rank| {
-        let count = chart
+    let count = |rank: Rank| {
+        chart
             .intervals_of(rank)
             .into_iter()
             .filter(|i| i.start_ma > young_ma && i.end_ma < old_ma)
-            .count();
+            .count()
+    };
+    fitting_ranks(count, width, min_width)
+}
+
+/// The finest main rank whose `count` intervals average at least `min_width`
+/// of `width`, after the rank above it.
+pub(crate) fn fitting_ranks(
+    count: impl Fn(Rank) -> usize,
+    width: f64,
+    min_width: f64,
+) -> Vec<Rank> {
+    let fits = |rank: Rank| {
+        let count = count(rank);
         count > 0 && width / count as f64 >= min_width
     };
     let main = Rank::main();

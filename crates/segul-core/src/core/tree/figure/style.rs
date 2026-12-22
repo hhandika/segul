@@ -2,6 +2,10 @@
 
 use segul_plot::color::{Colormap, Rgb, Theme};
 
+use crate::timescale::band::{AgeScale, Band, RankSelection, bands};
+use crate::timescale::theme::ChartColors;
+use crate::timescale::{Chart, Rank};
+
 /// Axis drawn below the tree.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum TreeAxisKind {
@@ -111,6 +115,48 @@ impl Default for TreeLegend {
     }
 }
 
+/// Geologic timescale of a dated tree, drawn as one row of bands per
+/// division below the axis. Only scenes with ages draw it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TreeTimescale {
+    /// Intervals of every division that may be drawn, in any order.
+    pub bands: Vec<Band>,
+    /// Divisions drawn; auto picks the ones that fit the figure.
+    pub ranks: RankSelection,
+    /// How tree ages map to Ma.
+    pub ages: AgeScale,
+    /// Shades the finest division behind the tree.
+    pub is_shaded: bool,
+}
+
+impl TreeTimescale {
+    /// Intervals of `chart` for trees with ages up to `oldest`, in tree
+    /// units.
+    pub fn new(
+        chart: &Chart,
+        colors: &ChartColors,
+        ranks: RankSelection,
+        ages: AgeScale,
+        oldest: f64,
+    ) -> Self {
+        let candidates = match &ranks {
+            RankSelection::Auto => Rank::main(),
+            RankSelection::Ranks(ranks) => ranks.as_slice(),
+        };
+        let (young_ma, old_ma) = (ages.to_ma(0.0), ages.to_ma(oldest.max(0.0)));
+        let bands = candidates
+            .iter()
+            .flat_map(|rank| bands(chart, colors, *rank, young_ma, old_ma))
+            .collect();
+        Self {
+            bands,
+            ranks,
+            ages,
+            is_shaded: false,
+        }
+    }
+}
+
 /// How a [`TreeFigure`] looks. Sizes are in Typst points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeFigureStyle {
@@ -165,6 +211,8 @@ pub struct TreeFigureStyle {
     pub display_scale: f64,
     /// Key drawn over a corner of the tree; none draws no legend.
     pub legend: Option<TreeLegend>,
+    /// Geologic timescale of a dated tree; none draws no bands.
+    pub timescale: Option<TreeTimescale>,
 }
 
 impl Default for TreeFigureStyle {
@@ -200,6 +248,7 @@ impl Default for TreeFigureStyle {
             axis_decimals: None,
             display_scale: 1.0,
             legend: None,
+            timescale: None,
         }
     }
 }
