@@ -40,9 +40,12 @@ use crate::typst::markup::{num, rgb, string};
 use crate::typst::{TypstDocumentMode, TypstPdfStandard, compile};
 use crate::typst::{TypstOptions, write_bytes};
 
+mod fit;
 mod page;
 mod panel;
 
+pub use fit::MAX_FIT_PAGE_MM;
+pub(crate) use fit::fit_page_size;
 pub use page::{
     ComposedPage, CompositionLayout, PageGrid, PageSize, PageStyle, PanelLabels,
     PanelTitlePlacement,

@@ -320,6 +320,17 @@ impl PageItem {
         }
     }
 
+    /// Right and bottom edges of the item, in millimeters.
+    pub(crate) fn extent_mm(&self) -> (f64, f64) {
+        match self {
+            Self::Text(i) => (i.x_mm + i.width_mm, i.y_mm + i.height_mm),
+            Self::Line(i) => (i.x1_mm.max(i.x2_mm), i.y1_mm.max(i.y2_mm)),
+            Self::Shape(i) => (i.x_mm + i.width_mm, i.y_mm + i.height_mm),
+            Self::Image(i) => (i.x_mm + i.width_mm, i.y_mm + i.height_mm),
+            Self::Silhouette(i) => (i.x_mm + i.width_mm, i.y_mm + i.height_mm),
+        }
+    }
+
     pub(crate) fn validate(&self) -> Result<()> {
         let (numbers, sizes) = match self {
             Self::Text(i) => (

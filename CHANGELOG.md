@@ -16,6 +16,7 @@ New Features:
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
+- Pages of composed figures that fit their panels.
 - Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
 - Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
 - Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
@@ -36,6 +37,7 @@ Breaking Changes:
 - Library tasks that write a report now also return where the report was saved.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
 - `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
+- `PageSize` of composed figures has a new `Fit` variant; exhaustive matches need it.
 - `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
 
 Bug Fixes:

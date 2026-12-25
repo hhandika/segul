@@ -29,8 +29,8 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::typst::compose::{
-    ComposedPage, Composition, CompositionLayout, PageGrid, PageStyle, Panel, PanelBox,
-    PanelContent, PanelSlot, panel_boxes,
+    ComposedPage, Composition, CompositionLayout, PageGrid, PageSize, PageStyle, Panel, PanelBox,
+    PanelContent, PanelSlot, fit_page_size, panel_boxes,
 };
 use crate::typst::items::PageItem;
 use crate::typst::write_bytes;
@@ -296,6 +296,53 @@ impl FigureRecipe {
         panel_boxes(&self.layout, &slots)
     }
 
+    /// Whether page `index` is sized to its panels.
+    pub fn is_fit_page(&self, index: usize) -> bool {
+        self.pages
+            .get(index)
+            .is_some_and(|p| p.style.page.unwrap_or(self.layout.page) == PageSize::Fit)
+    }
+
+    /// This recipe with pages of [`PageSize::Fit`] as large as their panels
+    /// need, up to [`MAX_FIT_PAGE_MM`]. `measure` gives the width and height
+    /// of a source at full size in points, as
+    /// [`PanelContent::natural_size_pt`] does for drawn content.
+    ///
+    /// [`MAX_FIT_PAGE_MM`]: crate::typst::compose::MAX_FIT_PAGE_MM
+    pub fn fit_pages(
+        &self,
+        mut measure: impl FnMut(&str, &RecipeSource) -> Result<(f64, f64)>,
+    ) -> Result<Self> {
+        self.check()?;
+        let mut fitted = self.clone();
+        for (index, page) in fitted.pages.iter_mut().enumerate() {
+            if !self.is_fit_page(index) {
+                continue;
+            }
+            let sizes = page
+                .panels
+                .iter()
+                .map(|panel| {
+                    measure(&panel.source, &self.sources[&panel.source])
+                        .with_context(|| format!("Failed measuring {}", panel.source))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            let slots: Vec<_> = page.panels.iter().map(|p| p.slot.clone()).collect();
+            let layout = self.layout.for_page(&page.style);
+            let has_title = index == 0 && layout.title().is_some();
+            page.style.page = Some(fit_page_size(
+                &layout,
+                &page.grid,
+                &slots,
+                &page.items,
+                &sizes,
+                has_title,
+            ));
+            page.style.landscape = Some(false);
+        }
+        Ok(fitted)
+    }
+
     /// Builds the figure. `draw` turns a source into the content of the box
     /// a panel fills, such as a tree as wide as its cell. Images are not
     /// read here; add those of [`Self::image_sources`] with
@@ -484,6 +531,31 @@ mod test {
         fs::write(dir.path().join("data").join("genes.nwk"), "(A,C);").unwrap();
         let status = recipe.check_sources(Some(dir.path()), hash);
         assert_eq!(status["tree-1"], SourceStatus::Changed);
+    }
+
+    #[test]
+    fn test_fit_pages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut recipe = recipe(dir.path());
+        recipe.layout.page = PageSize::Fit;
+        recipe.layout.landscape = true;
+        let mut fixed = RecipePage::new(1, 1, vec![RecipePanel::new("tree-1")]);
+        fixed.style.page = Some(PageSize::UsLetter);
+        recipe.pages.push(fixed);
+        assert!(recipe.is_fit_page(0) && !recipe.is_fit_page(1));
+        let json = recipe.to_json().unwrap();
+        assert!(json.contains("\"page\": \"fit\""));
+        assert_eq!(FigureRecipe::from_json(&json).unwrap(), recipe);
+
+        let fitted = recipe.fit_pages(|_, _| Ok((200.0, 500.0))).unwrap();
+        let layout = |i: usize| fitted.layout.for_page(&fitted.pages[i].style);
+        let (width, height) = layout(0).page_size_pt();
+        assert!(width < height);
+        let boxes = fitted.panel_boxes().unwrap();
+        assert!((boxes[0][0].width_pt - 200.0).abs() < 0.1);
+        assert!((boxes[0][0].height_pt - 500.0).abs() < 0.1);
+        assert_eq!(layout(1).page_size_pt(), (792.0, 612.0));
+        assert!(recipe.fit_pages(|_, _| bail!("missing")).is_err());
     }
 
     #[test]

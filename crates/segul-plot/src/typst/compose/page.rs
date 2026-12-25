@@ -14,6 +14,11 @@ pub enum PageSize {
     #[default]
     A4,
     UsLetter,
+    /// As large as the panels need. [`FigureRecipe::fit_pages`] works out the
+    /// size; pages are A4 until then.
+    ///
+    /// [`FigureRecipe::fit_pages`]: crate::typst::recipe::FigureRecipe::fit_pages
+    Fit,
     Custom {
         width_mm: f64,
         height_mm: f64,
@@ -24,7 +29,7 @@ impl PageSize {
     /// Portrait width and height in points.
     pub fn size_pt(self) -> (f64, f64) {
         match self {
-            Self::A4 => (595.28, 841.89),
+            Self::A4 | Self::Fit => (595.28, 841.89),
             Self::UsLetter => (612.0, 792.0),
             Self::Custom {
                 width_mm,
@@ -194,7 +199,7 @@ impl CompositionLayout {
         }
     }
 
-    pub(super) fn title(&self) -> Option<&str> {
+    pub(crate) fn title(&self) -> Option<&str> {
         self.title
             .as_deref()
             .map(str::trim)

@@ -11,6 +11,7 @@ use super::{
     TITLE_HEIGHT_PT,
 };
 use crate::color::ui::ChartTokens;
+use crate::layout::PX_TO_PT;
 use crate::spec::PlotSpec;
 use crate::typst::emit::emit_chart_block;
 use crate::typst::items::LineStroke;
@@ -29,6 +30,23 @@ pub enum PanelContent {
         width_pt: f64,
         height_pt: f64,
     },
+}
+
+impl PanelContent {
+    /// Width and height the content has when nothing limits it, in points.
+    pub fn natural_size_pt(&self) -> (f64, f64) {
+        match self {
+            Self::Chart(spec) => (
+                f64::from(spec.style.width.max(1)) * PX_TO_PT,
+                f64::from(spec.style.height.max(1)) * PX_TO_PT,
+            ),
+            Self::Block {
+                width_pt,
+                height_pt,
+                ..
+            } => (*width_pt, *height_pt),
+        }
+    }
 }
 
 /// A frame around a panel with its title and caption.
