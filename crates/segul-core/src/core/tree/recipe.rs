@@ -262,6 +262,17 @@ impl SilhouetteSide {
     }
 }
 
+/// Which way the text of a clade label reads.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CladeLabelDirection {
+    #[default]
+    Horizontal,
+    /// From bottom to top along the bar. Text longer than its bar reads
+    /// horizontally.
+    Up,
+}
+
 /// How a clade label's text and bar look, relative to the tip names and
 /// the usual bar.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -275,6 +286,7 @@ pub struct CladeLabelStyle {
     pub bar_width: u16,
     /// Shades the labeled rows from the tip names out to the label.
     pub shade: bool,
+    pub direction: CladeLabelDirection,
 }
 
 impl Default for CladeLabelStyle {
@@ -285,6 +297,7 @@ impl Default for CladeLabelStyle {
             italic: false,
             bar_width: 100,
             shade: false,
+            direction: CladeLabelDirection::Horizontal,
         }
     }
 }
@@ -751,10 +764,15 @@ mod test {
             italic: true,
             bar_width: 200,
             shade: true,
+            direction: CladeLabelDirection::Up,
         });
         let json = serde_json::to_string(&styled).unwrap();
         assert!(json.contains("\"text_size\":150"));
         assert!(json.contains("\"shade\":true"));
+        assert!(json.contains("\"direction\":\"up\""));
+        // Styles saved before the direction read horizontally.
+        let old: CladeLabelStyle = serde_json::from_str(r#"{"text_size":150}"#).unwrap();
+        assert_eq!(old.direction, CladeLabelDirection::Horizontal);
         assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap(), styled);
         // Sizes stay in range.
         let tiny = CladeLabelStyle {

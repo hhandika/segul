@@ -9,15 +9,11 @@ use segul_plot::typst::silhouette::{Silhouette, SilhouetteLook};
 
 use super::scene::LabelSpan;
 use super::{
-    CHAR_SHARE, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE, SceneSilhouette,
-    clade_bar_stroke, clade_box_radius, clade_label_size, clade_label_width, silhouette_width,
-    tip_display,
+    CHAR_SHARE, CLADE_BAR_REACH, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE,
+    SceneCladeBar, SceneSilhouette, clade_bar_stroke, clade_box_radius, clade_label_is_vertical,
+    clade_label_size, clade_label_width, clade_text_width, silhouette_width, tip_display,
 };
 use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign, SilhouetteSide};
-
-/// How far a clade bar, and its shaded band, reach past the centers of its
-/// first and last rows, in rows.
-const CLADE_BAR_REACH: f64 = 0.4;
 
 impl<'a> Layout<'a> {
     pub(super) fn emit_bars(&self, out: &mut String) {
@@ -146,6 +142,17 @@ impl<'a> Layout<'a> {
             if !self.shows_text(size) || bar.label.is_empty() {
                 continue;
             }
+            let text = TextStyle {
+                size_pt: size,
+                color: self.tokens.text,
+                bold: bar.style.bold,
+                italic: bar.style.italic,
+                align: TextAlign::Left,
+            };
+            if clade_label_is_vertical(self.style, bar) {
+                self.vertical_label(out, x + stroke + LABEL_GAP, top, bottom, bar, text);
+                continue;
+            }
             let h = row.max(size * 1.2);
             let y = match bar.align {
                 CladeLabelAlign::Top => top,
@@ -159,15 +166,49 @@ impl<'a> Layout<'a> {
                 clade_label_width(self.style, bar) - LABEL_GAP,
                 h,
                 &bar.label,
-                TextStyle {
-                    size_pt: size,
-                    color: self.tokens.text,
-                    bold: bar.style.bold,
-                    italic: bar.style.italic,
-                    align: TextAlign::Left,
-                },
+                text,
             );
         }
+    }
+
+    // Label of `bar` read from bottom to top, between `top` and `bottom`.
+    fn vertical_label(
+        &self,
+        out: &mut String,
+        x: f64,
+        top: f64,
+        bottom: f64,
+        bar: &SceneCladeBar,
+        style: TextStyle,
+    ) {
+        let (open, close) = self.flip_marks();
+        // The text ends at the top of the bar and starts at its bottom.
+        let (along, across) = match bar.align {
+            CladeLabelAlign::Top => ("right", "top"),
+            CladeLabelAlign::Center => ("center", "horizon"),
+            CladeLabelAlign::Bottom => ("left", "bottom"),
+        };
+        let weight = if style.bold { ", weight: \"bold\"" } else { "" };
+        let italic = if style.italic {
+            ", style: \"italic\""
+        } else {
+            ""
+        };
+        // Room for twice the estimated length, so wide text never wraps.
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(width: {}pt, height: {}pt, \
+             align(center + {across}, rotate(-90deg, reflow: true, box(width: {}pt, \
+             align({along}, text(size: {}pt{weight}{italic}, fill: {}, {})))))){close})",
+            markup::num(x),
+            markup::num(top),
+            markup::num(style.size_pt * 1.2),
+            markup::num(bottom - top),
+            markup::num(clade_text_width(self.style, bar) * 2.0),
+            markup::num(style.size_pt),
+            markup::rgb(style.color),
+            markup::string(&bar.label)
+        );
     }
 
     pub(super) fn emit_silhouettes(&self, out: &mut String) {

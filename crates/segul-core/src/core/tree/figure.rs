@@ -42,6 +42,8 @@ use segul_plot::{
     typst::{TypstDocumentMode, TypstOptions, TypstPdfStandard},
 };
 
+use crate::core::tree::recipe::CladeLabelDirection;
+
 mod axis;
 mod circular;
 mod draw;
@@ -62,6 +64,9 @@ pub use style::{
 
 /// Width of one character as a share of the font size, to size text boxes.
 const CHAR_SHARE: f64 = 0.6;
+/// How far a clade bar, and its shaded band, reach past the centers of its
+/// first and last rows, in rows.
+const CLADE_BAR_REACH: f64 = 0.4;
 /// Space between a tip and its label, in points.
 const LABEL_GAP: f64 = 3.0;
 /// Space between the tree and the axis, in points.
@@ -431,14 +436,28 @@ fn clade_label_size(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
     style.tip_size_pt * bar.style.text_scale()
 }
 
-// Room a clade bar's label takes after the bar, with its gap; bold text
-// runs a little wider.
+// Length of a clade bar's label; bold text runs a little wider.
+fn clade_text_width(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
+    let bold = if bar.style.bold { 1.1 } else { 1.0 };
+    text_width(&bar.label, clade_label_size(style, bar)) * bold
+}
+
+// Whether a clade bar's label reads along the bar, which must be as long as
+// the text.
+fn clade_label_is_vertical(style: &TreeFigureStyle, bar: &SceneCladeBar) -> bool {
+    let length = (bar.bottom_y - bar.top_y + CLADE_BAR_REACH * 2.0) * style.row_pt;
+    bar.style.direction == CladeLabelDirection::Up && clade_text_width(style, bar) <= length
+}
+
+// Room a clade bar's label takes after the bar, with its gap.
 fn clade_label_width(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
     if bar.label.is_empty() {
         return 0.0;
     }
-    let bold = if bar.style.bold { 1.1 } else { 1.0 };
-    LABEL_GAP + text_width(&bar.label, clade_label_size(style, bar)) * bold + 2.0
+    if clade_label_is_vertical(style, bar) {
+        return LABEL_GAP + clade_label_size(style, bar) * 1.2;
+    }
+    LABEL_GAP + clade_text_width(style, bar) + 2.0
 }
 
 pub(super) fn write_bytes(output: &Path, bytes: &[u8]) -> Result<()> {
@@ -921,6 +940,7 @@ mod test {
             italic: true,
             bar_width: 300,
             shade: false,
+            direction: CladeLabelDirection::Horizontal,
         });
         let line = |source: &str| {
             source
@@ -937,6 +957,81 @@ mod test {
         // Larger text and a wider bar take more room.
         assert!(big_column > plain_column);
         assert!(big_width >= plain_width);
+    }
+
+    #[test]
+    fn test_label_direction() {
+        let figure_style = TreeFigureStyle::default();
+        let scene = |text: &str, direction, align| {
+            let style = CladeLabelStyle {
+                direction,
+                ..CladeLabelStyle::default()
+            };
+            let kind = CladeMarkKind::Label {
+                text: text.to_string(),
+                align,
+                align_to: CladeMarkAlign::Clade,
+                style,
+            };
+            marked(&[mark(&["A", "B", "C"], kind)])
+        };
+        let source = |scene: &TreeScene| TreeFigure::new(scene, &figure_style).to_typst();
+        let column = |scene: &TreeScene| layout::clade_bar_widths(scene, &figure_style)[0];
+        let (up, across) = (CladeLabelDirection::Up, CladeLabelDirection::Horizontal);
+        let center = CladeLabelAlign::Center;
+
+        let fits = scene("Mus", up, center);
+        assert!(source(&fits).contains("rotate(-90deg"));
+        // Text as long as the bar takes one line of room, whatever its length.
+        assert!(column(&fits) < column(&scene("Mus", across, center)));
+        // Text longer than its bar reads horizontally.
+        let long = "Murinae of the Sunda Shelf";
+        let too_long = scene(long, up, center);
+        assert!(!source(&too_long).contains("rotate(-90deg"));
+        assert_eq!(column(&too_long), column(&scene(long, across, center)));
+
+        for (align, along) in [
+            (CladeLabelAlign::Top, "center + top"),
+            (CladeLabelAlign::Center, "center + horizon"),
+            (CladeLabelAlign::Bottom, "center + bottom"),
+        ] {
+            let source = source(&scene("Mus", up, align));
+            let line = source.lines().find(|l| l.contains("\"Mus\"")).unwrap();
+            assert!(line.contains(along));
+        }
+        // Mirrored figures flip the text back.
+        let mut out = String::new();
+        Layout::with_flip(&fits, &figure_style, true).emit_clade_bars(&mut out);
+        let line = out.lines().find(|l| l.contains("rotate(")).unwrap();
+        assert!(line.contains("scale(x: -100%"));
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn tmp_draw() {
+        let nwk = "(((A:1,B:1,C:1,D:1,E:1,F:1):1,(G:1,H:1,I:1,J:1,K:1,L:1):1):1,(M:1,N:1,O:1,P:1,Q:1,R:1):1,(S:1,T:1):1);";
+        let view = TreeView::new(parse_tree_str(nwk).unwrap());
+        let mut scene = TreeScene::from_view(&view, TreeScale::Length);
+        let m = |tips: &[&str], text: &str, align| {
+            mark(tips, CladeMarkKind::Label { text: text.into(), align, align_to: CladeMarkAlign::Clade,
+                style: CladeLabelStyle { direction: CladeLabelDirection::Up, shade: true, italic: true, bold: true, ..Default::default() } })
+        };
+        scene.add_clade_marks(&view, TreeScale::Length, &[
+            m(&["A","B","C","D","E","F"], "MMM WWW top", CladeLabelAlign::Top),
+            m(&["G","H","I","J","K","L"], "Mid gap", CladeLabelAlign::Center),
+            m(&["M","N","O","P","Q","R"], "Bottom gy", CladeLabelAlign::Bottom),
+            m(&["S","T"], "Too long for it", CladeLabelAlign::Center),
+            m(&["A","B","C","D","E","F","G","H","I","J","K","L"], "Outer clade", CladeLabelAlign::Center),
+        ]);
+        let style = TreeFigureStyle::default();
+        let mut fonts = PlotFonts::new(); fonts.add_system_fonts();
+        for (n, png) in [("a", PlotFormat::Png)] {
+            let b = TreeFigure::new(&scene, &style).render_bytes(&png, &fonts, TypstPdfStandard::Default, 3.0).unwrap();
+            std::fs::write(format!("/tmp/claude-1000/s/988578525110/scratchpad/lab-{n}.png"), b).unwrap();
+        }
+        let t = crate::core::tree::tanglegram::TanglegramFigure::new(&scene, &scene, &[], &style);
+        let b = t.render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 3.0).unwrap();
+        std::fs::write("/tmp/claude-1000/s/988578525110/scratchpad/lab-t.png", b).unwrap();
     }
 
     #[test]

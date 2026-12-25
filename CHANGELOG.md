@@ -16,7 +16,7 @@ New Features:
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
-- Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
+- Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
 - Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
 - Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
 - Circular and fan-shaped tree figures, with silhouettes, timescale rings, and names that shrink to fit.
