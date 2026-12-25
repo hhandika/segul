@@ -991,9 +991,9 @@ mod test {
         assert_eq!(column(&too_long), column(&scene(long, across, center)));
 
         for (align, along) in [
-            (CladeLabelAlign::Top, "center + top"),
-            (CladeLabelAlign::Center, "center + horizon"),
-            (CladeLabelAlign::Bottom, "center + bottom"),
+            (CladeLabelAlign::Top, "align(right,"),
+            (CladeLabelAlign::Center, "align(center,"),
+            (CladeLabelAlign::Bottom, "align(left,"),
         ] {
             let source = source(&scene("Mus", up, align));
             let line = source.lines().find(|l| l.contains("\"Mus\"")).unwrap();
@@ -1004,34 +1004,6 @@ mod test {
         Layout::with_flip(&fits, &figure_style, true).emit_clade_bars(&mut out);
         let line = out.lines().find(|l| l.contains("rotate(")).unwrap();
         assert!(line.contains("scale(x: -100%"));
-    }
-
-    #[cfg(feature = "typst")]
-    #[test]
-    fn tmp_draw() {
-        let nwk = "(((A:1,B:1,C:1,D:1,E:1,F:1):1,(G:1,H:1,I:1,J:1,K:1,L:1):1):1,(M:1,N:1,O:1,P:1,Q:1,R:1):1,(S:1,T:1):1);";
-        let view = TreeView::new(parse_tree_str(nwk).unwrap());
-        let mut scene = TreeScene::from_view(&view, TreeScale::Length);
-        let m = |tips: &[&str], text: &str, align| {
-            mark(tips, CladeMarkKind::Label { text: text.into(), align, align_to: CladeMarkAlign::Clade,
-                style: CladeLabelStyle { direction: CladeLabelDirection::Up, shade: true, italic: true, bold: true, ..Default::default() } })
-        };
-        scene.add_clade_marks(&view, TreeScale::Length, &[
-            m(&["A","B","C","D","E","F"], "MMM WWW top", CladeLabelAlign::Top),
-            m(&["G","H","I","J","K","L"], "Mid gap", CladeLabelAlign::Center),
-            m(&["M","N","O","P","Q","R"], "Bottom gy", CladeLabelAlign::Bottom),
-            m(&["S","T"], "Too long for it", CladeLabelAlign::Center),
-            m(&["A","B","C","D","E","F","G","H","I","J","K","L"], "Outer clade", CladeLabelAlign::Center),
-        ]);
-        let style = TreeFigureStyle::default();
-        let mut fonts = PlotFonts::new(); fonts.add_system_fonts();
-        for (n, png) in [("a", PlotFormat::Png)] {
-            let b = TreeFigure::new(&scene, &style).render_bytes(&png, &fonts, TypstPdfStandard::Default, 3.0).unwrap();
-            std::fs::write(format!("/tmp/claude-1000/s/988578525110/scratchpad/lab-{n}.png"), b).unwrap();
-        }
-        let t = crate::core::tree::tanglegram::TanglegramFigure::new(&scene, &scene, &[], &style);
-        let b = t.render_bytes(&PlotFormat::Png, &fonts, TypstPdfStandard::Default, 3.0).unwrap();
-        std::fs::write("/tmp/claude-1000/s/988578525110/scratchpad/lab-t.png", b).unwrap();
     }
 
     #[test]

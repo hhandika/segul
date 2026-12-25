@@ -11,7 +11,7 @@ use super::scene::LabelSpan;
 use super::{
     CHAR_SHARE, CLADE_BAR_REACH, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE,
     SceneCladeBar, SceneSilhouette, clade_bar_stroke, clade_box_radius, clade_label_is_vertical,
-    clade_label_size, clade_label_width, clade_text_width, silhouette_width, tip_display,
+    clade_label_size, clade_label_width, silhouette_width, tip_display,
 };
 use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign, SilhouetteSide};
 
@@ -183,10 +183,10 @@ impl<'a> Layout<'a> {
     ) {
         let (open, close) = self.flip_marks();
         // The text ends at the top of the bar and starts at its bottom.
-        let (along, across) = match bar.align {
-            CladeLabelAlign::Top => ("right", "top"),
-            CladeLabelAlign::Center => ("center", "horizon"),
-            CladeLabelAlign::Bottom => ("left", "bottom"),
+        let along = match bar.align {
+            CladeLabelAlign::Top => "right",
+            CladeLabelAlign::Center => "center",
+            CladeLabelAlign::Bottom => "left",
         };
         let weight = if style.bold { ", weight: \"bold\"" } else { "" };
         let italic = if style.italic {
@@ -194,20 +194,20 @@ impl<'a> Layout<'a> {
         } else {
             ""
         };
-        // Room for twice the estimated length, so wide text never wraps.
+        let height = markup::num(bottom - top);
+        // Spaces that never break keep text wider than its estimate on one
+        // line.
         let _ = writeln!(
             out,
-            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(width: {}pt, height: {}pt, \
-             align(center + {across}, rotate(-90deg, reflow: true, box(width: {}pt, \
+            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(width: {}pt, height: {height}pt, \
+             align(center + horizon, rotate(-90deg, reflow: true, box(width: {height}pt, \
              align({along}, text(size: {}pt{weight}{italic}, fill: {}, {})))))){close})",
             markup::num(x),
             markup::num(top),
             markup::num(style.size_pt * 1.2),
-            markup::num(bottom - top),
-            markup::num(clade_text_width(self.style, bar) * 2.0),
             markup::num(style.size_pt),
             markup::rgb(style.color),
-            markup::string(&bar.label)
+            markup::string(&bar.label.replace(' ', "\u{a0}"))
         );
     }
 
