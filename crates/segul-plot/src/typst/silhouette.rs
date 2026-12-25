@@ -42,6 +42,7 @@ pub struct Silhouette {
     /// Web page of the silhouette.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_url: Option<String>,
+    /// Link to the license, or its name when it has none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub license_url: Option<String>,
     /// Who to credit.
@@ -104,6 +105,14 @@ impl Silhouette {
         Ok(ratio)
     }
 
+    /// Whether it comes from PhyloPic rather than a file.
+    pub fn is_from_phylopic(&self) -> bool {
+        match &self.source_url {
+            Some(url) => url.contains("phylopic.org"),
+            None => self.source_id.is_some(),
+        }
+    }
+
     /// Short license name, such as `CC BY 4.0`.
     pub fn license(&self) -> Option<String> {
         self.license_url.as_deref().map(license_name)
@@ -164,6 +173,26 @@ impl Silhouette {
     /// Typst image expression, `width_pt` by `height_pt`, that needs no
     /// file. The drawing keeps its proportions inside.
     pub fn typst_image(&self, look: &SilhouetteLook, width_pt: f64, height_pt: f64) -> String {
+        Self::typst_image_of(&self.typst_bytes(look), look, width_pt, height_pt)
+    }
+
+    /// Typst expression of the painted drawing's bytes, to name once with
+    /// `#let` and draw several times with [`Self::typst_image_of`].
+    pub fn typst_bytes(&self, look: &SilhouetteLook) -> String {
+        format!(
+            "bytes({})",
+            string(&self.painted_svg(look.color, look.opacity))
+        )
+    }
+
+    /// Typst image expression as [`Self::typst_image`] makes, of the bytes
+    /// that the expression `source` gives.
+    pub fn typst_image_of(
+        source: &str,
+        look: &SilhouetteLook,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> String {
         let alt = look
             .alt
             .as_deref()
@@ -172,8 +201,7 @@ impl Silhouette {
             .map(|a| format!(", alt: {}", string(a)))
             .unwrap_or_default();
         let image = format!(
-            "image(bytes({}), format: \"svg\", width: {}pt, height: {}pt, fit: \"contain\"{alt})",
-            string(&self.painted_svg(look.color, look.opacity)),
+            "image({source}, format: \"svg\", width: {}pt, height: {}pt, fit: \"contain\"{alt})",
             num(width_pt),
             num(height_pt),
         );
@@ -197,20 +225,39 @@ pub struct SilhouetteLook {
     pub alt: Option<String>,
 }
 
-/// One credit line for `silhouettes`, each named once; none without any.
+/// One credit for `silhouettes`, each named once: first those of PhyloPic,
+/// then the others. None without any.
 pub fn credits<'a>(silhouettes: impl IntoIterator<Item = &'a Silhouette>) -> Option<String> {
     let mut seen = BTreeSet::new();
-    let parts: Vec<String> = silhouettes
-        .into_iter()
-        .map(Silhouette::credit)
-        .filter(|credit| seen.insert(credit.clone()))
-        .collect();
-    (!parts.is_empty()).then(|| {
-        format!(
-            "Silhouettes from PhyloPic (www.phylopic.org): {}.",
-            parts.join("; ")
-        )
-    })
+    let (mut phylopic, mut others) = (Vec::new(), Vec::new());
+    for silhouette in silhouettes {
+        let is_phylopic = silhouette.is_from_phylopic();
+        let credit = silhouette.credit();
+        if !seen.insert((is_phylopic, credit.clone())) {
+            continue;
+        }
+        if is_phylopic {
+            phylopic.push(credit);
+        } else {
+            others.push(credit);
+        }
+    }
+    let mut lines = Vec::new();
+    if !phylopic.is_empty() {
+        let names = phylopic.join("; ");
+        lines.push(format!(
+            "Silhouettes from PhyloPic (www.phylopic.org): {names}."
+        ));
+    }
+    if !others.is_empty() {
+        let start = if lines.is_empty() {
+            "Silhouettes"
+        } else {
+            "Other silhouettes"
+        };
+        lines.push(format!("{start}: {}.", others.join("; ")));
+    }
+    (!lines.is_empty()).then(|| lines.join(" "))
 }
 
 /// Name of the Creative Commons license at `url`, or `url` itself.
@@ -372,9 +419,24 @@ fill="#000000" stroke="none"><path d="M0 0h400v100z"/></g></svg>"##;
         assert_eq!(by.credit(), "Rattus by Uploader");
         by.attribution = Some("A. Name".into());
         by.license_url = Some("https://creativecommons.org/licenses/by-nc-sa/3.0/".into());
-        let line = credits([&by, &by, &rat()]).unwrap();
+        by.source_id = Some("a1".into());
+        let mut plain = rat();
+        plain.source_url = Some("https://www.phylopic.org/images/b2".into());
+        let line = credits([&by, &by, &plain]).unwrap();
         assert_eq!(line.matches("A. Name (CC BY-NC-SA 3.0)").count(), 1);
+        assert!(line.starts_with("Silhouettes from PhyloPic"));
         assert!(line.ends_with("; Rattus."));
+        // Files are never credited to PhyloPic.
+        let mut own = rat();
+        own.name = "My rat".into();
+        own.attribution = Some("B. Name".into());
+        own.license_url = Some("CC BY 4.0".into());
+        assert_eq!(
+            credits([&own]).unwrap(),
+            "Silhouettes: My rat by B. Name (CC BY 4.0)."
+        );
+        let both = credits([&own, &plain]).unwrap();
+        assert!(both.ends_with("Rattus. Other silhouettes: My rat by B. Name (CC BY 4.0)."));
         let zero = "https://creativecommons.org/publicdomain/zero/1.0/";
         assert_eq!(license_name(zero), "CC0 1.0");
         assert_eq!(license_name("https://example.org"), "https://example.org");

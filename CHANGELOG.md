@@ -18,6 +18,8 @@ New Features:
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
 - Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
+- Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
+- Circular and fan-shaped tree figures, with silhouettes, timescale rings, and names that shrink to fit.
 - Geologic timescale under dated trees in tree figures.
 - Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
 
@@ -34,7 +36,7 @@ Breaking Changes:
 - Library tasks that write a report now also return where the report was saved.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
 - `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
-- `TreeFigureStyle` has a new `timescale` field; struct literals need it or `..TreeFigureStyle::default()`.
+- `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
 
 Bug Fixes:
 

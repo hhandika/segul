@@ -9,7 +9,8 @@
 //! turns a scene into self-contained Typst source, and, with the `typst`
 //! feature, compiles it to PDF, SVG, or PNG.
 //!
-//! Only rectangular layouts are drawn.
+//! Trees are drawn in rows, or around a circle or fan as
+//! [`TreeFigureShape`] says.
 //!
 //! # Example
 //!
@@ -42,6 +43,7 @@ use segul_plot::{
 };
 
 mod axis;
+mod circular;
 mod draw;
 mod layout;
 mod scene;
@@ -54,8 +56,8 @@ pub use scene::{
     fold_wedge_width, place_clade_marks,
 };
 pub use style::{
-    TreeAxisKind, TreeFigureStyle, TreeLegend, TreeLegendBackground, TreeLegendCorner,
-    TreeLegendEntry, TreeLegendNames, TreeScaleBarAlign, TreeTimescale,
+    TreeAxisKind, TreeFigureShape, TreeFigureStyle, TreeLegend, TreeLegendBackground,
+    TreeLegendCorner, TreeLegendEntry, TreeLegendNames, TreeScaleBarAlign, TreeTimescale,
 };
 
 /// Width of one character as a share of the font size, to size text boxes.
@@ -118,13 +120,19 @@ impl<'a> TreeFigure<'a> {
     /// Typst `block` of the figure without page rules, to place inside
     /// another document.
     pub fn to_typst_block(&self) -> String {
-        Layout::new(self.scene, self.style).emit()
+        match self.circle() {
+            Some(circle) => circle.emit(),
+            None => Layout::new(self.scene, self.style).emit(),
+        }
     }
 
     /// Number of lines, labels, and symbols the figure draws, after merging
     /// lines of a shrunken figure.
     pub fn drawn_items(&self) -> usize {
-        Layout::new(self.scene, self.style).drawn_items()
+        match self.circle() {
+            Some(circle) => circle.drawn_items(),
+            None => Layout::new(self.scene, self.style).drawn_items(),
+        }
     }
 
     /// Fails when the figure draws more than [`MAX_FIGURE_ITEMS`], with how
@@ -146,6 +154,9 @@ impl<'a> TreeFigure<'a> {
 
     /// Width and height of the figure in points.
     pub fn size_pt(&self) -> (f64, f64) {
+        if let Some(circle) = self.circle() {
+            return circle.size();
+        }
         let layout = Layout::new(self.scene, self.style);
         (layout.width, layout.height)
     }
@@ -233,6 +244,15 @@ impl<'a> TreeFigure<'a> {
         write_bytes(output, &bytes)
     }
 
+    fn circle(&self) -> Option<circular::Circle<'a>> {
+        match self.style.shape {
+            TreeFigureShape::Rectangular => None,
+            TreeFigureShape::Circular { open_angle } => {
+                Some(circular::Circle::new(self.scene, self.style, open_angle))
+            }
+        }
+    }
+
     fn check(&self) -> Result<()> {
         if self.scene.is_empty() {
             bail!("The tree has nothing to draw");
@@ -268,6 +288,8 @@ pub(super) struct Layout<'a> {
     pushed_names: Vec<Option<f64>>,
     // Timescale rows, coarse to fine; empty without a timescale.
     timescale: Vec<Vec<timescale::Cell<'a>>>,
+    // Bottom of the tree drawing, when it is not in rows.
+    bottom: Option<f64>,
     pub(super) width: f64,
     pub(super) height: f64,
     // Text drawn turned back, for a figure mirrored as a whole, so it
@@ -288,13 +310,7 @@ impl<'a> Layout<'a> {
 
     pub(super) fn emit(&self) -> String {
         let mut out = String::with_capacity(128 + self.scene.row_count * 400);
-        let _ = writeln!(
-            out,
-            "#block(width: {}pt, height: {}pt, fill: {}, breakable: false)[",
-            markup::num(self.width),
-            markup::num(self.height),
-            markup::rgb(self.tokens.background)
-        );
+        self.open_block(&mut out);
         // Written straight into the block, unindented, so large trees keep
         // one copy of the source.
         self.emit_title(&mut out);
@@ -317,6 +333,16 @@ impl<'a> Layout<'a> {
         self.emit_legend(&mut out);
         out.push_str("]\n");
         out
+    }
+
+    fn open_block(&self, out: &mut String) {
+        let _ = writeln!(
+            out,
+            "#block(width: {}pt, height: {}pt, fill: {}, breakable: false)[",
+            markup::num(self.width),
+            markup::num(self.height),
+            markup::rgb(self.tokens.background)
+        );
     }
 
     fn px(&self, x: f64) -> f64 {
@@ -1238,7 +1264,17 @@ mod test {
             size,
             flip: false,
             align_to: CladeMarkAlign::Clade,
+            opacity: 100,
+            each_tip: false,
         }
+    }
+
+    fn each_tip(side: SilhouetteSide) -> CladeMarkKind {
+        let mut kind = silhouette(side, 200);
+        if let CladeMarkKind::Silhouette { each_tip, .. } = &mut kind {
+            *each_tip = true;
+        }
+        kind
     }
 
     #[test]
@@ -1264,7 +1300,9 @@ mod test {
         assert!(layout.width >= end(0).max(end(1)));
         assert!(layout.silhouette_xs[0] > layout.name_end(0.0, 2.0));
         let source = TreeFigure::new(&scene, &style).to_typst();
-        assert_eq!(source.matches("image(bytes(").count(), 2);
+        // Both draw the same file, written once.
+        assert_eq!(source.matches("bytes(").count(), 1);
+        assert_eq!(source.matches("image(silhouette-1").count(), 2);
         // Marks stay on their tips when a recipe is read back.
         let kind = silhouette(SilhouetteSide::Before, 100);
         let json = serde_json::to_string(&mark(&["A"], kind.clone())).unwrap();
@@ -1308,10 +1346,148 @@ mod test {
         }
     }
 
+    #[test]
+    fn test_silhouette_at_node() {
+        // The clade A, B sits on row 0.5 of 5, one unit from its parent.
+        for (side, size, edges) in [
+            (SilhouetteSide::Above, 50, (0.5 - 0.12 - 0.5, 0.5 - 0.12)),
+            // No room above the first row.
+            (SilhouetteSide::Above, 900, (-0.5, 0.5 - 0.12)),
+            (SilhouetteSide::Below, 200, (0.62, 2.62)),
+            (SilhouetteSide::Below, 900, (0.62, 4.5)),
+            (SilhouetteSide::Node, 100, (0.0, 1.0)),
+            (SilhouetteSide::Node, 900, (-0.5, 1.5)),
+        ] {
+            let scene = marked(&[
+                mark(&["A", "B"], label("AB")),
+                mark(&["A", "B"], silhouette(side, size)),
+            ]);
+            let item = &scene.silhouettes[0];
+            assert!((item.draw_top - edges.0).abs() < 1e-9, "{side:?} {size}");
+            assert!((item.draw_bottom - edges.1).abs() < 1e-9, "{side:?} {size}");
+            // It moves neither names nor bars.
+            assert_eq!(scene.clade_bars[0].column, 0);
+            let style = TreeFigureStyle::default();
+            let layout = Layout::new(&scene, &style);
+            let plain = marked(&[mark(&["A", "B"], label("AB"))]);
+            let without = Layout::new(&plain, &style);
+            assert_eq!(layout.name_start(0.0, 4.0), without.name_start(0.0, 4.0));
+            assert_eq!(layout.bar_xs, without.bar_xs);
+            let x = layout.silhouette_xs[0];
+            let width = silhouette_width(&style, item);
+            let node = layout.px(item.x);
+            let wanted = match side {
+                SilhouetteSide::Node => node - width / 2.0,
+                _ => node - width,
+            };
+            assert!((x - wanted.max(layout.left)).abs() < 1e-9);
+        }
+        // At the root it starts at the left edge instead of outside.
+        let scene = marked(&[mark(
+            &["A", "B", "C", "D", "E"],
+            silhouette(SilhouetteSide::Above, 100),
+        )]);
+        let style = TreeFigureStyle::default();
+        let layout = Layout::new(&scene, &style);
+        assert_eq!(layout.silhouette_xs[0], layout.left);
+        // Tips that form no clade have no node to sit at.
+        let split = mark(&["A", "C"], silhouette(SilhouetteSide::Node, 100));
+        assert!(marked(&[split]).silhouettes.is_empty());
+    }
+
+    #[test]
+    fn test_silhouette_hidden_in_folded_clade() {
+        let mut view = TreeView::new(parse_tree_str("(((A:1,B:1):1,C:2):1,D:1);").unwrap());
+        let marks = [
+            mark(&["A", "B"], silhouette(SilhouetteSide::Above, 100)),
+            mark(&["A", "B", "C", "D"], each_tip(SilhouetteSide::Before)),
+        ];
+        assert_eq!(
+            place_clade_marks(&view, TreeScale::Length, &marks).len(),
+            1 + 4
+        );
+        let a = view.find_tips("A")[0];
+        let ab = view.tree().parent(a).unwrap();
+        let abc = view.tree().parent(ab).unwrap();
+        view.toggle_fold(ab);
+        let placed = place_clade_marks(&view, TreeScale::Length, &marks);
+        // The folded clade shows its node, and one repeated drawing.
+        let nodes: Vec<_> = placed.iter().map(|p| p.node).collect();
+        assert_eq!(nodes[..2], [ab, ab]);
+        assert_eq!(placed.len(), 1 + 3);
+        view.toggle_fold(abc);
+        let placed = place_clade_marks(&view, TreeScale::Length, &marks);
+        assert!(placed.iter().all(|p| p.index == 1));
+        assert_eq!(placed.len(), 2);
+    }
+
+    #[test]
+    fn test_silhouette_each_tip() {
+        let tips = ["A", "B", "C"];
+        let scene = marked(&[
+            mark(&["A", "B"], label("AB")),
+            mark(&tips, each_tip(SilhouetteSide::After)),
+            mark(&tips, each_tip(SilhouetteSide::Before)),
+        ]);
+        assert_eq!(scene.silhouettes.len(), 6);
+        for (i, item) in scene.silhouettes[..3].iter().enumerate() {
+            // One row tall, on the row of its tip, in one column.
+            assert_eq!((item.top_y, item.bottom_y), (i as f64, i as f64));
+            assert_eq!(item.draw_bottom - item.draw_top, 1.0);
+            assert_eq!(item.column, 0);
+        }
+        assert_eq!(scene.clade_bars[0].column, 1);
+        for align_tips in [false, true] {
+            let style = TreeFigureStyle {
+                align_tips,
+                ..TreeFigureStyle::default()
+            };
+            let layout = Layout::new(&scene, &style);
+            // After the names they line up; before, each is by its tip.
+            let xs = &layout.silhouette_xs;
+            assert!(xs[0] == xs[1] && xs[1] == xs[2]);
+            assert!(xs[0] > layout.name_end(0.0, 2.0));
+            for (i, x) in xs[3..].iter().enumerate() {
+                let y = i as f64;
+                assert!(*x > layout.px(scene.tips[i].x));
+                assert!(x + style.row_pt * 2.0 < layout.name_start(y, y));
+            }
+            let source = TreeFigure::new(&scene, &style).to_typst();
+            assert_eq!(source.matches("bytes(").count(), 1);
+            assert_eq!(source.matches("image(silhouette-1").count(), 6);
+        }
+    }
+
+    #[test]
+    fn test_silhouette_recipe_defaults() {
+        let kind = silhouette(SilhouetteSide::Node, 100);
+        let json = serde_json::to_string(&mark(&["A"], kind.clone())).unwrap();
+        // Usual settings are left out, so older recipes read the same.
+        assert!(json.contains("\"side\":\"node\""));
+        assert!(!json.contains("opacity") && !json.contains("each_tip"));
+        assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap().kind, kind);
+        let mut faded = each_tip(SilhouetteSide::Before);
+        if let CladeMarkKind::Silhouette { opacity, .. } = &mut faded {
+            *opacity = 40;
+        }
+        let json = serde_json::to_string(&mark(&["A"], faded.clone())).unwrap();
+        assert_eq!(
+            serde_json::from_str::<CladeMark>(&json).unwrap().kind,
+            faded
+        );
+        let source = TreeFigure::new(&marked(&[mark(&["A"], faded)]), &TreeFigureStyle::default())
+            .to_typst();
+        assert!(source.contains("0.400"));
+    }
+
     #[cfg(feature = "typst")]
     #[test]
     fn test_render_clade_marks() {
         let scene = marked(&[
+            mark(&["A", "B", "C"], each_tip(SilhouetteSide::Before)),
+            mark(&["A", "B", "C"], silhouette(SilhouetteSide::Above, 200)),
+            mark(&["A", "B"], silhouette(SilhouetteSide::Below, 100)),
+            mark(&["D", "E"], silhouette(SilhouetteSide::Node, 100)),
             mark(&["C"], silhouette(SilhouetteSide::Before, 100)),
             mark(&["D", "E"], silhouette(SilhouetteSide::After, 300)),
             mark(&["A", "B"], CladeMarkKind::Branches),

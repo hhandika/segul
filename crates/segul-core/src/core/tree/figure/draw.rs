@@ -5,12 +5,13 @@ use std::fmt::Write as _;
 
 use segul_plot::color::Rgb;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
-use segul_plot::typst::silhouette::SilhouetteLook;
+use segul_plot::typst::silhouette::{Silhouette, SilhouetteLook};
 
 use super::scene::LabelSpan;
 use super::{
-    CHAR_SHARE, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE, clade_bar_stroke,
-    clade_box_radius, clade_label_size, clade_label_width, silhouette_width, tip_display,
+    CHAR_SHARE, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE, SceneSilhouette,
+    clade_bar_stroke, clade_box_radius, clade_label_size, clade_label_width, silhouette_width,
+    tip_display,
 };
 use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign, SilhouetteSide};
 
@@ -171,24 +172,19 @@ impl<'a> Layout<'a> {
 
     pub(super) fn emit_silhouettes(&self, out: &mut String) {
         let (open, close) = self.flip_marks();
+        let mut drawings = Drawings::default();
         for (item, &x) in self.scene.silhouettes.iter().zip(&self.silhouette_xs) {
             let height = (item.draw_bottom - item.draw_top) * self.style.row_pt;
             if !self.shows_text(height) {
                 continue;
             }
-            let look = SilhouetteLook {
-                color: item.color,
-                opacity: 1.0,
-                flip: item.flip,
-                alt: Some(item.silhouette.name.clone()),
-            };
+            let width = silhouette_width(self.style, item);
+            let image = drawings.image(out, item, width, height);
             let _ = writeln!(
                 out,
-                "#place(top + left, dx: {}pt, dy: {}pt, {open}{}{close})",
+                "#place(top + left, dx: {}pt, dy: {}pt, {open}{image}{close})",
                 markup::num(x),
                 markup::num(self.py(item.draw_top)),
-                item.silhouette
-                    .typst_image(&look, silhouette_width(self.style, item), height)
             );
         }
     }
@@ -289,23 +285,26 @@ impl<'a> Layout<'a> {
         if !self.shows_text(self.style.symbol_size_pt) {
             return;
         }
-        let r = self.style.symbol_size_pt * 0.5;
         for s in &self.scene.symbols {
-            let (cx, cy) = (self.px(s.x), self.py(s.y));
-            if s.strong {
-                markup::dot(out, cx, cy, r, self.line);
-            } else {
-                let _ = writeln!(
-                    out,
-                    "#place(top + left, dx: {}pt, dy: {}pt, circle(radius: {}pt, fill: {}, stroke: 0.6pt + {}))",
-                    markup::num(cx - r),
-                    markup::num(cy - r),
-                    markup::num(r),
-                    markup::rgb(self.tokens.background),
-                    markup::rgb(self.line)
-                );
-            }
+            self.emit_symbol(out, (self.px(s.x), self.py(s.y)), s.strong);
         }
+    }
+
+    pub(super) fn emit_symbol(&self, out: &mut String, (cx, cy): (f64, f64), strong: bool) {
+        let r = self.style.symbol_size_pt * 0.5;
+        if strong {
+            markup::dot(out, cx, cy, r, self.line);
+            return;
+        }
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, circle(radius: {}pt, fill: {}, stroke: 0.6pt + {}))",
+            markup::num(cx - r),
+            markup::num(cy - r),
+            markup::num(r),
+            markup::rgb(self.tokens.background),
+            markup::rgb(self.line)
+        );
     }
 
     pub(super) fn emit_node_labels(&self, out: &mut String) {
@@ -337,7 +336,14 @@ impl<'a> Layout<'a> {
     pub(super) fn emit_tips(&self, out: &mut String) {
         let row = self.style.row_pt;
         let shows_names = self.style.show_tip_names && self.shows_text(self.style.tip_size_pt);
-        for (tip, pushed) in self.scene.tips.iter().zip(&self.pushed_names) {
+        let leader_ends = self.leader_ends();
+        for ((tip, pushed), leader) in self
+            .scene
+            .tips
+            .iter()
+            .zip(&self.pushed_names)
+            .zip(leader_ends)
+        {
             let cy = self.py(tip.y);
             let mut x = self.px(tip.x) + LABEL_GAP;
             if tip.folded_tips.is_some() {
@@ -367,7 +373,7 @@ impl<'a> Layout<'a> {
             }
             if self.style.align_tips {
                 // Leaders stop at a silhouette before the name.
-                let end = self.leader_end(tip.y) - LABEL_GAP * 0.5;
+                let end = leader - LABEL_GAP * 0.5;
                 if end - x > 2.0 {
                     let _ = writeln!(
                         out,
@@ -386,22 +392,38 @@ impl<'a> Layout<'a> {
         }
     }
 
-    // Where the dotted leader of an aligned name on row `y` ends.
-    fn leader_end(&self, y: f64) -> f64 {
-        self.scene
-            .silhouettes
-            .iter()
-            .zip(&self.silhouette_xs)
-            .filter(|(item, _)| {
-                item.side == SilhouetteSide::Before && item.top_y <= y && y <= item.bottom_y
-            })
-            .map(|(_, &x)| x)
-            .fold(self.label_x, f64::min)
+    // Where the dotted leader of each aligned name ends, in the order of
+    // `scene.tips`.
+    fn leader_ends(&self) -> Vec<f64> {
+        let mut ends = vec![self.label_x; self.scene.tips.len()];
+        for (item, &x) in self.scene.silhouettes.iter().zip(&self.silhouette_xs) {
+            if item.side == SilhouetteSide::Before {
+                for end in &mut ends[self.tips_on(item.top_y, item.bottom_y)] {
+                    *end = end.min(x);
+                }
+            }
+        }
+        ends
     }
 
     pub(super) fn emit_label(&self, out: &mut String, x: f64, cy: f64, spans: &[LabelSpan]) {
         let size = self.style.tip_size_pt;
         let h = self.style.row_pt.max(size * 1.2);
+        let Some(text) = self.label_text(spans, size) else {
+            return;
+        };
+        let (open, close) = self.flip_marks();
+        let _ = writeln!(
+            out,
+            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(height: {}pt, align(left + horizon, {text})){close})",
+            markup::num(x),
+            markup::num(cy - h * 0.5),
+            markup::num(h),
+        );
+    }
+
+    // Typst text of a tip name `size` points tall; none for an empty one.
+    pub(super) fn label_text(&self, spans: &[LabelSpan], size: f64) -> Option<String> {
         let weight = if self.style.bold_tips {
             ", weight: \"bold\""
         } else {
@@ -415,21 +437,66 @@ impl<'a> Layout<'a> {
                 format!("text({}{})", markup::string(&s.text), style)
             })
             .collect();
-        if parts.is_empty() {
-            return;
-        }
-        let (open, close) = self.flip_marks();
-        let _ = writeln!(
-            out,
-            "#place(top + left, dx: {}pt, dy: {}pt, {open}box(height: {}pt, align(left + horizon, text(size: {}pt{}, fill: {})[#{}])){close})",
-            markup::num(x),
-            markup::num(cy - h * 0.5),
-            markup::num(h),
-            markup::num(size),
-            weight,
-            markup::rgb(self.tokens.text),
-            parts.join("#")
-        );
+        (!parts.is_empty()).then(|| {
+            format!(
+                "text(size: {}pt{weight}, fill: {})[#{}]",
+                markup::num(size),
+                markup::rgb(self.tokens.text),
+                parts.join("#")
+            )
+        })
+    }
+}
+
+// Painted drawings already named in the source, so one drawn many times is
+// written once.
+#[derive(Default)]
+pub(super) struct Drawings {
+    names: HashMap<(String, String, u8), String>,
+    // Drawing of the last item; repeats follow each other.
+    last: Option<(*const Silhouette, Rgb, u8, String)>,
+}
+
+impl Drawings {
+    /// Typst image of `item`, naming its drawing in `out` first when it is
+    /// new.
+    pub(super) fn image(
+        &mut self,
+        out: &mut String,
+        item: &SceneSilhouette,
+        width_pt: f64,
+        height_pt: f64,
+    ) -> String {
+        let look = SilhouetteLook {
+            color: item.color,
+            opacity: f64::from(item.opacity) / 100.0,
+            flip: item.flip,
+            alt: Some(item.silhouette.name.clone()),
+        };
+        let pointer = std::sync::Arc::as_ptr(&item.silhouette);
+        let known = self
+            .last
+            .as_ref()
+            .filter(|(p, c, o, _)| *p == pointer && *c == item.color && *o == item.opacity)
+            .map(|(.., name)| name.clone());
+        let name = known.unwrap_or_else(|| {
+            let next = self.names.len() + 1;
+            self.names
+                .entry((
+                    item.silhouette.svg.clone(),
+                    item.color.to_hex(),
+                    item.opacity,
+                ))
+                .or_insert_with(|| {
+                    let name = format!("silhouette-{next}");
+                    let bytes = item.silhouette.typst_bytes(&look);
+                    let _ = writeln!(out, "#let {name} = {bytes}");
+                    name
+                })
+                .clone()
+        });
+        self.last = Some((pointer, item.color, item.opacity, name.clone()));
+        Silhouette::typst_image_of(&name, &look, width_pt, height_pt)
     }
 }
 

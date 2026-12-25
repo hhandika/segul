@@ -197,13 +197,14 @@ pub enum CladeMarkKind {
         style: CladeLabelStyle,
     },
     /// A silhouette beside the tip names, centered on the rows of the
-    /// marked tips. After the names, it sits past those `align_to` says.
+    /// marked tips, or at the marked node, as `side` says. After the names,
+    /// it sits past those `align_to` says.
     Silhouette {
         silhouette: Silhouette,
         #[serde(default)]
         side: SilhouetteSide,
         /// Height in percent of a row. Before the names, it is no taller
-        /// than the marked rows.
+        /// than the marked rows; at a node, than the rows on its side.
         #[serde(default = "default_silhouette_size")]
         size: u16,
         /// Faces the other side.
@@ -211,6 +212,13 @@ pub enum CladeMarkKind {
         flip: bool,
         #[serde(default)]
         align_to: CladeMarkAlign,
+        /// Percent, from 0 for invisible to 100.
+        #[serde(default = "default_opacity", skip_serializing_if = "is_opaque")]
+        opacity: u8,
+        /// Repeats beside the name of every marked tip, at most a row
+        /// tall. Silhouettes at a node never repeat.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        each_tip: bool,
     },
 }
 
@@ -223,7 +231,15 @@ fn default_silhouette_size() -> u16 {
     SILHOUETTE_SIZE
 }
 
-/// Which side of the tip names a silhouette sits on.
+fn default_opacity() -> u8 {
+    100
+}
+
+fn is_opaque(opacity: &u8) -> bool {
+    *opacity >= 100
+}
+
+/// Where a silhouette sits: beside the tip names, or at the marked node.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SilhouetteSide {
@@ -231,6 +247,19 @@ pub enum SilhouetteSide {
     Before,
     #[default]
     After,
+    /// On top of the branch leading to the node, ending at the node.
+    Above,
+    /// Under the branch leading to the node, ending at the node.
+    Below,
+    /// Centered on the node.
+    Node,
+}
+
+impl SilhouetteSide {
+    /// Whether it is at the marked node rather than beside the names.
+    pub fn is_at_node(self) -> bool {
+        matches!(self, Self::Above | Self::Below | Self::Node)
+    }
 }
 
 /// How a clade label's text and bar look, relative to the tip names and
@@ -380,10 +409,10 @@ impl CladeMark {
 
     /// The node of the marked clade in the tree `view` shows, or none when
     /// its tips no longer form a clade, such as after rerooting inside it.
-    /// A label or silhouette, which may span several clades, gives the
-    /// common ancestor of its tips.
+    /// A label or silhouette beside the names, which may span several
+    /// clades, gives the common ancestor of its tips.
     pub fn node(&self, view: &TreeView) -> Option<NodeId> {
-        if self.is_label() || self.is_silhouette() {
+        if self.is_label() || self.is_silhouette() && !self.is_at_node() {
             let ids = tip_ids(view.tree());
             let tips: Vec<NodeId> = self
                 .tips
@@ -421,6 +450,33 @@ impl CladeMark {
         top.is_finite().then_some((top, bottom))
     }
 
+    /// Tips and folded clades the marked tips show as, from the top row
+    /// down, each once.
+    pub fn shown_tips(&self, view: &TreeView) -> Vec<NodeId> {
+        let tree = view.tree();
+        let ids = tip_ids(tree);
+        let mut seen = ahash::AHashSet::new();
+        let mut shown: Vec<(f64, NodeId)> = self
+            .tips
+            .iter()
+            .filter_map(|name| {
+                let mut node = *ids.get(name.as_str())?;
+                // Folded clades may lie in one another; the outermost shows.
+                let mut above = Some(node);
+                while let Some(id) = above {
+                    if view.is_folded(id) {
+                        node = id;
+                    }
+                    above = tree.parent(id);
+                }
+                let y = view.y(node)?;
+                seen.insert(node).then_some((y, node))
+            })
+            .collect();
+        shown.sort_by(|a, b| a.0.total_cmp(&b.0));
+        shown.into_iter().map(|(_, node)| node).collect()
+    }
+
     /// Whether the mark draws a bar with a label.
     pub fn is_label(&self) -> bool {
         matches!(self.kind, CladeMarkKind::Label { .. })
@@ -429,6 +485,19 @@ impl CladeMark {
     /// Whether the mark draws a silhouette.
     pub fn is_silhouette(&self) -> bool {
         self.silhouette().is_some()
+    }
+
+    /// Whether the mark draws a silhouette at its node.
+    pub fn is_at_node(&self) -> bool {
+        matches!(&self.kind, CladeMarkKind::Silhouette { side, .. } if side.is_at_node())
+    }
+
+    /// Whether the mark repeats a silhouette beside every marked tip.
+    pub fn repeats(&self) -> bool {
+        matches!(
+            &self.kind,
+            CladeMarkKind::Silhouette { side, each_tip: true, .. } if !side.is_at_node()
+        )
     }
 
     /// The silhouette the mark draws, if any.

@@ -106,8 +106,7 @@ impl<'a> Layout<'a> {
         };
         let margin = self.style.margin_pt.max(0.0);
         let tree_top = self.top - self.style.row_pt * 0.5;
-        let tree_bottom =
-            self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5;
+        let tree_bottom = self.tree_bottom();
         let (align, dx, dy) = match legend.corner {
             TreeLegendCorner::TopLeft => ("top + left", self.left, tree_top),
             TreeLegendCorner::TopRight => ("top + right", -margin, tree_top),
@@ -209,8 +208,15 @@ impl<'a> Layout<'a> {
         }
     }
 
+    // Bottom of the tree drawing.
+    fn tree_bottom(&self) -> f64 {
+        self.bottom.unwrap_or_else(|| {
+            self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5
+        })
+    }
+
     pub(super) fn axis_top(&self) -> f64 {
-        self.py(self.scene.row_count.saturating_sub(1) as f64) + self.style.row_pt * 0.5 + AXIS_GAP
+        self.tree_bottom() + AXIS_GAP
     }
 
     pub(super) fn emit_grid(&self, out: &mut String) {

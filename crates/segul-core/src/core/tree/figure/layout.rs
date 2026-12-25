@@ -1,5 +1,6 @@
 //! Sizes and positions of the parts of a tree figure.
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 
 use segul_plot::color::ui::ChartTokens;
@@ -25,6 +26,33 @@ struct Beside {
 }
 
 impl<'a> Layout<'a> {
+    // The title, colors, and top of a figure that places the rest itself.
+    pub(super) fn frame(scene: &'a TreeScene, style: &'a TreeFigureStyle) -> Self {
+        let tokens = ChartTokens::with_background(&style.theme, style.background);
+        let margin = style.margin_pt.max(0.0);
+        Self {
+            scene,
+            style,
+            tokens,
+            line: style.branch_color.unwrap_or(tokens.text),
+            left: margin,
+            top: margin + title_height(style) + style.row_pt * 0.5,
+            x_min: scene.x_range.0,
+            per_unit: 0.0,
+            tree_width: 0.0,
+            label_x: 0.0,
+            names_end: 0.0,
+            bar_xs: Vec::new(),
+            silhouette_xs: Vec::new(),
+            pushed_names: Vec::new(),
+            timescale: Vec::new(),
+            bottom: None,
+            width: 0.0,
+            height: 0.0,
+            flip_text: false,
+        }
+    }
+
     pub(super) fn with_flip(
         scene: &'a TreeScene,
         style: &'a TreeFigureStyle,
@@ -33,10 +61,7 @@ impl<'a> Layout<'a> {
         let tokens = ChartTokens::with_background(&style.theme, style.background);
         let line = style.branch_color.unwrap_or(tokens.text);
         let margin = style.margin_pt.max(0.0);
-        let title_h = match &style.title {
-            Some(title) if !title.is_empty() => style.tip_size_pt * 2.2,
-            _ => 0.0,
-        };
+        let title_h = title_height(style);
         let label_w = if style.show_tip_names {
             scene
                 .tips
@@ -107,6 +132,7 @@ impl<'a> Layout<'a> {
             names_end: left + tree_width,
             bar_xs: Vec::new(),
             timescale,
+            bottom: None,
             width: 0.0,
             height,
             flip_text,
@@ -114,6 +140,7 @@ impl<'a> Layout<'a> {
         layout.place_before_names();
         layout.names_end = layout.name_end(f64::NEG_INFINITY, f64::INFINITY);
         layout.place_bars(&bar_widths);
+        layout.place_at_nodes();
         let bars_right = scene
             .clade_bars
             .iter()
@@ -229,12 +256,12 @@ impl<'a> Layout<'a> {
             return;
         }
         order.sort_by_key(|&i| items[i].column);
-        let covers = |item: &SceneSilhouette, y: f64| item.top_y <= y && y <= item.bottom_y;
+        let covered = |item: &SceneSilhouette| self.tips_on(item.top_y, item.bottom_y);
         let end = |i: usize, x: f64| x + silhouette_width(self.style, &items[i]) + LABEL_GAP;
         let mut xs = vec![0.0; items.len()];
         for (n, &i) in order.iter().enumerate() {
-            let tips = self.scene.tips.iter().filter(|t| covers(&items[i], t.y));
-            let mut x = tips
+            let mut x = self.scene.tips[covered(&items[i])]
+                .iter()
                 .map(|t| {
                     let wedge = t.folded_tips.map_or(0.0, |_| t.wedge_width(row));
                     self.px(t.x) + wedge + LABEL_GAP
@@ -243,7 +270,11 @@ impl<'a> Layout<'a> {
             if is_aligned {
                 x = x.max(self.label_x);
             }
-            for &j in &order[..n] {
+            // Those of one column never overlap.
+            let lower = order[..n]
+                .iter()
+                .take_while(|&&j| items[j].column < items[i].column);
+            for &j in lower {
                 let (a, b) = (&items[i], &items[j]);
                 if spans_overlap(
                     (a.top_y - 0.5, a.bottom_y + 0.5),
@@ -254,18 +285,13 @@ impl<'a> Layout<'a> {
             }
             xs[i] = x;
         }
-        let pushed: Vec<Option<f64>> = self
-            .scene
-            .tips
-            .iter()
-            .map(|t| {
-                order
-                    .iter()
-                    .filter(|&&i| covers(&items[i], t.y))
-                    .map(|&i| end(i, xs[i]))
-                    .reduce(f64::max)
-            })
-            .collect();
+        let mut pushed: Vec<Option<f64>> = vec![None; self.scene.tips.len()];
+        for &i in &order {
+            for start in &mut pushed[covered(&items[i])] {
+                let x = end(i, xs[i]);
+                *start = Some(start.map_or(x, |s| s.max(x)));
+            }
+        }
         self.pushed_names = pushed;
         if is_aligned {
             let column = order
@@ -278,6 +304,27 @@ impl<'a> Layout<'a> {
             }
         }
         self.silhouette_xs = xs;
+    }
+
+    // Indexes of the tips on rows `top_y` to `bottom_y`; tips are listed
+    // from the top row down.
+    pub(super) fn tips_on(&self, top_y: f64, bottom_y: f64) -> std::ops::Range<usize> {
+        let tips = &self.scene.tips;
+        let start = tips.partition_point(|t| t.y < top_y);
+        start..tips.partition_point(|t| t.y <= bottom_y).max(start)
+    }
+
+    // Puts silhouettes at their nodes, inside the left edge of the tree.
+    fn place_at_nodes(&mut self) {
+        for (i, item) in self.scene.silhouettes.iter().enumerate() {
+            let width = silhouette_width(self.style, item);
+            let x = match item.side {
+                SilhouetteSide::Above | SilhouetteSide::Below => self.px(item.x) - width,
+                SilhouetteSide::Node => self.px(item.x) - width / 2.0,
+                SilhouetteSide::Before | SilhouetteSide::After => continue,
+            };
+            self.silhouette_xs[i] = x.max(self.left);
+        }
     }
 
     // Places the clade bars and the silhouettes after the names: past the
@@ -299,7 +346,7 @@ impl<'a> Layout<'a> {
             Beside {
                 column: item.column,
                 align_to: item.align_to,
-                rows: item.name_rows(),
+                rows: item.align_rows,
                 edges: (item.draw_top, item.draw_bottom),
             }
         });
@@ -307,15 +354,22 @@ impl<'a> Layout<'a> {
         let mut order: Vec<usize> = (0..marks.len()).collect();
         order.sort_by_key(|&i| marks[i].column);
         let mut anchors = vec![0.0; marks.len()];
+        // Drawings of a mark that repeats line up after the same names.
+        let mut ends: HashMap<(u64, u64), f64> = HashMap::new();
         for (n, &i) in order.iter().enumerate() {
             let mark = &marks[i];
             let mut anchor = match mark.align_to {
                 CladeMarkAlign::Tree => self.names_end,
-                CladeMarkAlign::Clade => self.name_end(mark.rows.0, mark.rows.1),
+                CladeMarkAlign::Clade => *ends
+                    .entry((mark.rows.0.to_bits(), mark.rows.1.to_bits()))
+                    .or_insert_with(|| self.name_end(mark.rows.0, mark.rows.1)),
             };
             for &j in &order[..n] {
                 let lower = &marks[j];
-                if lower.column < mark.column && spans_overlap(lower.edges, mark.edges) {
+                if lower.column >= mark.column {
+                    break;
+                }
+                if spans_overlap(lower.edges, mark.edges) {
                     anchor = anchor.max(anchors[j]);
                 }
             }
@@ -450,6 +504,13 @@ impl<'a> Layout<'a> {
             markup::rgb(style.color),
             markup::string(content)
         );
+    }
+}
+
+fn title_height(style: &TreeFigureStyle) -> f64 {
+    match &style.title {
+        Some(title) if !title.is_empty() => style.tip_size_pt * 2.2,
+        _ => 0.0,
     }
 }
 

@@ -1,5 +1,7 @@
 //! What a tree figure draws, in rows down and scale units across.
 
+use std::sync::Arc;
+
 use segul_plot::color::Rgb;
 use segul_plot::typst::silhouette::Silhouette;
 
@@ -148,10 +150,11 @@ pub struct SceneCladeBar {
     pub style: CladeLabelStyle,
 }
 
-/// Silhouette beside the tip names of the marked tips.
+/// Silhouette beside the tip names of the marked tips, or at a node.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SceneSilhouette {
-    pub silhouette: Silhouette,
+    /// Shared by the drawings of a mark that repeats.
+    pub silhouette: Arc<Silhouette>,
     /// Width divided by height.
     pub ratio: f64,
     /// Heights in rows of the first and last marked row.
@@ -160,23 +163,26 @@ pub struct SceneSilhouette {
     /// Heights in rows of the drawing's edges.
     pub draw_top: f64,
     pub draw_bottom: f64,
+    /// The marked node, or the tip a repeated drawing is beside.
+    pub node: NodeId,
+    /// Position of `node` across, and its height in rows.
+    pub x: f64,
+    pub y: f64,
+    /// Height asked for, in percent of a row.
+    pub size: u16,
+    /// Whether it is one of the drawings of a mark that repeats.
+    pub repeats: bool,
     pub side: SilhouetteSide,
     /// Which names it lines up after.
     pub align_to: CladeMarkAlign,
+    /// First and last row whose names it lines up after within its mark.
+    pub align_rows: (f64, f64),
+    /// Percent.
+    pub opacity: u8,
     pub flip: bool,
     pub color: Rgb,
     /// Column counted outward, shared with the clade bars after the names.
     pub column: usize,
-}
-
-impl SceneSilhouette {
-    /// First and last row whose names the drawing may run into.
-    pub(super) fn name_rows(&self) -> (f64, f64) {
-        name_rows(
-            (self.top_y, self.bottom_y),
-            (self.draw_top, self.draw_bottom),
-        )
-    }
 }
 
 fn name_rows(rows: (f64, f64), edges: (f64, f64)) -> (f64, f64) {
@@ -184,6 +190,25 @@ fn name_rows(rows: (f64, f64), edges: (f64, f64)) -> (f64, f64) {
         rows.0.min(edges.0 - 0.5 + 1e-6),
         rows.1.max(edges.1 + 0.5 - 1e-6),
     )
+}
+
+impl SceneSilhouette {
+    /// Moves the drawing `dx` back across and `dy` rows up, in a scene of
+    /// `rows` rows, as a figure of one clade does.
+    pub fn move_to_clade(&mut self, dx: f64, dy: f64, rows: usize) {
+        self.x -= dx;
+        self.y -= dy;
+        self.top_y -= dy;
+        self.bottom_y -= dy;
+        self.align_rows.0 -= dy;
+        self.align_rows.1 -= dy;
+        let edges = if self.side.is_at_node() {
+            node_edges(self.y, self.size, self.side, rows)
+        } else {
+            silhouette_edges((self.top_y, self.bottom_y), self.size, self.side, rows)
+        };
+        (self.draw_top, self.draw_bottom) = edges;
+    }
 }
 
 /// A [`CladeMark`] placed on the rows of a [`TreeView`].
@@ -205,6 +230,9 @@ pub struct CladePlacement {
     /// Edges in rows of what a label or silhouette draws.
     pub draw_top: f64,
     pub draw_bottom: f64,
+    /// First and last row of the whole mark. Marks that repeat have a
+    /// placement for each tip, with its own row in `top_y` and `bottom_y`.
+    pub mark_rows: (f64, f64),
     /// Column of a label or silhouette, counted outward from the tip
     /// names; zero for other marks. Silhouettes before the names count
     /// their own columns, outward from the tips.
@@ -215,10 +243,32 @@ impl CladePlacement {
     /// First and last row whose names a label or silhouette after the names
     /// sits past.
     pub fn name_rows(&self) -> (f64, f64) {
-        name_rows(
-            (self.top_y, self.bottom_y),
-            (self.draw_top, self.draw_bottom),
-        )
+        name_rows(self.mark_rows, (self.draw_top, self.draw_bottom))
+    }
+}
+
+/// Space between a branch and the silhouette above or below it, in rows.
+pub(super) const NODE_GAP: f64 = 0.12;
+
+// Edges in rows of a silhouette at a node on row `y`, kept on the `rows` of
+// the tree.
+fn node_edges(y: f64, size: u16, side: SilhouetteSide, rows: usize) -> (f64, f64) {
+    let (lo, hi) = SILHOUETTE_SIZE_RANGE;
+    let height = f64::from(size.clamp(lo, hi)) / 100.0;
+    let (above, below) = (y + 0.5, rows as f64 - 0.5 - y);
+    match side {
+        SilhouetteSide::Above => {
+            let bottom = y - NODE_GAP;
+            (bottom - height.min(above - NODE_GAP), bottom)
+        }
+        SilhouetteSide::Below => {
+            let top = y + NODE_GAP;
+            (top, top + height.min(below - NODE_GAP))
+        }
+        _ => {
+            let half = (height / 2.0).min(above).min(below);
+            (y - half, y + half)
+        }
     }
 }
 
@@ -233,7 +283,7 @@ fn silhouette_edges(
     let (lo, hi) = SILHOUETTE_SIZE_RANGE;
     let most = match side {
         SilhouetteSide::Before => bottom_y - top_y + 1.0,
-        SilhouetteSide::After => rows.max(1) as f64,
+        _ => rows.max(1) as f64,
     };
     let height = (f64::from(size.clamp(lo, hi)) / 100.0).min(most);
     let last = (rows as f64 - 0.5 - height).max(-0.5);
@@ -247,66 +297,22 @@ pub(super) fn spans_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
 }
 
 /// Places `marks` on the rows of `view`, leaving out marks whose clade is
-/// not in the tree or hidden in a folded clade.
+/// not in the tree or hidden in a folded clade. A mark that repeats gives a
+/// placement for each tip.
 pub fn place_clade_marks(
     view: &TreeView,
     scale: TreeScale,
     marks: &[CladeMark],
 ) -> Vec<CladePlacement> {
-    let tree = view.tree();
     let mut placed: Vec<CladePlacement> = marks
         .iter()
         .enumerate()
-        .filter_map(|(index, mark)| {
-            let node = mark.node(view)?;
-            let (top_y, bottom_y) = mark.rows(view)?;
-            let x = view.x(node, scale);
-            let edges = match mark.kind {
-                CladeMarkKind::Silhouette { size, side, .. } => {
-                    silhouette_edges((top_y, bottom_y), size, side, view.row_count())
-                }
-                _ => (top_y - 0.5, bottom_y + 0.5),
-            };
-            if mark.is_label() || mark.is_silhouette() {
-                return Some(CladePlacement {
-                    index,
-                    node,
-                    nodes: vec![node],
-                    x,
-                    tips_x: x,
-                    top_y,
-                    bottom_y,
-                    draw_top: edges.0,
-                    draw_bottom: edges.1,
-                    column: 0,
-                });
+        .flat_map(|(index, mark)| {
+            if mark.repeats() {
+                place_each_tip(view, scale, index, mark)
+            } else {
+                place_mark(view, scale, index, mark).into_iter().collect()
             }
-            view.y(node)?;
-            // Nodes shown stop at folded clades; the farthest tip counts
-            // every node, as folded clades reach it too.
-            let mut nodes = Vec::new();
-            let mut tips_x = x;
-            let mut stack = vec![(node, true)];
-            while let Some((id, shown)) = stack.pop() {
-                if shown {
-                    nodes.push(id);
-                }
-                tips_x = tips_x.max(view.x(id, scale));
-                let shows_children = shown && !view.is_folded(id);
-                stack.extend(tree.children(id).map(|c| (c, shows_children)));
-            }
-            Some(CladePlacement {
-                index,
-                node,
-                nodes,
-                x,
-                tips_x,
-                top_y,
-                bottom_y,
-                draw_top: edges.0,
-                draw_bottom: edges.1,
-                column: 0,
-            })
         })
         .collect();
     assign_columns(&mut placed, |p| match marks[p.index].kind {
@@ -327,36 +333,145 @@ pub fn place_clade_marks(
     placed
 }
 
+// One placement for each tip and folded clade the marked tips show as.
+fn place_each_tip(
+    view: &TreeView,
+    scale: TreeScale,
+    index: usize,
+    mark: &CladeMark,
+) -> Vec<CladePlacement> {
+    let CladeMarkKind::Silhouette { size, .. } = mark.kind else {
+        return Vec::new();
+    };
+    let half = f64::from(size.clamp(SILHOUETTE_SIZE_RANGE.0, 100)) / 200.0;
+    let shown: Vec<(NodeId, f64)> = mark
+        .shown_tips(view)
+        .into_iter()
+        .filter_map(|node| Some((node, view.y(node)?)))
+        .collect();
+    let (Some(first), Some(last)) = (shown.first(), shown.last()) else {
+        return Vec::new();
+    };
+    let mark_rows = (first.1, last.1);
+    shown
+        .iter()
+        .map(|&(node, y)| CladePlacement {
+            index,
+            node,
+            nodes: vec![node],
+            x: view.x(node, scale),
+            tips_x: view.x(node, scale),
+            top_y: y,
+            bottom_y: y,
+            draw_top: y - half,
+            draw_bottom: y + half,
+            mark_rows,
+            column: 0,
+        })
+        .collect()
+}
+
+fn place_mark(
+    view: &TreeView,
+    scale: TreeScale,
+    index: usize,
+    mark: &CladeMark,
+) -> Option<CladePlacement> {
+    let tree = view.tree();
+    let node = mark.node(view)?;
+    let (top_y, bottom_y) = mark.rows(view)?;
+    let x = view.x(node, scale);
+    let edges = match mark.kind {
+        CladeMarkKind::Silhouette { size, side, .. } if side.is_at_node() => {
+            node_edges(view.y(node)?, size, side, view.row_count())
+        }
+        CladeMarkKind::Silhouette { size, side, .. } => {
+            silhouette_edges((top_y, bottom_y), size, side, view.row_count())
+        }
+        _ => (top_y - 0.5, bottom_y + 0.5),
+    };
+    let mut nodes = Vec::new();
+    let mut tips_x = x;
+    if mark.is_label() || mark.is_silhouette() {
+        nodes.push(node);
+    } else {
+        view.y(node)?;
+        // Nodes shown stop at folded clades; the farthest tip counts every
+        // node, as folded clades reach it too.
+        let mut stack = vec![(node, true)];
+        while let Some((id, shown)) = stack.pop() {
+            if shown {
+                nodes.push(id);
+            }
+            tips_x = tips_x.max(view.x(id, scale));
+            let shows_children = shown && !view.is_folded(id);
+            stack.extend(tree.children(id).map(|c| (c, shows_children)));
+        }
+    }
+    Some(CladePlacement {
+        index,
+        node,
+        nodes,
+        x,
+        tips_x,
+        top_y,
+        bottom_y,
+        draw_top: edges.0,
+        draw_bottom: edges.1,
+        mark_rows: (top_y, bottom_y),
+        column: 0,
+    })
+}
+
 // Gives each mark `edges` takes the innermost column where its edges, in
-// rows, overlap no other; smaller clades go first, so they sit nearest.
+// rows, overlap no other; smaller clades go first, so they sit nearest. The
+// drawings of a mark that repeats share a column.
 fn assign_columns(
     placed: &mut [CladePlacement],
     edges: impl Fn(&CladePlacement) -> Option<(f64, f64)>,
 ) {
-    let mut labels: Vec<usize> = (0..placed.len())
-        .filter(|&i| edges(&placed[i]).is_some())
-        .collect();
-    labels.sort_by(|&a, &b| {
-        let span = |p: &CladePlacement| p.bottom_y - p.top_y;
-        span(&placed[a])
-            .total_cmp(&span(&placed[b]))
-            .then(placed[a].index.cmp(&placed[b].index))
-    });
-    let mut columns: Vec<Vec<(f64, f64)>> = Vec::new();
-    for i in labels {
-        let Some(span) = edges(&placed[i]) else {
+    // Placements of a mark follow each other.
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for (i, place) in placed.iter().enumerate() {
+        if edges(place).is_none() {
             continue;
-        };
+        }
+        match groups.last_mut() {
+            Some((index, members)) if *index == place.index => members.push(i),
+            _ => groups.push((place.index, vec![i])),
+        }
+    }
+    let span = |members: &[usize]| {
+        let p = &placed[members[0]];
+        p.bottom_y - p.top_y
+    };
+    groups.sort_by(|a, b| span(&a.1).total_cmp(&span(&b.1)).then(a.0.cmp(&b.0)));
+    // Spans of each column from the top down; they never overlap.
+    let mut columns: Vec<Vec<(f64, f64)>> = Vec::new();
+    for (_, members) in groups {
+        let spans: Vec<(f64, f64)> = members.iter().filter_map(|&i| edges(&placed[i])).collect();
         let free = columns
             .iter()
-            .position(|spans| spans.iter().all(|&other| !spans_overlap(span, other)));
+            .position(|taken| spans.iter().all(|&span| is_free(taken, span)));
         let column = free.unwrap_or_else(|| {
             columns.push(Vec::new());
             columns.len() - 1
         });
-        columns[column].push(span);
-        placed[i].column = column;
+        columns[column].extend(spans);
+        columns[column].sort_by(|a, b| a.0.total_cmp(&b.0));
+        for i in members {
+            placed[i].column = column;
+        }
     }
+}
+
+// Whether `span` overlaps none of `taken`, sorted spans that do not overlap
+// each other.
+fn is_free(taken: &[(f64, f64)], span: (f64, f64)) -> bool {
+    let after = taken.partition_point(|other| other.1 <= span.0 + 1e-9);
+    taken
+        .get(after)
+        .is_none_or(|&other| !spans_overlap(span, other))
 }
 
 /// Everything a tree figure draws, in rows down and scale units across.
@@ -455,6 +570,9 @@ impl TreeScene {
         } else {
             Vec::new()
         };
+        // The drawing of the last mark, shared when the mark repeats.
+        let mut last = None;
+        let mut drawing: Option<(Arc<Silhouette>, f64)> = None;
         for place in placed {
             let mark = &marks[place.index];
             match &mark.kind {
@@ -492,24 +610,44 @@ impl TreeScene {
                     side,
                     flip,
                     align_to,
+                    size,
+                    opacity,
                     ..
                 } => {
-                    // Recipes may hold files that cannot be drawn.
-                    if silhouette.validate().is_err() {
-                        continue;
+                    if last != Some(place.index) {
+                        // Recipes may hold files that cannot be drawn.
+                        last = Some(place.index);
+                        drawing = silhouette
+                            .validate()
+                            .and_then(|()| silhouette.aspect_ratio())
+                            .ok()
+                            .map(|ratio| (Arc::new(silhouette.clone()), ratio));
                     }
-                    let Ok(ratio) = silhouette.aspect_ratio() else {
+                    let Some((silhouette, ratio)) = &drawing else {
                         continue;
                     };
                     self.silhouettes.push(SceneSilhouette {
-                        silhouette: silhouette.clone(),
-                        ratio,
+                        silhouette: Arc::clone(silhouette),
+                        ratio: *ratio,
                         top_y: place.top_y,
                         bottom_y: place.bottom_y,
                         draw_top: place.draw_top,
                         draw_bottom: place.draw_bottom,
+                        node: place.node,
+                        x: place.x,
+                        y: view
+                            .y(place.node)
+                            .unwrap_or((place.top_y + place.bottom_y) / 2.0),
+                        size: if mark.repeats() {
+                            (*size).clamp(SILHOUETTE_SIZE_RANGE.0, 100)
+                        } else {
+                            (*size).clamp(SILHOUETTE_SIZE_RANGE.0, SILHOUETTE_SIZE_RANGE.1)
+                        },
+                        repeats: mark.repeats(),
                         side: *side,
                         align_to: *align_to,
+                        align_rows: place.name_rows(),
+                        opacity: (*opacity).min(100),
                         flip: *flip,
                         color: mark.color,
                         column: place.column,

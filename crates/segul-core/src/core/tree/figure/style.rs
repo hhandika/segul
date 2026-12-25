@@ -157,9 +157,24 @@ impl TreeTimescale {
     }
 }
 
+/// Shape a [`TreeFigure`] draws the tree in.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub enum TreeFigureShape {
+    /// Tips in rows, with the root on the left.
+    #[default]
+    Rectangular,
+    /// Tips around a circle, or a fan when `open_angle` is below 360
+    /// degrees, with the root in the middle. Draws branches, names,
+    /// symbols, timescale rings, silhouettes, the scale bar, and the legend;
+    /// highlighted and labeled clades, node values, node bars, the grid, and
+    /// the ruler are left out.
+    Circular { open_angle: f64 },
+}
+
 /// How a [`TreeFigure`] looks. Sizes are in Typst points.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TreeFigureStyle {
+    pub shape: TreeFigureShape,
     pub theme: Theme,
     /// Figure background; none uses the theme's. Text and lines follow it
     /// to stay readable.
@@ -218,6 +233,7 @@ pub struct TreeFigureStyle {
 impl Default for TreeFigureStyle {
     fn default() -> Self {
         Self {
+            shape: TreeFigureShape::Rectangular,
             theme: Theme::Light,
             background: None,
             font_family: None,
