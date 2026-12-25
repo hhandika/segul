@@ -20,7 +20,7 @@
 //! let scene = TanglegramScene {
 //!     left: TreeScene::from_view(&left, TreeScale::Length),
 //!     right: TreeScene::from_view(&right, TreeScale::Length),
-//!     links: vec![TanglegramLink { left_y: 0.0, right_y: 0.0, color: None }],
+//!     links: vec![TanglegramLink { left_y: 0.0, right_y: 0.0, color: None, width: None }],
 //! };
 //! let style = TanglegramStyle::default();
 //! let source = TanglegramFigure::new(&scene, &style).to_typst();
@@ -56,6 +56,9 @@ pub struct TanglegramLink {
     pub right_y: f64,
     /// Line color; none uses [`TanglegramStyle::link_color`].
     pub color: Option<Rgb>,
+    /// Line width as a multiple of [`TanglegramStyle::link_width_pt`]; none
+    /// is 1.
+    pub width: Option<f64>,
 }
 
 /// Both trees and the lines between their linked tips.
@@ -372,7 +375,6 @@ impl<'a> Parts<'a> {
             .style
             .link_color
             .unwrap_or_else(|| blend(self.tokens.axis, self.tokens.background, 0.7));
-        let thickness = markup::num(self.style.link_width_pt.max(0.1));
         let edge = self.left.width;
         let far = edge + self.gutter;
         let mid = edge + self.gutter * 0.5;
@@ -382,6 +384,11 @@ impl<'a> Parts<'a> {
             let x1 = self.left.tip_end(link.left_y).min(edge);
             let x2 = (far + self.right.width - self.right.tip_end(link.right_y)).max(far);
             let color = markup::rgb(link.color.unwrap_or(default));
+            let scale = link
+                .width
+                .filter(|w| w.is_finite() && *w > 0.0)
+                .unwrap_or(1.0);
+            let thickness = markup::num((self.style.link_width_pt * scale).max(0.1));
             let _ = writeln!(
                 out,
                 "#place(top + left, curve(stroke: {thickness}pt + {color}, \
@@ -426,6 +433,7 @@ mod test {
                     left_y: i as f64,
                     right_y: (2 - i) as f64,
                     color: (i == 1).then(|| Rgb::new(0xD9, 0x5F, 0x02)),
+                    width: None,
                 })
                 .collect(),
         }
@@ -457,6 +465,21 @@ mod test {
         assert_eq!(source.matches("Hosts and parasites").count(), 1);
         // Right tree names turn back to read left to right.
         assert!(source.contains("scale(x: -100%, box("));
+    }
+
+    #[test]
+    fn test_link_widths() {
+        let mut scene = scene();
+        scene.links[1].width = Some(4.0);
+        // Widths that cannot be drawn keep the default.
+        scene.links[2].width = Some(f64::NAN);
+        let style = TanglegramStyle {
+            link_width_pt: 0.5,
+            ..TanglegramStyle::default()
+        };
+        let source = TanglegramFigure::new(&scene, &style).to_typst();
+        assert_eq!(source.matches("curve(stroke: 0.50pt").count(), 2);
+        assert_eq!(source.matches("curve(stroke: 2.00pt").count(), 1);
     }
 
     #[test]

@@ -22,6 +22,7 @@ New Features:
 - Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
 - Circular and fan-shaped tree figures, with silhouettes, timescale rings, and names that shrink to fit.
 - Geologic timescale under dated trees in tree figures.
+- Color and width of single lines between two trees drawn side by side.
 - Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
 
 Performance:
