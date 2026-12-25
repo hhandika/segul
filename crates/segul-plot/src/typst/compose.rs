@@ -842,8 +842,9 @@ mod test {
 
     fn items_page() -> ComposedPage {
         use crate::typst::items::{
-            ImageItem, LineItem, ShapeDirection, ShapeItem, ShapeKind, TextItem,
+            ImageItem, LineItem, ShapeDirection, ShapeItem, ShapeKind, SilhouetteItem, TextItem,
         };
+        use crate::typst::silhouette::Silhouette;
 
         ComposedPage::new(1, 1, Vec::new()).with_items(vec![
             PageItem::Text(TextItem {
@@ -874,6 +875,12 @@ mod test {
                 border: Some(LineStroke::default()),
                 alt: Some("A \"map\"".into()),
                 ..ImageItem::default()
+            }),
+            PageItem::Silhouette(SilhouetteItem {
+                silhouette: Silhouette::new("Box", String::from_utf8_lossy(SVG)).unwrap(),
+                opacity: 0.5,
+                flip: true,
+                ..SilhouetteItem::default()
             }),
         ])
     }

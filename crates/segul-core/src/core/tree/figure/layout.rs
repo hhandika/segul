@@ -5,13 +5,24 @@ use std::fmt::Write as _;
 use segul_plot::color::ui::ChartTokens;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
 
+use super::scene::spans_overlap;
 use super::timescale::{numbers_height, timescale_row, timescale_rows};
 use super::{
     AXIS_AREA, AXIS_GAP, CHAR_SHARE, CLADE_BAR_GAP, LABEL_GAP, Layout, MIN_SHOWN_TEXT,
-    MIN_TREE_WIDTH, TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke, clade_label_width,
-    text_width, tip_display,
+    MIN_TREE_WIDTH, SceneSilhouette, TreeAxisKind, TreeFigureStyle, TreeScene, clade_bar_stroke,
+    clade_label_width, silhouette_width, text_width, tip_display,
 };
-use crate::core::tree::recipe::CladeMarkAlign;
+use crate::core::tree::recipe::{CladeMarkAlign, SilhouetteSide};
+
+/// A clade bar or silhouette after the tip names.
+struct Beside {
+    column: usize,
+    align_to: CladeMarkAlign,
+    /// Rows whose names it lines up after.
+    rows: (f64, f64),
+    /// Edges in rows of what it draws.
+    edges: (f64, f64),
+}
 
 impl<'a> Layout<'a> {
     pub(super) fn with_flip(
@@ -40,7 +51,7 @@ impl<'a> Layout<'a> {
             0.0
         };
         let bar_widths = clade_bar_widths(scene, style);
-        let bars_w: f64 = bar_widths.iter().sum();
+        let bars_w: f64 = bar_widths.iter().sum::<f64>() + before_width(scene, style);
         let tree_width = match style.width_pt {
             Some(total) => {
                 (total - 2.0 * margin - LABEL_GAP - label_w - bars_w).max(MIN_TREE_WIDTH)
@@ -91,6 +102,8 @@ impl<'a> Layout<'a> {
             per_unit,
             tree_width,
             label_x,
+            silhouette_xs: vec![0.0; scene.silhouettes.len()],
+            pushed_names: vec![None; scene.tips.len()],
             names_end: left + tree_width,
             bar_xs: Vec::new(),
             timescale,
@@ -98,13 +111,21 @@ impl<'a> Layout<'a> {
             height,
             flip_text,
         };
+        layout.place_before_names();
         layout.names_end = layout.name_end(f64::NEG_INFINITY, f64::INFINITY);
-        layout.bar_xs = layout.place_bars(&bar_widths);
+        layout.place_bars(&bar_widths);
         let bars_right = scene
             .clade_bars
             .iter()
             .zip(&layout.bar_xs)
             .map(|(bar, x)| x + clade_bar_stroke(style, bar) + clade_label_width(style, bar))
+            .chain(
+                scene
+                    .silhouettes
+                    .iter()
+                    .zip(&layout.silhouette_xs)
+                    .map(|(item, x)| x + silhouette_width(style, item)),
+            )
             .fold(f64::NEG_INFINITY, f64::max);
         // Fitted figures end at the content; set widths never shrink.
         let content = layout
@@ -129,12 +150,18 @@ impl<'a> Layout<'a> {
         let shows_names = self.style.show_tip_names;
         let size = self.style.tip_size_pt;
         let mut end = f64::NEG_INFINITY;
-        for tip in &self.scene.tips {
+        for (tip, pushed) in self.scene.tips.iter().zip(&self.pushed_names) {
             if tip.y < top_y || tip.y > bottom_y {
                 continue;
             }
             let x = self.px(tip.x);
-            let tip_end = if tip.folded_tips.is_some() {
+            let tip_end = if let Some(start) = pushed {
+                if shows_names {
+                    start + text_width(&tip_display(tip), size)
+                } else {
+                    *start
+                }
+            } else if tip.folded_tips.is_some() {
                 let wedge = x + tip.wedge_width(row);
                 if shows_names {
                     wedge + LABEL_GAP + text_width(&tip_display(tip), size)
@@ -164,12 +191,14 @@ impl<'a> Layout<'a> {
     /// starts, or the tips themselves when names are hidden.
     pub(super) fn name_start(&self, top_y: f64, bottom_y: f64) -> f64 {
         let mut start = f64::INFINITY;
-        for tip in &self.scene.tips {
+        for (tip, pushed) in self.scene.tips.iter().zip(&self.pushed_names) {
             if tip.y < top_y || tip.y > bottom_y {
                 continue;
             }
             let x = self.px(tip.x);
-            let tip_start = if !self.style.show_tip_names {
+            let tip_start = if let Some(start) = pushed {
+                *start
+            } else if !self.style.show_tip_names {
                 x
             } else if tip.folded_tips.is_some() {
                 x + tip.wedge_width(self.style.row_pt) + LABEL_GAP
@@ -187,37 +216,124 @@ impl<'a> Layout<'a> {
         }
     }
 
-    // Left edge of each clade bar: after the names its alignment names,
-    // pushed out past bars of lower columns on overlapping rows so bars
-    // never cross, then past the lower columns themselves.
-    pub(super) fn place_bars(&self, widths: &[f64]) -> Vec<f64> {
-        let bars = &self.scene.clade_bars;
-        let mut order: Vec<usize> = (0..bars.len()).collect();
-        order.sort_by_key(|&i| bars[i].column);
-        let mut anchors = vec![0.0; bars.len()];
+    // Puts silhouettes between the tips and names of their rows, and moves
+    // those names past them. Aligned names keep one column, so all move.
+    fn place_before_names(&mut self) {
+        let row = self.style.row_pt;
+        let is_aligned = self.style.align_tips && self.style.show_tip_names;
+        let items = &self.scene.silhouettes;
+        let mut order: Vec<usize> = (0..items.len())
+            .filter(|&i| items[i].side == SilhouetteSide::Before)
+            .collect();
+        if order.is_empty() {
+            return;
+        }
+        order.sort_by_key(|&i| items[i].column);
+        let covers = |item: &SceneSilhouette, y: f64| item.top_y <= y && y <= item.bottom_y;
+        let end = |i: usize, x: f64| x + silhouette_width(self.style, &items[i]) + LABEL_GAP;
+        let mut xs = vec![0.0; items.len()];
         for (n, &i) in order.iter().enumerate() {
-            let bar = &bars[i];
-            let mut anchor = match bar.align_to {
+            let tips = self.scene.tips.iter().filter(|t| covers(&items[i], t.y));
+            let mut x = tips
+                .map(|t| {
+                    let wedge = t.folded_tips.map_or(0.0, |_| t.wedge_width(row));
+                    self.px(t.x) + wedge + LABEL_GAP
+                })
+                .fold(self.left, f64::max);
+            if is_aligned {
+                x = x.max(self.label_x);
+            }
+            for &j in &order[..n] {
+                let (a, b) = (&items[i], &items[j]);
+                if spans_overlap(
+                    (a.top_y - 0.5, a.bottom_y + 0.5),
+                    (b.top_y - 0.5, b.bottom_y + 0.5),
+                ) {
+                    x = x.max(end(j, xs[j]));
+                }
+            }
+            xs[i] = x;
+        }
+        let pushed: Vec<Option<f64>> = self
+            .scene
+            .tips
+            .iter()
+            .map(|t| {
+                order
+                    .iter()
+                    .filter(|&&i| covers(&items[i], t.y))
+                    .map(|&i| end(i, xs[i]))
+                    .reduce(f64::max)
+            })
+            .collect();
+        self.pushed_names = pushed;
+        if is_aligned {
+            let column = order
+                .iter()
+                .map(|&i| end(i, xs[i]))
+                .fold(self.label_x, f64::max);
+            self.label_x = column;
+            for start in self.pushed_names.iter_mut().flatten() {
+                *start = column;
+            }
+        }
+        self.silhouette_xs = xs;
+    }
+
+    // Places the clade bars and the silhouettes after the names: past the
+    // names their alignment names, pushed out past marks of lower columns on
+    // overlapping rows so marks never cross, then past the lower columns
+    // themselves.
+    fn place_bars(&mut self, widths: &[f64]) {
+        let after: Vec<usize> = (0..self.scene.silhouettes.len())
+            .filter(|&i| self.scene.silhouettes[i].side == SilhouetteSide::After)
+            .collect();
+        let bars = self.scene.clade_bars.iter().map(|bar| Beside {
+            column: bar.column,
+            align_to: bar.align_to,
+            rows: (bar.top_y, bar.bottom_y),
+            edges: (bar.top_y - 0.5, bar.bottom_y + 0.5),
+        });
+        let silhouettes = after.iter().map(|&i| {
+            let item = &self.scene.silhouettes[i];
+            Beside {
+                column: item.column,
+                align_to: item.align_to,
+                rows: item.name_rows(),
+                edges: (item.draw_top, item.draw_bottom),
+            }
+        });
+        let marks: Vec<Beside> = bars.chain(silhouettes).collect();
+        let mut order: Vec<usize> = (0..marks.len()).collect();
+        order.sort_by_key(|&i| marks[i].column);
+        let mut anchors = vec![0.0; marks.len()];
+        for (n, &i) in order.iter().enumerate() {
+            let mark = &marks[i];
+            let mut anchor = match mark.align_to {
                 CladeMarkAlign::Tree => self.names_end,
-                CladeMarkAlign::Clade => self.name_end(bar.top_y, bar.bottom_y),
+                CladeMarkAlign::Clade => self.name_end(mark.rows.0, mark.rows.1),
             };
             for &j in &order[..n] {
-                let lower = &bars[j];
-                let overlaps = lower.column < bar.column
-                    && !(lower.bottom_y < bar.top_y || lower.top_y > bar.bottom_y);
-                if overlaps {
+                let lower = &marks[j];
+                if lower.column < mark.column && spans_overlap(lower.edges, mark.edges) {
                     anchor = anchor.max(anchors[j]);
                 }
             }
             anchors[i] = anchor;
         }
-        bars.iter()
+        let xs: Vec<f64> = marks
+            .iter()
             .zip(anchors)
-            .map(|(bar, anchor)| {
-                let below: f64 = widths.iter().take(bar.column).sum();
+            .map(|(mark, anchor)| {
+                let below: f64 = widths.iter().take(mark.column).sum();
                 anchor + below + CLADE_BAR_GAP
             })
-            .collect()
+            .collect();
+        let (bars, silhouettes) = xs.split_at(self.scene.clade_bars.len());
+        self.bar_xs = bars.to_vec();
+        for (&i, &x) in after.iter().zip(silhouettes) {
+            self.silhouette_xs[i] = x;
+        }
     }
 
     /// Right end of the tip name on row `y`, or of the tip without names.
@@ -265,6 +381,7 @@ impl<'a> Layout<'a> {
             .sum();
         let clade_marks = self.scene.clade_boxes.len() + self.scene.clade_bars.len() * 2;
         lines
+            + self.scene.silhouettes.len()
             + self.scene.bars.len()
             + symbols
             + node_labels
@@ -337,7 +454,7 @@ impl<'a> Layout<'a> {
 }
 
 /// Width of each clade bar column, with the gap before it and its widest
-/// label.
+/// label or silhouette.
 pub(super) fn clade_bar_widths(scene: &TreeScene, style: &TreeFigureStyle) -> Vec<f64> {
     let mut widths: Vec<f64> = Vec::new();
     for bar in &scene.clade_bars {
@@ -347,10 +464,36 @@ pub(super) fn clade_bar_widths(scene: &TreeScene, style: &TreeFigureStyle) -> Ve
         let w = CLADE_BAR_GAP + clade_bar_stroke(style, bar) + clade_label_width(style, bar);
         widths[bar.column] = widths[bar.column].max(w);
     }
+    for item in &scene.silhouettes {
+        if item.side != SilhouetteSide::After {
+            continue;
+        }
+        if widths.len() <= item.column {
+            widths.resize(item.column + 1, 0.0);
+        }
+        let w = CLADE_BAR_GAP + silhouette_width(style, item);
+        widths[item.column] = widths[item.column].max(w);
+    }
     // Empty columns, if any, still keep the gap and a usual bar.
     let usual = (style.branch_width_pt * 2.0).max(1.5);
     for w in &mut widths {
         *w = w.max(CLADE_BAR_GAP + usual);
     }
     widths
+}
+
+// Room silhouettes take before the tip names, column by column.
+fn before_width(scene: &TreeScene, style: &TreeFigureStyle) -> f64 {
+    let mut widths: Vec<f64> = Vec::new();
+    for item in &scene.silhouettes {
+        if item.side != SilhouetteSide::Before {
+            continue;
+        }
+        if widths.len() <= item.column {
+            widths.resize(item.column + 1, 0.0);
+        }
+        let w = silhouette_width(style, item) + LABEL_GAP;
+        widths[item.column] = widths[item.column].max(w);
+    }
+    widths.iter().sum()
 }

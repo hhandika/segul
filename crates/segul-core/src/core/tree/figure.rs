@@ -50,8 +50,8 @@ mod timescale;
 
 pub use scene::{
     CladePlacement, LabelSpan, SceneBar, SceneBranch, SceneCladeBar, SceneCladeBox, SceneConnector,
-    SceneHighlight, SceneNodeLabel, SceneSymbol, SceneTip, TreeScene, fold_wedge_width,
-    place_clade_marks,
+    SceneHighlight, SceneNodeLabel, SceneSilhouette, SceneSymbol, SceneTip, TreeScene,
+    fold_wedge_width, place_clade_marks,
 };
 pub use style::{
     TreeAxisKind, TreeFigureStyle, TreeLegend, TreeLegendBackground, TreeLegendCorner,
@@ -261,6 +261,11 @@ pub(super) struct Layout<'a> {
     names_end: f64,
     // Left edge of each clade bar, in the order of `scene.clade_bars`.
     bar_xs: Vec<f64>,
+    // Left edge of each silhouette, in the order of `scene.silhouettes`.
+    silhouette_xs: Vec<f64>,
+    // Where the name of each tip starts when a silhouette sits before it, in
+    // the order of `scene.tips`.
+    pushed_names: Vec<Option<f64>>,
     // Timescale rows, coarse to fine; empty without a timescale.
     timescale: Vec<Vec<timescale::Cell<'a>>>,
     pub(super) width: f64,
@@ -306,6 +311,7 @@ impl<'a> Layout<'a> {
         self.emit_node_labels(&mut out);
         self.emit_tips(&mut out);
         self.emit_clade_bars(&mut out);
+        self.emit_silhouettes(&mut out);
         self.emit_axis(&mut out);
         self.emit_timescale(&mut out);
         self.emit_legend(&mut out);
@@ -389,6 +395,11 @@ fn clade_bar_stroke(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
     (style.branch_width_pt * 2.0).max(1.5) * bar.style.bar_scale()
 }
 
+// Width of a silhouette in points.
+fn silhouette_width(style: &TreeFigureStyle, item: &SceneSilhouette) -> f64 {
+    (item.draw_bottom - item.draw_top) * style.row_pt * item.ratio
+}
+
 // Text size of a clade bar's label, scaled from the tip names.
 fn clade_label_size(style: &TreeFigureStyle, bar: &SceneCladeBar) -> f64 {
     style.tip_size_pt * bar.style.text_scale()
@@ -447,7 +458,7 @@ mod test {
     use super::*;
     use crate::core::tree::recipe::CladeMarkAlign;
     use crate::core::tree::recipe::{
-        CladeBoxReach, CladeLabelAlign, CladeLabelStyle, CladeMark, CladeMarkKind,
+        CladeBoxReach, CladeLabelAlign, CladeLabelStyle, CladeMark, CladeMarkKind, SilhouetteSide,
     };
     use crate::core::tree::view::{TreeScale, TreeView};
     use crate::parser::tree::parse_tree_str;
@@ -1216,10 +1227,93 @@ mod test {
         }
     }
 
+    fn silhouette(side: SilhouetteSide, size: u16) -> CladeMarkKind {
+        use segul_plot::typst::silhouette::Silhouette;
+
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1">
+<path d="M0 0h2v1z" fill="#000000"/></svg>"##;
+        CladeMarkKind::Silhouette {
+            silhouette: Silhouette::new("Rattus", svg).unwrap(),
+            side,
+            size,
+            flip: false,
+            align_to: CladeMarkAlign::Clade,
+        }
+    }
+
+    #[test]
+    fn test_silhouette_after_names() {
+        let scene = marked(&[
+            mark(&["A", "B"], label("AB")),
+            mark(&["B"], silhouette(SilhouetteSide::After, 200)),
+            mark(&["E"], silhouette(SilhouetteSide::After, 200)),
+        ]);
+        let [b, e] = &scene.silhouettes[..] else {
+            panic!("Expected two silhouettes");
+        };
+        // Two rows tall, centered on the row of B, over the label's rows.
+        assert_eq!((b.draw_top, b.draw_bottom), (0.0, 2.0));
+        assert_ne!(b.column, scene.clade_bars[0].column);
+        // The last row keeps the drawing on the tree.
+        assert_eq!((e.draw_top, e.draw_bottom), (2.5, 4.5));
+        assert_eq!(e.column, 0);
+        let style = TreeFigureStyle::default();
+        let layout = Layout::new(&scene, &style);
+        let end =
+            |i: usize| layout.silhouette_xs[i] + silhouette_width(&style, &scene.silhouettes[i]);
+        assert!(layout.width >= end(0).max(end(1)));
+        assert!(layout.silhouette_xs[0] > layout.name_end(0.0, 2.0));
+        let source = TreeFigure::new(&scene, &style).to_typst();
+        assert_eq!(source.matches("image(bytes(").count(), 2);
+        // Marks stay on their tips when a recipe is read back.
+        let kind = silhouette(SilhouetteSide::Before, 100);
+        let json = serde_json::to_string(&mark(&["A"], kind.clone())).unwrap();
+        assert!(json.contains("\"side\":\"before\""));
+        assert_eq!(serde_json::from_str::<CladeMark>(&json).unwrap().kind, kind);
+    }
+
+    #[test]
+    fn test_silhouette_before_names() {
+        let marks = [
+            mark(&["A", "B"], silhouette(SilhouetteSide::Before, 1000)),
+            mark(&["A"], silhouette(SilhouetteSide::Before, 100)),
+        ];
+        let scene = marked(&marks);
+        // No taller than its rows, so it covers no other name.
+        let first = &scene.silhouettes[0];
+        assert_eq!((first.draw_top, first.draw_bottom), (-0.5, 1.5));
+        for align_tips in [false, true] {
+            let style = TreeFigureStyle {
+                align_tips,
+                width_pt: Some(400.0),
+                ..TreeFigureStyle::default()
+            };
+            let layout = Layout::new(&scene, &style);
+            let end = |i: usize| {
+                layout.silhouette_xs[i] + silhouette_width(&style, &scene.silhouettes[i])
+            };
+            // Tip, then the smaller silhouette, the larger one, and the name.
+            let tip = layout.px(scene.tips[0].x);
+            assert!(tip < layout.silhouette_xs[1]);
+            assert!(end(1) < layout.silhouette_xs[0]);
+            assert!(end(0) < layout.name_start(0.0, 0.0));
+            assert_eq!(layout.name_start(0.0, 0.0), layout.name_start(1.0, 1.0));
+            let others = layout.name_start(3.0, 3.0);
+            if align_tips {
+                assert_eq!(others, layout.name_start(0.0, 0.0));
+            } else {
+                assert_eq!(others, layout.px(scene.tips[3].x) + LABEL_GAP);
+            }
+            assert_eq!(layout.width, 400.0);
+        }
+    }
+
     #[cfg(feature = "typst")]
     #[test]
     fn test_render_clade_marks() {
         let scene = marked(&[
+            mark(&["C"], silhouette(SilhouetteSide::Before, 100)),
+            mark(&["D", "E"], silhouette(SilhouetteSide::After, 300)),
             mark(&["A", "B"], CladeMarkKind::Branches),
             mark(&["D", "E"], shaded()),
             mark(&["A", "B", "C"], label("Clade X")),

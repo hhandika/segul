@@ -1,9 +1,11 @@
 //! What a tree figure draws, in rows down and scale units across.
 
 use segul_plot::color::Rgb;
+use segul_plot::typst::silhouette::Silhouette;
 
 use crate::core::tree::recipe::{
     CladeBoxReach, CladeLabelAlign, CladeLabelStyle, CladeMark, CladeMarkAlign, CladeMarkKind,
+    SILHOUETTE_SIZE_RANGE, SilhouetteSide,
 };
 use crate::core::tree::view::{Segment, SupportLayer, TreeLayer, TreeScale, TreeView};
 use crate::parser::tree::NodeId;
@@ -146,6 +148,44 @@ pub struct SceneCladeBar {
     pub style: CladeLabelStyle,
 }
 
+/// Silhouette beside the tip names of the marked tips.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SceneSilhouette {
+    pub silhouette: Silhouette,
+    /// Width divided by height.
+    pub ratio: f64,
+    /// Heights in rows of the first and last marked row.
+    pub top_y: f64,
+    pub bottom_y: f64,
+    /// Heights in rows of the drawing's edges.
+    pub draw_top: f64,
+    pub draw_bottom: f64,
+    pub side: SilhouetteSide,
+    /// Which names it lines up after.
+    pub align_to: CladeMarkAlign,
+    pub flip: bool,
+    pub color: Rgb,
+    /// Column counted outward, shared with the clade bars after the names.
+    pub column: usize,
+}
+
+impl SceneSilhouette {
+    /// First and last row whose names the drawing may run into.
+    pub(super) fn name_rows(&self) -> (f64, f64) {
+        name_rows(
+            (self.top_y, self.bottom_y),
+            (self.draw_top, self.draw_bottom),
+        )
+    }
+}
+
+fn name_rows(rows: (f64, f64), edges: (f64, f64)) -> (f64, f64) {
+    (
+        rows.0.min(edges.0 - 0.5 + 1e-6),
+        rows.1.max(edges.1 + 0.5 - 1e-6),
+    )
+}
+
 /// A [`CladeMark`] placed on the rows of a [`TreeView`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct CladePlacement {
@@ -162,9 +202,48 @@ pub struct CladePlacement {
     /// Heights in rows of the clade's first and last row.
     pub top_y: f64,
     pub bottom_y: f64,
-    /// Bar column of a label mark, counted outward from the tip names; zero
-    /// for other marks.
+    /// Edges in rows of what a label or silhouette draws.
+    pub draw_top: f64,
+    pub draw_bottom: f64,
+    /// Column of a label or silhouette, counted outward from the tip
+    /// names; zero for other marks. Silhouettes before the names count
+    /// their own columns, outward from the tips.
     pub column: usize,
+}
+
+impl CladePlacement {
+    /// First and last row whose names a label or silhouette after the names
+    /// sits past.
+    pub fn name_rows(&self) -> (f64, f64) {
+        name_rows(
+            (self.top_y, self.bottom_y),
+            (self.draw_top, self.draw_bottom),
+        )
+    }
+}
+
+// Edges in rows of a silhouette on rows `top_y` to `bottom_y`, centered on
+// them and kept on the `rows` of the tree.
+fn silhouette_edges(
+    (top_y, bottom_y): (f64, f64),
+    size: u16,
+    side: SilhouetteSide,
+    rows: usize,
+) -> (f64, f64) {
+    let (lo, hi) = SILHOUETTE_SIZE_RANGE;
+    let most = match side {
+        SilhouetteSide::Before => bottom_y - top_y + 1.0,
+        SilhouetteSide::After => rows.max(1) as f64,
+    };
+    let height = (f64::from(size.clamp(lo, hi)) / 100.0).min(most);
+    let last = (rows as f64 - 0.5 - height).max(-0.5);
+    let top = ((top_y + bottom_y - height) / 2.0).clamp(-0.5, last);
+    (top, top + height)
+}
+
+/// Whether two spans of rows, given by their edges, overlap.
+pub(super) fn spans_overlap(a: (f64, f64), b: (f64, f64)) -> bool {
+    a.0 < b.1 - 1e-9 && b.0 < a.1 - 1e-9
 }
 
 /// Places `marks` on the rows of `view`, leaving out marks whose clade is
@@ -182,7 +261,13 @@ pub fn place_clade_marks(
             let node = mark.node(view)?;
             let (top_y, bottom_y) = mark.rows(view)?;
             let x = view.x(node, scale);
-            if mark.is_label() {
+            let edges = match mark.kind {
+                CladeMarkKind::Silhouette { size, side, .. } => {
+                    silhouette_edges((top_y, bottom_y), size, side, view.row_count())
+                }
+                _ => (top_y - 0.5, bottom_y + 0.5),
+            };
+            if mark.is_label() || mark.is_silhouette() {
                 return Some(CladePlacement {
                     index,
                     node,
@@ -191,6 +276,8 @@ pub fn place_clade_marks(
                     tips_x: x,
                     top_y,
                     bottom_y,
+                    draw_top: edges.0,
+                    draw_bottom: edges.1,
                     column: 0,
                 });
             }
@@ -216,19 +303,38 @@ pub fn place_clade_marks(
                 tips_x,
                 top_y,
                 bottom_y,
+                draw_top: edges.0,
+                draw_bottom: edges.1,
                 column: 0,
             })
         })
         .collect();
-    assign_bar_columns(&mut placed, marks);
+    assign_columns(&mut placed, |p| match marks[p.index].kind {
+        CladeMarkKind::Silhouette {
+            side: SilhouetteSide::Before,
+            ..
+        } => Some((p.top_y - 0.5, p.bottom_y + 0.5)),
+        _ => None,
+    });
+    assign_columns(&mut placed, |p| match marks[p.index].kind {
+        CladeMarkKind::Label { .. }
+        | CladeMarkKind::Silhouette {
+            side: SilhouetteSide::After,
+            ..
+        } => Some((p.draw_top, p.draw_bottom)),
+        _ => None,
+    });
     placed
 }
 
-// Gives each label mark the column nearest the tip names where its bar
-// overlaps no other; smaller clades go first, so they sit nearest.
-pub(super) fn assign_bar_columns(placed: &mut [CladePlacement], marks: &[CladeMark]) {
+// Gives each mark `edges` takes the innermost column where its edges, in
+// rows, overlap no other; smaller clades go first, so they sit nearest.
+fn assign_columns(
+    placed: &mut [CladePlacement],
+    edges: impl Fn(&CladePlacement) -> Option<(f64, f64)>,
+) {
     let mut labels: Vec<usize> = (0..placed.len())
-        .filter(|&i| marks[placed[i].index].is_label())
+        .filter(|&i| edges(&placed[i]).is_some())
         .collect();
     labels.sort_by(|&a, &b| {
         let span = |p: &CladePlacement| p.bottom_y - p.top_y;
@@ -238,15 +344,17 @@ pub(super) fn assign_bar_columns(placed: &mut [CladePlacement], marks: &[CladeMa
     });
     let mut columns: Vec<Vec<(f64, f64)>> = Vec::new();
     for i in labels {
-        let (top, bottom) = (placed[i].top_y, placed[i].bottom_y);
+        let Some(span) = edges(&placed[i]) else {
+            continue;
+        };
         let free = columns
             .iter()
-            .position(|spans| spans.iter().all(|&(t, b)| bottom < t || top > b));
+            .position(|spans| spans.iter().all(|&other| !spans_overlap(span, other)));
         let column = free.unwrap_or_else(|| {
             columns.push(Vec::new());
             columns.len() - 1
         });
-        columns[column].push((top, bottom));
+        columns[column].push(span);
         placed[i].column = column;
     }
 }
@@ -269,6 +377,7 @@ pub struct TreeScene {
     pub clade_boxes: Vec<SceneCladeBox>,
     pub highlights: Vec<SceneHighlight>,
     pub clade_bars: Vec<SceneCladeBar>,
+    pub silhouettes: Vec<SceneSilhouette>,
 }
 
 impl TreeScene {
@@ -378,6 +487,34 @@ impl TreeScene {
                     column: place.column,
                     style: *style,
                 }),
+                CladeMarkKind::Silhouette {
+                    silhouette,
+                    side,
+                    flip,
+                    align_to,
+                    ..
+                } => {
+                    // Recipes may hold files that cannot be drawn.
+                    if silhouette.validate().is_err() {
+                        continue;
+                    }
+                    let Ok(ratio) = silhouette.aspect_ratio() else {
+                        continue;
+                    };
+                    self.silhouettes.push(SceneSilhouette {
+                        silhouette: silhouette.clone(),
+                        ratio,
+                        top_y: place.top_y,
+                        bottom_y: place.bottom_y,
+                        draw_top: place.draw_top,
+                        draw_bottom: place.draw_bottom,
+                        side: *side,
+                        align_to: *align_to,
+                        flip: *flip,
+                        color: mark.color,
+                        column: place.column,
+                    });
+                }
                 CladeMarkKind::Branches => {
                     let nodes: ahash::AHashSet<NodeId> = place.nodes.iter().copied().collect();
                     let mut highlight = SceneHighlight {

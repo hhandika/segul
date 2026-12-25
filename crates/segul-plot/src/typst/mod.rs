@@ -11,6 +11,7 @@ mod emit;
 pub mod items;
 pub mod markup;
 pub mod recipe;
+pub mod silhouette;
 
 use std::fs;
 use std::path::Path;

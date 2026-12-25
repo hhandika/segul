@@ -5,13 +5,14 @@ use std::fmt::Write as _;
 
 use segul_plot::color::Rgb;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
+use segul_plot::typst::silhouette::SilhouetteLook;
 
 use super::scene::LabelSpan;
 use super::{
     CHAR_SHARE, CLADE_BOX_OPACITY, LABEL_GAP, Layout, MERGE_DISTANCE, clade_bar_stroke,
-    clade_box_radius, clade_label_size, clade_label_width, tip_display,
+    clade_box_radius, clade_label_size, clade_label_width, silhouette_width, tip_display,
 };
-use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign};
+use crate::core::tree::recipe::{CladeBoxReach, CladeLabelAlign, CladeMarkAlign, SilhouetteSide};
 
 /// How far a clade bar, and its shaded band, reach past the centers of its
 /// first and last rows, in rows.
@@ -168,6 +169,30 @@ impl<'a> Layout<'a> {
         }
     }
 
+    pub(super) fn emit_silhouettes(&self, out: &mut String) {
+        let (open, close) = self.flip_marks();
+        for (item, &x) in self.scene.silhouettes.iter().zip(&self.silhouette_xs) {
+            let height = (item.draw_bottom - item.draw_top) * self.style.row_pt;
+            if !self.shows_text(height) {
+                continue;
+            }
+            let look = SilhouetteLook {
+                color: item.color,
+                opacity: 1.0,
+                flip: item.flip,
+                alt: Some(item.silhouette.name.clone()),
+            };
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, {open}{}{close})",
+                markup::num(x),
+                markup::num(self.py(item.draw_top)),
+                item.silhouette
+                    .typst_image(&look, silhouette_width(self.style, item), height)
+            );
+        }
+    }
+
     pub(super) fn emit_branches(&self, out: &mut String) {
         if self.is_shrunk() {
             self.emit_merged_branches(out);
@@ -312,7 +337,7 @@ impl<'a> Layout<'a> {
     pub(super) fn emit_tips(&self, out: &mut String) {
         let row = self.style.row_pt;
         let shows_names = self.style.show_tip_names && self.shows_text(self.style.tip_size_pt);
-        for tip in &self.scene.tips {
+        for (tip, pushed) in self.scene.tips.iter().zip(&self.pushed_names) {
             let cy = self.py(tip.y);
             let mut x = self.px(tip.x) + LABEL_GAP;
             if tip.folded_tips.is_some() {
@@ -331,7 +356,7 @@ impl<'a> Layout<'a> {
                     markup::num(x1),
                     markup::num(self.py(bottom))
                 );
-                x = x1 + LABEL_GAP;
+                x = pushed.unwrap_or(x1 + LABEL_GAP);
                 if shows_names {
                     self.emit_label(out, x, cy, &[LabelSpan::plain(tip_display(tip))]);
                 }
@@ -341,7 +366,8 @@ impl<'a> Layout<'a> {
                 continue;
             }
             if self.style.align_tips {
-                let end = self.label_x - LABEL_GAP * 0.5;
+                // Leaders stop at a silhouette before the name.
+                let end = self.leader_end(tip.y) - LABEL_GAP * 0.5;
                 if end - x > 2.0 {
                     let _ = writeln!(
                         out,
@@ -353,9 +379,24 @@ impl<'a> Layout<'a> {
                     );
                 }
                 x = self.label_x;
+            } else if let Some(start) = pushed {
+                x = *start;
             }
             self.emit_label(out, x, cy, &tip.label);
         }
+    }
+
+    // Where the dotted leader of an aligned name on row `y` ends.
+    fn leader_end(&self, y: f64) -> f64 {
+        self.scene
+            .silhouettes
+            .iter()
+            .zip(&self.silhouette_xs)
+            .filter(|(item, _)| {
+                item.side == SilhouetteSide::Before && item.top_y <= y && y <= item.bottom_y
+            })
+            .map(|(_, &x)| x)
+            .fold(self.label_x, f64::min)
     }
 
     pub(super) fn emit_label(&self, out: &mut String, x: f64, cy: f64, spans: &[LabelSpan]) {

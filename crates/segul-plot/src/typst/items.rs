@@ -1,5 +1,5 @@
-//! Free items of a composed page: text, lines, shapes, and images
-//! placed anywhere over the panels.
+//! Free items of a composed page: text, lines, shapes, images, and
+//! silhouettes placed anywhere over the panels.
 //!
 //! Positions and sizes are millimeters from the top-left corner of the page.
 //! Strokes and text sizes are points. Colors left out follow the page theme.
@@ -29,6 +29,7 @@ use crate::color::Rgb;
 use crate::color::ui::ChartTokens;
 use crate::typst::compose::PT_PER_MM;
 use crate::typst::markup::{num, rgb, rgba, string};
+use crate::typst::silhouette::{Silhouette, SilhouetteLook};
 
 /// Pattern of a line or border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -260,6 +261,43 @@ impl Default for ImageItem {
     }
 }
 
+/// A silhouette fitted inside its box in one color.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SilhouetteItem {
+    pub silhouette: Silhouette,
+    pub x_mm: f64,
+    pub y_mm: f64,
+    pub width_mm: f64,
+    pub height_mm: f64,
+    /// None uses the text color of the page.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgb>,
+    /// From 0 to 1.
+    pub opacity: f64,
+    /// Faces the other side.
+    pub flip: bool,
+    /// Description for screen readers; the name when not set.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub alt: Option<String>,
+}
+
+impl Default for SilhouetteItem {
+    fn default() -> Self {
+        Self {
+            silhouette: Silhouette::default(),
+            x_mm: 0.0,
+            y_mm: 0.0,
+            width_mm: 30.0,
+            height_mm: 30.0,
+            color: None,
+            opacity: 1.0,
+            flip: false,
+            alt: None,
+        }
+    }
+}
+
 /// An item placed freely on a page.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -270,6 +308,7 @@ pub enum PageItem {
     #[serde(alias = "rect")]
     Shape(ShapeItem),
     Image(ImageItem),
+    Silhouette(SilhouetteItem),
 }
 
 impl PageItem {
@@ -302,6 +341,13 @@ impl PageItem {
                 vec![i.width_mm, i.height_mm],
             ),
             Self::Image(i) => (vec![i.x_mm, i.y_mm], vec![i.width_mm, i.height_mm]),
+            Self::Silhouette(i) => {
+                i.silhouette.validate()?;
+                (
+                    vec![i.x_mm, i.y_mm, i.opacity],
+                    vec![i.width_mm, i.height_mm],
+                )
+            }
         };
         if numbers.iter().chain(&sizes).any(|v| !v.is_finite()) {
             bail!("Page items need finite positions and sizes");
@@ -328,6 +374,7 @@ impl PageItem {
                     emit_image(out, item, &path, tokens);
                 }
             }
+            Self::Silhouette(item) => emit_silhouette(out, item, tokens),
         }
     }
 }
@@ -592,6 +639,26 @@ fn emit_image(out: &mut String, item: &ImageItem, path: &str, tokens: &ChartToke
     );
 }
 
+fn emit_silhouette(out: &mut String, item: &SilhouetteItem, tokens: &ChartTokens) {
+    let look = SilhouetteLook {
+        color: item.color.unwrap_or(tokens.text),
+        opacity: item.opacity,
+        flip: item.flip,
+        alt: item
+            .alt
+            .clone()
+            .or_else(|| Some(item.silhouette.name.clone())),
+    };
+    let _ = writeln!(
+        out,
+        "#place(top + left, dx: {}pt, dy: {}pt, {})",
+        mm(item.x_mm),
+        mm(item.y_mm),
+        item.silhouette
+            .typst_image(&look, item.width_mm * PT_PER_MM, item.height_mm * PT_PER_MM)
+    );
+}
+
 /// File format of an image.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImageFormat {
@@ -840,6 +907,27 @@ mod test {
         };
         assert!(PageItem::Text(lost).validate().is_err());
         assert!(PageItem::Text(TextItem::default()).validate().is_ok());
+    }
+
+    #[test]
+    fn test_silhouette_needs_no_file() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2 1"/>"#;
+        let item = PageItem::Silhouette(SilhouetteItem {
+            silhouette: Silhouette::new("Rattus", svg).unwrap(),
+            flip: true,
+            ..SilhouetteItem::default()
+        });
+        assert!(item.validate().is_ok());
+        assert!(item.source().is_none());
+        let json = serde_json::to_string(&item).unwrap();
+        assert!(json.contains("\"kind\":\"silhouette\""));
+        assert_eq!(serde_json::from_str::<PageItem>(&json).unwrap(), item);
+        let out = emit(item);
+        assert_eq!(out.lines().count(), 1);
+        assert!(out.contains("scale(x: -100%, image(bytes("));
+        assert!(out.contains("alt: \"Rattus\""));
+        let empty = PageItem::Silhouette(SilhouetteItem::default());
+        assert!(empty.validate().is_err());
     }
 
     #[test]

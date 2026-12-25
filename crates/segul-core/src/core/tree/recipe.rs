@@ -22,6 +22,7 @@
 use ahash::AHashMap;
 use anyhow::{Result, bail};
 use segul_plot::color::Rgb;
+use segul_plot::typst::silhouette::Silhouette;
 use serde::{Deserialize, Serialize};
 
 use crate::core::tree::collapse::CollapseRule;
@@ -195,6 +196,41 @@ pub enum CladeMarkKind {
         #[serde(default, skip_serializing_if = "CladeLabelStyle::is_default")]
         style: CladeLabelStyle,
     },
+    /// A silhouette beside the tip names, centered on the rows of the
+    /// marked tips. After the names, it sits past those `align_to` says.
+    Silhouette {
+        silhouette: Silhouette,
+        #[serde(default)]
+        side: SilhouetteSide,
+        /// Height in percent of a row. Before the names, it is no taller
+        /// than the marked rows.
+        #[serde(default = "default_silhouette_size")]
+        size: u16,
+        /// Faces the other side.
+        #[serde(default)]
+        flip: bool,
+        #[serde(default)]
+        align_to: CladeMarkAlign,
+    },
+}
+
+/// Usual height of a silhouette in percent of a row.
+pub const SILHOUETTE_SIZE: u16 = 200;
+/// Smallest and largest height of a silhouette in percent of a row.
+pub const SILHOUETTE_SIZE_RANGE: (u16, u16) = (50, 5000);
+
+fn default_silhouette_size() -> u16 {
+    SILHOUETTE_SIZE
+}
+
+/// Which side of the tip names a silhouette sits on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SilhouetteSide {
+    /// Between the tips and their names, which move over.
+    Before,
+    #[default]
+    After,
 }
 
 /// How a clade label's text and bar look, relative to the tip names and
@@ -312,22 +348,25 @@ impl CladeMark {
         align_to: CladeMarkAlign,
         color: Rgb,
     ) -> Self {
+        let kind = CladeMarkKind::Label {
+            text,
+            align,
+            align_to,
+            style: CladeLabelStyle::default(),
+        };
+        Self::capture_all(view, ids, kind, color)
+    }
+
+    /// One mark on the tips of all `ids`, for labels and silhouettes, which
+    /// may span several clades.
+    pub fn capture_all(view: &TreeView, ids: &[NodeId], kind: CladeMarkKind, color: Rgb) -> Self {
         let mut seen = ahash::AHashSet::new();
         let tips = ids
             .iter()
             .flat_map(|&id| tip_names(view.tree(), id))
             .filter(|name| seen.insert(name.clone()))
             .collect();
-        Self {
-            tips,
-            kind: CladeMarkKind::Label {
-                text,
-                align,
-                align_to,
-                style: CladeLabelStyle::default(),
-            },
-            color,
-        }
+        Self { tips, kind, color }
     }
 
     /// The mark with its label drawn in `style`; other marks are kept as
@@ -341,10 +380,10 @@ impl CladeMark {
 
     /// The node of the marked clade in the tree `view` shows, or none when
     /// its tips no longer form a clade, such as after rerooting inside it.
-    /// A label, which may span several clades, gives the common ancestor
-    /// of its tips.
+    /// A label or silhouette, which may span several clades, gives the
+    /// common ancestor of its tips.
     pub fn node(&self, view: &TreeView) -> Option<NodeId> {
-        if self.is_label() {
+        if self.is_label() || self.is_silhouette() {
             let ids = tip_ids(view.tree());
             let tips: Vec<NodeId> = self
                 .tips
@@ -385,6 +424,19 @@ impl CladeMark {
     /// Whether the mark draws a bar with a label.
     pub fn is_label(&self) -> bool {
         matches!(self.kind, CladeMarkKind::Label { .. })
+    }
+
+    /// Whether the mark draws a silhouette.
+    pub fn is_silhouette(&self) -> bool {
+        self.silhouette().is_some()
+    }
+
+    /// The silhouette the mark draws, if any.
+    pub fn silhouette(&self) -> Option<&Silhouette> {
+        match &self.kind {
+            CladeMarkKind::Silhouette { silhouette, .. } => Some(silhouette),
+            _ => None,
+        }
     }
 }
 

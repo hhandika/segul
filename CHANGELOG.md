@@ -17,6 +17,7 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Text size, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
+- Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
 - Geologic timescale under dated trees in tree figures.
 - Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
 
@@ -32,6 +33,7 @@ Breaking Changes:
 - Keep codon ranges and subset names as written when reading partitions.
 - Library tasks that write a report now also return where the report was saved.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
+- `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
 - `TreeFigureStyle` has a new `timescale` field; struct literals need it or `..TreeFigureStyle::default()`.
 
 Bug Fixes:
