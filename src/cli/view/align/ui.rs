@@ -37,7 +37,8 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         return;
     }
     let show_overview = area.height >= 16;
-    let [toolbar, overview, legend, main, status] = Layout::vertical([
+    let show_totals = area.height >= 20 && app.overview.is_site_graph();
+    let [toolbar, overview, legend, totals, main, status] = Layout::vertical([
         Constraint::Length(1),
         Constraint::Length(if show_overview {
             overview_height(app, area.height)
@@ -45,6 +46,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
             0
         }),
         Constraint::Length(1),
+        Constraint::Length(if show_totals { 1 } else { 0 }),
         Constraint::Min(3),
         Constraint::Length(1),
     ])
@@ -94,6 +96,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
         None
     };
     render_legend(frame, legend, palette, app.translation.is_on(), key);
+    if show_totals {
+        frame.render_widget(totals_line(app), totals);
+    }
     if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
@@ -220,6 +225,9 @@ fn render_overview(
         }
         OverviewMode::Occupancy => Some(render_occupancy(buf, graph, app, palette)),
         OverviewMode::Variable => Some(render_variable(buf, graph, app, palette)),
+        OverviewMode::Entropy => Some(render_entropy(buf, graph, app, palette)),
+        OverviewMode::Gc => Some(render_gc(buf, graph, app, palette)),
+        OverviewMode::Ambiguous => Some(render_ambiguous(buf, graph, app, palette)),
         OverviewMode::Missing => Some(render_missing(buf, graph, app, palette)),
         OverviewMode::Stops => Some(render_stops(buf, graph, app, palette)),
     };
@@ -348,6 +356,111 @@ fn render_variable(
         Span::from(" Informative"),
         Span::from(format!(" ≤{:.0}%", scale * 100.0)).dim(),
     ])
+}
+
+// Mean entropy at each column, scaled to the highest.
+fn render_entropy(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palette) -> Line<'static> {
+    let profile = app.site_profile(area.width as usize);
+    let values: Vec<Option<f64>> = profile.iter().map(|s| Some(s.mean_entropy)).collect();
+    let (min, max) = value_range(&values);
+    render_values(buf, area, &values, max, palette.accent);
+    let mean = app.totals().mean_entropy;
+    value_key(
+        palette.accent,
+        " Entropy",
+        format!(" {min:.2}–{max:.2}, mean {mean:.2} bits"),
+    )
+}
+
+// Share of G and C at each column. Columns without bases stay empty.
+fn render_gc(buf: &mut Buffer, area: Rect, app: &mut App, palette: &Palette) -> Line<'static> {
+    let profile = app.site_profile(area.width as usize);
+    let values: Vec<Option<f64>> = profile.iter().map(|s| s.gc_fraction).collect();
+    let (min, max) = value_range(&values);
+    render_values(buf, area, &values, 1.0, palette.accent);
+    let summary = match app.totals().gc_fraction {
+        Some(mean) => format!(
+            " {:.0}–{:.0}%, mean {:.0}%",
+            min * 100.0,
+            max * 100.0,
+            mean * 100.0
+        ),
+        None => String::from(" none"),
+    };
+    value_key(palette.accent, " GC content", summary)
+}
+
+// Share of ambiguity codes at each column, scaled to the highest.
+fn render_ambiguous(
+    buf: &mut Buffer,
+    area: Rect,
+    app: &mut App,
+    palette: &Palette,
+) -> Line<'static> {
+    let profile = app.site_profile(area.width as usize);
+    let values: Vec<Option<f64>> = profile.iter().map(|s| Some(s.ambiguous_fraction)).collect();
+    let (min, max) = value_range(&values);
+    render_values(buf, area, &values, max, palette.accent);
+    let mean = app.totals().ambiguous_fraction;
+    value_key(
+        palette.accent,
+        " Ambiguous",
+        format!(
+            " {:.1}–{:.1}%, mean {:.1}%",
+            min * 100.0,
+            max * 100.0,
+            mean * 100.0
+        ),
+    )
+}
+
+// Bars as tall as `area`, full at `scale`.
+fn render_values(buf: &mut Buffer, area: Rect, values: &[Option<f64>], scale: f64, color: Color) {
+    let width = area.width as usize;
+    for x in 0..width {
+        if let Some(&Some(value)) = values.get(x * values.len() / width.max(1)) {
+            let share = if scale > 0.0 { value / scale } else { 0.0 };
+            draw_bar(buf, area, x, area.height, share, color);
+        }
+    }
+}
+
+// Lowest and highest value, or zeros when there are none.
+fn value_range(values: &[Option<f64>]) -> (f64, f64) {
+    values
+        .iter()
+        .flatten()
+        .fold(None, |range, &v| match range {
+            None => Some((v, v)),
+            Some((min, max)) => Some((v.min(min), v.max(max))),
+        })
+        .unwrap_or_default()
+}
+
+fn value_key(color: Color, label: &'static str, summary: String) -> Line<'static> {
+    Line::from(vec![
+        Span::from("  ").bg(color),
+        Span::from(label),
+        Span::from(summary).dim(),
+    ])
+}
+
+// Statistics of the whole alignment, below the site graphs.
+fn totals_line(app: &mut App) -> Line<'static> {
+    let totals = app.totals();
+    let percent = |label: &str, value: f64| format!("{label} {:.1}%", value * 100.0);
+    let mut parts = vec![
+        percent("Missing", totals.gap_fraction),
+        percent("Variable", totals.variable_fraction),
+        percent("Informative", totals.informative_fraction),
+        percent("Complete", totals.complete_fraction),
+    ];
+    if let Some(gc) = totals.gc_fraction {
+        parts.push(percent("GC", gc));
+    }
+    parts.push(percent("Ambiguous", totals.ambiguous_fraction));
+    parts.push(format!("Entropy {:.2} bits", totals.mean_entropy));
+    Line::from(parts.join(" · ")).dim()
 }
 
 // Share of cells with data, two taxon bins per terminal row.
@@ -1311,8 +1424,20 @@ mod test {
         let text = screen(&mut app, &palette);
         assert!(text.contains("Informative"));
 
+        for (mode, label) in [
+            (OverviewMode::Entropy, " bits"),
+            (OverviewMode::Gc, "GC content"),
+            (OverviewMode::Ambiguous, "Ambiguous 0.0–0.0%"),
+        ] {
+            app.overview = mode;
+            let text = screen(&mut app, &palette);
+            assert!(text.contains(label), "{label} missing in {text}");
+            assert!(text.contains("Complete "));
+        }
+
         app.overview = OverviewMode::Missing;
         let text = screen(&mut app, &palette);
+        assert!(!text.contains("Complete "));
         assert!(text.contains("All data"));
         // Every taxon has its own half row, so the map grows to fit them.
         let rows = app.view.rows().div_ceil(2) as u16;

@@ -38,7 +38,7 @@ use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt};
 use crate::parser::partition::PartitionParser;
-use crate::stats::sequence::{AA_STATE_BIT, DNA_STATE_BIT};
+use crate::stats::sequence::SiteTally;
 
 mod codon;
 mod edit;
@@ -58,8 +58,6 @@ const UNGAPPED_STEP: usize = 4096;
 const STAT_BLOCK: usize = 4096;
 const GAP: u8 = b'-';
 const MISSING: u8 = b'?';
-const DNA_UNKNOWN: u8 = b'N';
-const AA_UNKNOWN: u8 = b'X';
 
 /// Names and shape of an open alignment.
 #[derive(Debug, Clone, PartialEq)]
@@ -75,7 +73,7 @@ pub struct AlignmentSummary {
     pub is_dna: bool,
 }
 
-/// Gap, variable-site, and informative-site share of a run of sites.
+/// Statistics of a run of sites, such as a window or partition.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WindowStat {
     /// Zero-based first site.
@@ -84,11 +82,41 @@ pub struct WindowStat {
     pub end: usize,
     /// Share of cells that are gaps, missing data, or past a sequence's end.
     pub gap_fraction: f64,
-    /// Share of sites with more than one residue, ignoring gaps and unknowns.
+    /// Share of sites with more than one residue, ignoring gaps and ambiguity
+    /// codes.
     pub variable_fraction: f64,
     /// Share of parsimony-informative sites: at least two states, each in
     /// at least two rows. Ambiguity codes are ignored.
     pub informative_fraction: f64,
+    /// Mean Shannon entropy of the sites, in bits, ignoring gaps and
+    /// ambiguity codes. Sites without any other residue are left out.
+    pub mean_entropy: f64,
+    /// Share of G and C among A, C, G, and T. None for amino acids and where
+    /// there are no bases.
+    pub gc_fraction: Option<f64>,
+    /// Share of residues that are ambiguity codes, such as N or X.
+    pub ambiguous_fraction: f64,
+}
+
+/// Statistics of a whole alignment, defined as in `segul align summary`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AlignmentTotals {
+    /// Sites with at least one residue other than gaps and ambiguity codes.
+    /// The site shares below are out of these.
+    pub sites: usize,
+    /// Share of cells that are gaps, missing data, or past a sequence's end.
+    pub gap_fraction: f64,
+    pub variable_fraction: f64,
+    pub informative_fraction: f64,
+    /// Share of sites where every taxon has data.
+    pub complete_fraction: f64,
+    /// Mean Shannon entropy of the sites, in bits.
+    pub mean_entropy: f64,
+    /// Share of G and C among A, C, G, and T. None for amino acids and where
+    /// there are no bases.
+    pub gc_fraction: Option<f64>,
+    /// Share of residues that are ambiguity codes, such as N or X.
+    pub ambiguous_fraction: f64,
 }
 
 #[deprecated(since = "0.26.0", note = "Renamed to `WindowStat`")]
@@ -269,13 +297,7 @@ impl AlignmentView {
         let end = end.min(self.length);
         let start = start.min(end);
         if start == end {
-            return WindowStat {
-                start,
-                end,
-                gap_fraction: 0.0,
-                variable_fraction: 0.0,
-                informative_fraction: 0.0,
-            };
+            return SiteSums::default().window(start, end, self.rows(), self.is_dna);
         }
         let blocks = self.site_blocks(start..end);
         self.stat_of(&blocks, start / STAT_BLOCK, start, end)
@@ -303,6 +325,23 @@ impl AlignmentView {
                 self.stat_of(&blocks, 0, start, end)
             })
             .collect()
+    }
+
+    /// Statistics of the whole alignment. Counts are shared with
+    /// `window_stats`.
+    pub fn totals(&self) -> AlignmentTotals {
+        let blocks = self.site_blocks(0..self.length);
+        let sums = self.sum_sites(&blocks, 0, 0, self.length);
+        AlignmentTotals {
+            sites: sums.counted,
+            gap_fraction: share(sums.gaps, self.length as u64 * self.rows() as u64),
+            variable_fraction: share(sums.variable as u64, sums.counted as u64),
+            informative_fraction: share(sums.informative as u64, sums.counted as u64),
+            complete_fraction: share(sums.complete as u64, sums.counted as u64),
+            mean_entropy: sums.mean_entropy(),
+            gc_fraction: sums.gc_fraction(self.is_dna),
+            ambiguous_fraction: sums.ambiguous_fraction(self.length, self.rows()),
+        }
     }
 
     /// Share of cells with data in each taxon bin and site bin, bin row
@@ -484,46 +523,32 @@ impl AlignmentView {
     fn count_block(&self, id: usize) -> SiteBlock {
         let start = id * STAT_BLOCK;
         let width = self.length.saturating_sub(start).min(STAT_BLOCK);
-        let unknown = if self.is_dna { DNA_UNKNOWN } else { AA_UNKNOWN };
-        let mut gaps = vec![0u32; width];
-        let mut first = vec![0u8; width];
-        let mut variable = vec![false; width];
-        // States seen in one row and in two or more rows, as bit sets.
-        let states = if self.is_dna {
-            &DNA_STATE_BIT
-        } else {
-            &AA_STATE_BIT
-        };
-        let mut seen_once = vec![0u32; width];
-        let mut seen_twice = vec![0u32; width];
+        let rows = self.rows() as u32;
+        let mut tally = SiteTally::new(self.is_dna, width);
         let mut cells = vec![0u8; width];
         for (row, &len) in self.lengths.iter().enumerate() {
-            let n = len.saturating_sub(start).min(width);
-            // Sites past the row's end count as gaps.
-            gaps[n..].iter_mut().for_each(|g| *g += 1);
-            let cells = &mut cells[..n];
+            let cells = &mut cells[..len.saturating_sub(start).min(width)];
             self.read(row, start, cells);
-            for (i, &code) in cells.iter().enumerate() {
-                if is_gap(code) {
-                    gaps[i] += 1;
-                } else if code != unknown {
-                    if first[i] == 0 {
-                        first[i] = code;
-                    } else if first[i] != code {
-                        variable[i] = true;
-                    }
-                    let bit = states[code as usize];
-                    seen_twice[i] |= seen_once[i] & bit;
-                    seen_once[i] |= bit;
-                }
+            tally.add_row(cells);
+        }
+        let mut block = SiteBlock::with_capacity(width);
+        for site in 0..width {
+            let content = tally.content(site);
+            // Sites past a row's end count as gaps.
+            block.gaps.push(rows - content.filled);
+            block.counted.push(content.states > 0);
+            block.variable.push(content.states > 1);
+            block.informative.push(content.shared_states > 1);
+            block.entropy.push(content.entropy);
+            block.ambiguous.push(content.ambiguous);
+            if self.is_dna {
+                let (gc, bases) = tally.gc(site);
+                block.gc.push(gc);
+                block.other.push(content.filled - content.ambiguous - bases);
             }
         }
-        let informative = seen_twice.iter().map(|s| s.count_ones() >= 2).collect();
-        SiteBlock {
-            gaps,
-            variable,
-            informative,
-        }
+        block.drop_empty();
+        block
     }
 
     // Shares of sites `start..end` from `blocks`, which begin at block
@@ -535,36 +560,28 @@ impl AlignmentView {
         start: usize,
         end: usize,
     ) -> WindowStat {
-        let mut gaps = 0u64;
-        let mut variable = 0usize;
-        let mut informative = 0usize;
+        self.sum_sites(blocks, first_block, start, end)
+            .window(start, end, self.rows(), self.is_dna)
+    }
+
+    fn sum_sites(
+        &self,
+        blocks: &[Arc<SiteBlock>],
+        first_block: usize,
+        start: usize,
+        end: usize,
+    ) -> SiteSums {
+        let rows = self.rows() as u64;
+        let mut sums = SiteSums::default();
         let mut site = start;
         while site < end {
             let block = &blocks[site / STAT_BLOCK - first_block];
             let block_start = site / STAT_BLOCK * STAT_BLOCK;
             let to = end.min(block_start + STAT_BLOCK);
-            let range = site - block_start..to - block_start;
-            gaps += block.gaps[range.clone()]
-                .iter()
-                .map(|&g| g as u64)
-                .sum::<u64>();
-            variable += block.variable[range.clone()].iter().filter(|&&v| v).count();
-            informative += block.informative[range].iter().filter(|&&v| v).count();
+            sums.add(block, site - block_start..to - block_start, rows);
             site = to;
         }
-        let sites = end - start;
-        let cells = sites * self.rows();
-        WindowStat {
-            start,
-            end,
-            gap_fraction: if cells == 0 {
-                0.0
-            } else {
-                gaps as f64 / cells as f64
-            },
-            variable_fraction: variable as f64 / sites as f64,
-            informative_fraction: informative as f64 / sites as f64,
-        }
+        sums
     }
 
     // Data share per taxon bin and site bin, reading each row once.
@@ -864,13 +881,128 @@ impl PartitionTrack {
 }
 
 /// Per-site counts of a block of sites, behind the window statistics.
+/// Counts that are zero at every site are kept as empty vectors.
 struct SiteBlock {
     /// Rows with a gap, missing data, or no residue at each site.
     gaps: Vec<u32>,
+    /// Whether a site holds any residue besides ambiguity codes.
+    counted: Vec<bool>,
     /// Whether a site holds more than one residue.
     variable: Vec<bool>,
     /// Whether a site is parsimony informative.
     informative: Vec<bool>,
+    /// Shannon entropy, in bits.
+    entropy: Vec<f32>,
+    /// Rows with an ambiguity code.
+    ambiguous: Vec<u32>,
+    /// Rows with G or C. DNA only.
+    gc: Vec<u32>,
+    /// Rows with a residue that is neither a base nor an ambiguity code. DNA
+    /// only.
+    other: Vec<u32>,
+}
+
+impl SiteBlock {
+    fn with_capacity(width: usize) -> Self {
+        Self {
+            gaps: Vec::with_capacity(width),
+            counted: Vec::with_capacity(width),
+            variable: Vec::with_capacity(width),
+            informative: Vec::with_capacity(width),
+            entropy: Vec::with_capacity(width),
+            ambiguous: Vec::with_capacity(width),
+            gc: Vec::new(),
+            other: Vec::new(),
+        }
+    }
+
+    // Ambiguity codes and unusual characters are rare, so most blocks of a
+    // long alignment need no counts of them.
+    fn drop_empty(&mut self) {
+        for counts in [&mut self.ambiguous, &mut self.gc, &mut self.other] {
+            if counts.iter().all(|&c| c == 0) {
+                *counts = Vec::new();
+            }
+        }
+    }
+}
+
+/// Counts added up over a run of sites.
+#[derive(Default)]
+struct SiteSums {
+    gaps: u64,
+    counted: usize,
+    variable: usize,
+    informative: usize,
+    complete: usize,
+    entropy: f64,
+    ambiguous: u64,
+    gc: u64,
+    bases: u64,
+}
+
+impl SiteSums {
+    fn add(&mut self, block: &SiteBlock, range: Range<usize>, rows: u64) {
+        let sum = |counts: &[u32]| -> u64 {
+            counts
+                .get(range.clone())
+                .map_or(0, |c| c.iter().map(|&n| u64::from(n)).sum())
+        };
+        let count = |flags: &[bool]| flags[range.clone()].iter().filter(|&&f| f).count();
+        let gaps = sum(&block.gaps);
+        let ambiguous = sum(&block.ambiguous);
+        self.gaps += gaps;
+        self.ambiguous += ambiguous;
+        self.gc += sum(&block.gc);
+        self.bases += rows * range.len() as u64 - gaps - ambiguous - sum(&block.other);
+        self.counted += count(&block.counted);
+        self.variable += count(&block.variable);
+        self.informative += count(&block.informative);
+        self.complete += range
+            .clone()
+            .filter(|&i| block.counted[i] && block.gaps[i] == 0)
+            .count();
+        self.entropy += block.entropy[range]
+            .iter()
+            .map(|&e| f64::from(e))
+            .sum::<f64>();
+    }
+
+    fn window(&self, start: usize, end: usize, rows: usize, is_dna: bool) -> WindowStat {
+        let sites = end - start;
+        WindowStat {
+            start,
+            end,
+            gap_fraction: share(self.gaps, sites as u64 * rows as u64),
+            variable_fraction: share(self.variable as u64, sites as u64),
+            informative_fraction: share(self.informative as u64, sites as u64),
+            mean_entropy: self.mean_entropy(),
+            gc_fraction: self.gc_fraction(is_dna),
+            ambiguous_fraction: self.ambiguous_fraction(sites, rows),
+        }
+    }
+
+    fn mean_entropy(&self) -> f64 {
+        self.entropy / self.counted.max(1) as f64
+    }
+
+    fn gc_fraction(&self, is_dna: bool) -> Option<f64> {
+        (is_dna && self.bases > 0).then(|| share(self.gc, self.bases))
+    }
+
+    fn ambiguous_fraction(&self, sites: usize, rows: usize) -> f64 {
+        let cells = sites as u64 * rows as u64;
+        share(self.ambiguous, cells - self.gaps)
+    }
+}
+
+// `count / total`, or zero when `total` is zero.
+fn share(count: u64, total: u64) -> f64 {
+    if total == 0 {
+        0.0
+    } else {
+        count as f64 / total as f64
+    }
 }
 
 /// Where residues are read from.
@@ -1248,6 +1380,73 @@ mod test {
         let stat = view.range_stats(0, view.length());
         let informative = (stat.informative_fraction * view.length() as f64).round() as usize;
         assert_eq!(informative, expected);
+    }
+
+    #[test]
+    fn test_entropy() {
+        // Conserved; even split; four states; three to one; gaps and
+        // ambiguity codes left out; no residues.
+        let content = ">a\nAAAAA-\n>b\naACAC-\n>c\nACGAN?\n>d\nACTCR-\n";
+        let (view, _dir) = open("entropy.fas", content);
+        let stats = view.window_stats(1, 0, usize::MAX);
+        let entropy: Vec<f64> = stats.iter().map(|s| s.mean_entropy).collect();
+        assert_eq!(&entropy[..3], &[0.0, 1.0, 2.0]);
+        assert!((entropy[3] - 0.811_278).abs() < 1e-6);
+        assert_eq!(&entropy[4..], &[1.0, 0.0]);
+        // The site without residues does not lower the mean.
+        let mean = entropy.iter().sum::<f64>() / 5.0;
+        assert!((view.range_stats(0, 6).mean_entropy - mean).abs() < 1e-9);
+        assert_eq!(view.range_stats(5, 6).gc_fraction, None);
+        assert_eq!(view.range_stats(6, 6).mean_entropy, 0.0);
+    }
+
+    #[test]
+    fn test_gc_and_ambiguous() {
+        let content = ">a\nGA-N\n>b\nCAGR\n>c\nAUCT\n";
+        let (view, _dir) = open("gc.fas", content);
+        let stats = view.window_stats(1, 0, usize::MAX);
+        let gc: Vec<Option<f64>> = stats.iter().map(|s| s.gc_fraction).collect();
+        // Gaps, ambiguity codes, and U are not bases of the share.
+        assert_eq!(gc, [Some(2.0 / 3.0), Some(0.0), Some(1.0), Some(0.0)]);
+        let ambiguous: Vec<f64> = stats.iter().map(|s| s.ambiguous_fraction).collect();
+        assert_eq!(ambiguous, [0.0, 0.0, 0.0, 2.0 / 3.0]);
+        // Ambiguity codes do not make a site variable.
+        assert_eq!(stats[3].variable_fraction, 0.0);
+
+        let (view, _dir) = open("gc_aa.fas", ">a\nMKLX\n>b\nMRLE\n");
+        assert_eq!(view.totals().gc_fraction, None);
+        assert_eq!(view.totals().ambiguous_fraction, 1.0 / 8.0);
+    }
+
+    #[test]
+    fn test_totals_match_summary() {
+        for (path, datatype) in [
+            ("../../tests/files/concat.fasta", DataType::Dna),
+            ("../../tests/files/alignments/gene_1.nex", DataType::Dna),
+            ("../../tests/files/simple_aa.fas", DataType::Aa),
+        ] {
+            let path = Path::new(path);
+            let view = AlignmentView::open(path, &InputFmt::Auto, &datatype)
+                .expect("Failed loading fixture");
+            let (matrix, header) = SeqParser::new(path, &datatype).parse(&InputFmt::Auto);
+            let mut sites = crate::stats::sequence::Sites::new(path);
+            sites.get_stats(&matrix, &datatype);
+            let mut chars = crate::stats::sequence::CharMatrix::new();
+            chars.count_chars(&matrix, &header, &datatype);
+            let totals = view.totals();
+            let count = |fraction: f64| (fraction * totals.sites as f64).round() as usize;
+            assert_eq!(totals.sites, sites.counts);
+            assert_eq!(count(totals.variable_fraction), sites.variable);
+            assert_eq!(count(totals.informative_fraction), sites.pars_inf);
+            assert_eq!(count(totals.complete_fraction), sites.complete);
+            assert!((totals.mean_entropy - sites.mean_entropy).abs() < 1e-9);
+            assert!((totals.gap_fraction - chars.chars.prop_missing_data).abs() < 1e-9);
+            let mut summary = crate::stats::sequence::CharSummary::new();
+            summary.summarize(&[chars], &datatype);
+            if datatype == DataType::Dna {
+                assert_eq!(totals.gc_fraction, Some(summary.gc_content));
+            }
+        }
     }
 
     #[test]

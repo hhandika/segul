@@ -13,6 +13,39 @@ const SITE_BLOCK: usize = 4096;
 pub(crate) const DNA_STATE_BIT: [u32; 256] = build_dna_state_bits();
 pub(crate) const AA_STATE_BIT: [u32; 256] = build_aa_state_bits();
 
+// Ambiguity codes: residues that stand for more than one state.
+const DNA_AMBIGUOUS: &[u8] = b"NRYSWKMBDHV";
+const AA_AMBIGUOUS: &[u8] = b"XBZJ";
+// States, then a slot each for gaps, ambiguity codes, and other characters,
+// rounded up to a power of two.
+const DNA_STATES: usize = 4;
+const DNA_SLOTS: usize = 8;
+const AA_STATES: usize = 26;
+const AA_SLOTS: usize = 32;
+static DNA_SLOT: [u8; 256] = build_slots(&DNA_STATE_BIT, DNA_AMBIGUOUS, DNA_STATES as u8);
+static AA_SLOT: [u8; 256] = build_slots(&AA_STATE_BIT, AA_AMBIGUOUS, AA_STATES as u8);
+
+// Slot of each character, from the state bits so both agree on the states.
+const fn build_slots(bits: &[u32; 256], ambiguous: &[u8], states: u8) -> [u8; 256] {
+    let mut table = [states + 2; 256];
+    let mut code = 0;
+    while code < 256 {
+        if bits[code] != 0 {
+            table[code] = bits[code].trailing_zeros() as u8;
+        }
+        code += 1;
+    }
+    table[b'-' as usize] = states;
+    table[b'?' as usize] = states;
+    let mut i = 0;
+    while i < ambiguous.len() {
+        table[ambiguous[i] as usize] = states + 1;
+        table[ambiguous[i].to_ascii_lowercase() as usize] = states + 1;
+        i += 1;
+    }
+    table
+}
+
 const fn build_dna_state_bits() -> [u32; 256] {
     let mut table = [0u32; 256];
     table[b'A' as usize] = 1 << 0;
@@ -39,6 +72,121 @@ const fn build_aa_state_bits() -> [u32; 256] {
         b += 1;
     }
     table
+}
+
+/// Tallies of every site in a block: a row of slots per site, with states
+/// first, then gaps, ambiguity codes, and any other character.
+pub(crate) struct SiteTally {
+    slots: usize,
+    states: usize,
+    slot_of: &'static [u8; 256],
+    counts: Vec<u32>,
+}
+
+/// What the rows of one site hold.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct SiteContent {
+    /// Distinct states, leaving out gaps and ambiguity codes.
+    pub(crate) states: u32,
+    /// States found in at least two rows.
+    pub(crate) shared_states: u32,
+    /// Shannon entropy of the states, in bits.
+    pub(crate) entropy: f32,
+    /// Rows with a residue, ambiguity codes included.
+    pub(crate) filled: u32,
+    /// Rows with an ambiguity code.
+    pub(crate) ambiguous: u32,
+}
+
+impl SiteTally {
+    /// Tallies for blocks of up to `width` sites.
+    pub(crate) fn new(is_dna: bool, width: usize) -> Self {
+        let (slots, states, slot_of) = if is_dna {
+            (DNA_SLOTS, DNA_STATES, &DNA_SLOT)
+        } else {
+            (AA_SLOTS, AA_STATES, &AA_SLOT)
+        };
+        Self {
+            slots,
+            states,
+            slot_of,
+            counts: vec![0; slots * width],
+        }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.counts.fill(0);
+    }
+
+    /// Counts one row, whose first cell is at the first site of the block.
+    #[inline]
+    pub(crate) fn add_row(&mut self, cells: &[u8]) {
+        // Fixed-size sites let the compiler drop the bounds checks.
+        if self.slots == DNA_SLOTS {
+            Self::add::<DNA_SLOTS>(&mut self.counts, self.slot_of, cells);
+        } else {
+            Self::add::<AA_SLOTS>(&mut self.counts, self.slot_of, cells);
+        }
+    }
+
+    pub(crate) fn content(&self, site: usize) -> SiteContent {
+        let counts = &self.counts[site * self.slots..(site + 1) * self.slots];
+        let states = &counts[..self.states];
+        let ambiguous = counts[self.states + 1];
+        let present = states.iter().filter(|&&c| c > 0).count() as u32;
+        SiteContent {
+            states: present,
+            shared_states: states.iter().filter(|&&c| c > 1).count() as u32,
+            entropy: if present > 1 {
+                shannon_entropy(states)
+            } else {
+                0.0
+            },
+            filled: states.iter().sum::<u32>() + ambiguous + counts[self.states + 2],
+            ambiguous,
+        }
+    }
+
+    /// Rows with G or C, and rows with any base, at a DNA site.
+    pub(crate) fn gc(&self, site: usize) -> (u32, u32) {
+        let bases = &self.counts[site * self.slots..site * self.slots + DNA_STATES];
+        (bases[1] + bases[2], bases.iter().sum())
+    }
+
+    #[inline]
+    fn add<const N: usize>(counts: &mut [u32], slot_of: &[u8; 256], cells: &[u8]) {
+        let (sites, _) = counts.as_chunks_mut::<N>();
+        for (site, &code) in sites.iter_mut().zip(cells) {
+            site[slot_of[code as usize] as usize % N] += 1;
+        }
+    }
+}
+
+/// Shannon entropy, in bits, of how often each state occurs.
+pub(crate) fn shannon_entropy(counts: &[u32]) -> f32 {
+    let total: u32 = counts.iter().sum();
+    if total == 0 {
+        return 0.0;
+    }
+    let total = f64::from(total);
+    let weighted: f64 = counts
+        .iter()
+        .filter(|&&c| c > 0)
+        .map(|&c| f64::from(c) * f64::from(c).log2())
+        .sum();
+    (total.log2() - weighted / total).max(0.0) as f32
+}
+
+/// Count of ambiguity codes, such as N or X, among character counts.
+pub(crate) fn count_ambiguous(chars: &HashMap<char, usize>, datatype: &DataType) -> usize {
+    let codes = match datatype {
+        DataType::Aa => AA_AMBIGUOUS,
+        _ => DNA_AMBIGUOUS,
+    };
+    codes
+        .iter()
+        .filter_map(|&code| chars.get(&char::from(code)))
+        .sum()
 }
 
 fn state_bit_table(datatype: &DataType) -> &'static [u32; 256] {
@@ -127,6 +275,13 @@ pub struct SiteSummary {
     pub min_inf_site: usize,
     pub max_inf_site: usize,
     pub mean_inf_site: f64,
+
+    /// Sites where every taxon of the locus has data
+    pub total_complete_site: usize,
+    pub prop_complete_site: f64,
+
+    /// Mean Shannon entropy of all sites, in bits
+    pub mean_entropy: f64,
 }
 
 impl Default for SiteSummary {
@@ -165,6 +320,9 @@ impl SiteSummary {
             min_inf_site: 0,
             max_inf_site: 0,
             mean_inf_site: 0.0,
+            total_complete_site: 0,
+            prop_complete_site: 0.0,
+            mean_entropy: 0.0,
         }
     }
 
@@ -179,6 +337,11 @@ impl SiteSummary {
         self.count_cons_sites(sites);
         self.count_var_sites(sites);
         self.count_inf_sites(sites);
+        self.total_complete_site = sites.iter().map(|s| s.complete).sum();
+        self.prop_complete_site = proportion(self.total_complete_site, self.total_sites);
+        // Longer loci weigh more, as if every site were in one alignment.
+        let entropy: f64 = sites.iter().map(|s| s.mean_entropy * s.counts as f64).sum();
+        self.mean_entropy = entropy / self.total_sites.max(1) as f64;
     }
 
     fn count_cons_sites(&mut self, sites: &[Sites]) {
@@ -220,9 +383,9 @@ pub struct CharSummary {
     pub max_tax: usize,
     /// The mean number of taxa in a collection of alignments.
     pub mean_tax: f64,
-    /// The GC content of the collection of alignments.
+    /// Proportion of G and C among A, C, G, and T in the collection of alignments.
     pub gc_content: f64,
-    /// The AT content of the collection of alignments.
+    /// Proportion of A and T among A, C, G, and T in the collection of alignments.
     pub at_content: f64,
     /// The total number of missing data characters in the collection of alignments.
     pub missing_data: usize,
@@ -291,12 +454,12 @@ impl CharSummary {
 
     fn compute_gc_content(&mut self, chars: &[CharMatrix]) {
         let gc_count: usize = chars.iter().map(|c| c.chars.gc_count).sum();
-        self.gc_content = gc_count as f64 / self.total_chars as f64;
+        self.gc_content = proportion(gc_count, self.total_nucleotides);
     }
 
     fn compute_at_content(&mut self, chars: &[CharMatrix]) {
         let at_count: usize = chars.iter().map(|c| c.chars.at_count).sum();
-        self.at_content = at_count as f64 / self.total_chars as f64;
+        self.at_content = proportion(at_count, self.total_nucleotides);
     }
 
     #[inline]
@@ -383,6 +546,11 @@ pub struct Sites {
     pub prop_cons: f64,
     /// The proportion of parsimony informative sites.
     pub prop_pinf: f64,
+    /// The number of sites where every taxon has data.
+    pub complete: usize,
+    /// Mean Shannon entropy of the sites, in bits, ignoring gaps and
+    /// ambiguity codes.
+    pub mean_entropy: f64,
 }
 
 impl Default for Sites {
@@ -398,6 +566,8 @@ impl Default for Sites {
             prop_var: 0.0,
             prop_cons: 0.0,
             prop_pinf: 0.0,
+            complete: 0,
+            mean_entropy: 0.0,
         }
     }
 }
@@ -415,12 +585,14 @@ impl Sites {
             prop_var: 0.0,
             prop_cons: 0.0,
             prop_pinf: 0.0,
+            complete: 0,
+            mean_entropy: 0.0,
         }
     }
 
     /// Get the site statistics from an alignment.
     pub fn get_stats(&mut self, matrix: &SeqMatrix, datatype: &DataType) {
-        self.scan_sites(matrix, datatype, |_, _| {});
+        self.tally_sites(matrix, datatype);
         self.count_sites();
         self.get_proportion();
     }
@@ -530,6 +702,39 @@ impl Sites {
     fn get_pars_inf_only(&mut self, matrix: &SeqMatrix, datatype: &DataType) -> usize {
         self.scan_sites(matrix, datatype, |_, _| {});
         self.pars_inf
+    }
+
+    // Every site statistic in one pass. Filtering and trimming only need
+    // informative sites and use the lighter `scan_sites`.
+    fn tally_sites(&mut self, matrix: &SeqMatrix, datatype: &DataType) {
+        let rows: Vec<&[u8]> = matrix.values().collect();
+        let nchar = rows.iter().map(|r| r.len()).max().unwrap_or(0);
+        let mut tally = SiteTally::new(DataType::Dna == *datatype, nchar.min(SITE_BLOCK));
+        let mut entropy = 0.0;
+        for start in (0..nchar).step_by(SITE_BLOCK) {
+            let end = (start + SITE_BLOCK).min(nchar);
+            tally.clear();
+            for row in &rows {
+                tally.add_row(&row[start.min(row.len())..end.min(row.len())]);
+            }
+            for i in 0..end - start {
+                let site = tally.content(i);
+                match site.states {
+                    // Only gaps and ambiguity codes.
+                    0 => continue,
+                    1 => self.conserved += 1,
+                    _ => self.variable += 1,
+                }
+                if site.shared_states >= 2 {
+                    self.pars_inf += 1;
+                }
+                if site.filled as usize == rows.len() {
+                    self.complete += 1;
+                }
+                entropy += f64::from(site.entropy);
+            }
+        }
+        self.mean_entropy = entropy / (self.conserved + self.variable).max(1) as f64;
     }
 
     fn scan_sites<F>(&mut self, matrix: &SeqMatrix, datatype: &DataType, mut on_pis: F)
@@ -885,6 +1090,13 @@ pub(crate) struct CharStats<'c> {
     pub(crate) counts: &'c HashMap<char, usize>,
 }
 
+impl CharStats<'_> {
+    /// Characters other than gaps and missing data.
+    pub(crate) fn filled(&self) -> usize {
+        self.total.saturating_sub(self.missing)
+    }
+}
+
 impl<'c> From<&'c Chars> for CharStats<'c> {
     fn from(chars: &'c Chars) -> Self {
         Self {
@@ -1066,6 +1278,53 @@ mod test {
         assert!(0.5 > threshold);
         let sites = site.get_site_without_missing_data(&mat, threshold);
         assert_eq!(2, sites.len());
+    }
+
+    #[test]
+    fn entropy_of_state_counts() {
+        assert_eq!(shannon_entropy(&[0, 0, 0, 0]), 0.0);
+        assert_eq!(shannon_entropy(&[7, 0, 0, 0]), 0.0);
+        assert_eq!(shannon_entropy(&[2, 2, 0, 0]), 1.0);
+        assert_eq!(shannon_entropy(&[3, 3, 3, 3]), 2.0);
+        // Three to one: 0.75 * log2(4/3) + 0.25 * 2.
+        assert!((shannon_entropy(&[3, 1, 0, 0]) - 0.811_278).abs() < 1e-6);
+    }
+
+    #[test]
+    fn site_entropy_and_completeness() {
+        let id = ["ABC", "ABE", "ABF", "ABD"];
+        // Even split; conserved but for codes left out; four states;
+        // no states at all; conserved with a gap.
+        let mat = get_matrix(&id, &["AaAN-", "ANC-C", "cRG?C", "C-TNC"]);
+        let mut site = Sites::default();
+        site.get_stats(&mat, &DNA);
+        assert_eq!(site.counts, 4);
+        assert_eq!((site.conserved, site.variable), (2, 2));
+        assert_eq!(site.complete, 2);
+        assert_eq!(site.mean_entropy, 3.0 / 4.0);
+
+        let mat = get_matrix(&id, &["MX", "MK", "LK", "L*"]);
+        let mut site = Sites::default();
+        site.get_stats(&mat, &DataType::Aa);
+        assert_eq!(site.complete, 2);
+        assert_eq!(site.mean_entropy, 0.5);
+    }
+
+    #[test]
+    fn gc_content_ignores_gaps() {
+        let mat = get_matrix(&["ABC", "ABE"], &["GCAT--", "GCATNR"]);
+        let header = Header {
+            ntax: 2,
+            nchar: 6,
+            ..Default::default()
+        };
+        let mut chars = CharMatrix::new();
+        chars.count_chars(&mat, &header, &DNA);
+        assert_eq!(count_ambiguous(&chars.chars.chars, &DNA), 2);
+        let mut summary = CharSummary::new();
+        summary.summarize(&[chars], &DNA);
+        assert_eq!(summary.gc_content, 0.5);
+        assert_eq!(summary.at_content, 0.5);
     }
 
     #[test]

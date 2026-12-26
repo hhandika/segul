@@ -343,8 +343,14 @@ mod test {
             locus.prop_informative,
             locus.informative as f64 / locus.sites as f64
         );
-        let gc = locus.gc_count.unwrap() as f64 / locus.chars as f64;
+        let gc = locus.gc_count.unwrap() as f64 / locus.nucleotides.unwrap() as f64;
         assert_eq!(locus.gc, Some(gc));
+        assert!((gc + locus.at.unwrap() - 1.0).abs() < 1e-9);
+        let complete: usize = report.loci.iter().filter_map(|l| l.complete).sum();
+        assert_eq!(report.summary.complete, Some(complete));
+        let ambiguous: usize = report.taxa.iter().filter_map(|t| t.ambiguous).sum();
+        assert_eq!(report.summary.ambiguous, Some(ambiguous));
+        assert!(report.summary.mean_entropy.unwrap() > 0.0);
         let counted: usize = locus.char_counts.values().sum();
         assert_eq!(counted, locus.chars);
         let nucleotides: usize = report.loci.iter().filter_map(|l| l.nucleotides).sum();

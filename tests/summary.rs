@@ -66,10 +66,10 @@ fn test_summary() {
     cmd.assert().success();
     let locus_counts = 4;
     let taxon_counts = 4;
-    // 19 summary columns and 18 DNA characters.
-    let locus_cols = 37;
-    // 11 summary columns and 18 DNA characters.
-    let taxon_cols = 29;
+    // 24 summary columns and 18 DNA characters.
+    let locus_cols = 42;
+    // 13 summary columns and 18 DNA characters.
+    let taxon_cols = 31;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 
@@ -79,10 +79,10 @@ fn test_summary_aa() {
     cmd.arg("--datatype").arg("aa").assert().success();
     let locus_counts = 4;
     let taxon_counts = 3;
-    // 13 summary columns and 31 amino acid characters.
-    let locus_cols = 44;
-    // 5 summary columns and 31 amino acid characters.
-    let taxon_cols = 36;
+    // 18 summary columns and 31 amino acid characters.
+    let locus_cols = 49;
+    // 7 summary columns and 31 amino acid characters.
+    let taxon_cols = 38;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 
@@ -91,8 +91,8 @@ fn test_locus_summary() {
     initiate_cmd!(cmd, "align", "summary", "tests/files/long-aln", tmp_dir);
     cmd.arg("--per-locus").assert().success();
     let fcount = 4;
-    // 10 summary columns and 18 DNA characters.
-    let cols = 28;
+    // 12 summary columns and 18 DNA characters.
+    let cols = 30;
     generate_locus_test!(tmp_dir, fcount, cols);
 }
 
@@ -105,7 +105,7 @@ fn test_locus_summary_aa() {
         .assert()
         .success();
     let fcount = 4;
-    let cols = 35;
+    let cols = 37;
     generate_locus_test!(tmp_dir, fcount, cols);
 }
 

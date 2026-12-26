@@ -13,7 +13,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::helper::types::{DataType, TaxonRecords};
 use crate::stats::sequence::{
-    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, proportion,
+    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, count_ambiguous,
+    proportion,
 };
 
 /// Every statistic of an alignment summary.
@@ -44,9 +45,9 @@ pub struct AlignOverview {
     pub chars: usize,
     pub missing: usize,
     pub prop_missing: f64,
-    /// Proportion of G and C. DNA only.
+    /// Proportion of G and C among A, C, G, and T. DNA only.
     pub gc: Option<f64>,
-    /// Proportion of A and T. DNA only.
+    /// Proportion of A and T among A, C, G, and T. DNA only.
     pub at: Option<f64>,
     /// Count of nucleotides. DNA only.
     pub nucleotides: Option<usize>,
@@ -68,6 +69,20 @@ pub struct AlignOverview {
     pub conserved: SiteTypeSummary,
     pub variable: SiteTypeSummary,
     pub informative: SiteTypeSummary,
+    /// Sites where every taxon has data. None in older reports.
+    #[serde(default)]
+    pub complete: Option<usize>,
+    #[serde(default)]
+    pub prop_complete: Option<f64>,
+    /// Mean Shannon entropy of the sites, in bits. None in older reports.
+    #[serde(default)]
+    pub mean_entropy: Option<f64>,
+    /// Ambiguity codes, such as N or X. None in older reports.
+    #[serde(default)]
+    pub ambiguous: Option<usize>,
+    /// Share of characters with data that are ambiguity codes.
+    #[serde(default)]
+    pub prop_ambiguous: Option<f64>,
 }
 
 /// Conserved, variable, or parsimony informative sites across alignments.
@@ -93,7 +108,7 @@ pub struct CompletenessLevel {
 }
 
 /// Statistics of one alignment. Each count has its proportion next to it:
-/// site types over `sites`, characters over `chars`.
+/// site types over `sites`, characters over `chars`, G+C and A+T over bases.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct LocusReport {
     pub path: String,
@@ -112,9 +127,9 @@ pub struct LocusReport {
     pub prop_informative: f64,
     pub missing: usize,
     pub prop_missing: f64,
-    /// Proportion of G and C. DNA only.
+    /// Proportion of G and C among A, C, G, and T. DNA only.
     pub gc: Option<f64>,
-    /// Proportion of A and T. DNA only.
+    /// Proportion of A and T among A, C, G, and T. DNA only.
     pub at: Option<f64>,
     /// DNA only.
     #[serde(default)]
@@ -128,6 +143,20 @@ pub struct LocusReport {
     /// DNA only.
     #[serde(default)]
     pub prop_nucleotides: Option<f64>,
+    /// Sites where every taxon has data. None in older reports.
+    #[serde(default)]
+    pub complete: Option<usize>,
+    #[serde(default)]
+    pub prop_complete: Option<f64>,
+    /// Mean Shannon entropy of the sites, in bits. None in older reports.
+    #[serde(default)]
+    pub mean_entropy: Option<f64>,
+    /// Ambiguity codes, such as N or X. None in older reports.
+    #[serde(default)]
+    pub ambiguous: Option<usize>,
+    /// Share of characters with data that are ambiguity codes.
+    #[serde(default)]
+    pub prop_ambiguous: Option<f64>,
     /// Count of each character.
     #[serde(default)]
     pub char_counts: BTreeMap<String, usize>,
@@ -142,9 +171,9 @@ pub struct TaxonReport {
     pub chars: usize,
     pub missing: usize,
     pub prop_missing: f64,
-    /// Proportion of G and C. DNA only.
+    /// Proportion of G and C among A, C, G, and T. DNA only.
     pub gc: Option<f64>,
-    /// Proportion of A and T. DNA only.
+    /// Proportion of A and T among A, C, G, and T. DNA only.
     pub at: Option<f64>,
     /// DNA only.
     #[serde(default)]
@@ -158,6 +187,12 @@ pub struct TaxonReport {
     /// DNA only.
     #[serde(default)]
     pub prop_nucleotides: Option<f64>,
+    /// Ambiguity codes, such as N or X. None in older reports.
+    #[serde(default)]
+    pub ambiguous: Option<usize>,
+    /// Share of characters with data that are ambiguity codes.
+    #[serde(default)]
+    pub prop_ambiguous: Option<f64>,
     /// Count of each character.
     #[serde(default)]
     pub char_counts: BTreeMap<String, usize>,
@@ -184,6 +219,7 @@ impl AlignReport {
     ) -> Self {
         let is_dna = DataType::Dna == *datatype;
         let dna = |value: f64| if is_dna { Some(value) } else { None };
+        let ambiguous = count_ambiguous(&chars.chars, datatype);
         let summary = AlignOverview {
             taxa: complete.total_tax,
             loci: sites.total_loci,
@@ -230,6 +266,14 @@ impl AlignReport {
                 max: sites.max_inf_site,
                 mean: sites.mean_inf_site,
             },
+            complete: Some(sites.total_complete_site),
+            prop_complete: Some(sites.prop_complete_site),
+            mean_entropy: Some(sites.mean_entropy),
+            ambiguous: Some(ambiguous),
+            prop_ambiguous: Some(proportion(
+                ambiguous,
+                chars.total_chars.saturating_sub(chars.missing_data),
+            )),
         };
         let loci = stats
             .iter()
@@ -333,6 +377,9 @@ fn locus_report(site: &Sites, matrix: &CharMatrix, datatype: &DataType) -> Locus
         prop_variable: proportion(site.variable, site.counts),
         informative: site.pars_inf,
         prop_informative: proportion(site.pars_inf, site.counts),
+        complete: Some(site.complete),
+        prop_complete: Some(proportion(site.complete, site.counts)),
+        mean_entropy: Some(site.mean_entropy),
         missing: chars.missing,
         prop_missing: proportion(chars.missing, chars.total),
         gc: counts.gc,
@@ -341,6 +388,8 @@ fn locus_report(site: &Sites, matrix: &CharMatrix, datatype: &DataType) -> Locus
         at_count: counts.at_count,
         nucleotides: counts.nucleotides,
         prop_nucleotides: counts.prop_nucleotides,
+        ambiguous: Some(counts.ambiguous),
+        prop_ambiguous: Some(counts.prop_ambiguous),
         char_counts: counts.char_counts,
     }
 }
@@ -359,6 +408,8 @@ fn taxon_report(name: &str, loci: usize, chars: &CharStats, datatype: &DataType)
         at_count: counts.at_count,
         nucleotides: counts.nucleotides,
         prop_nucleotides: counts.prop_nucleotides,
+        ambiguous: Some(counts.ambiguous),
+        prop_ambiguous: Some(counts.prop_ambiguous),
         char_counts: counts.char_counts,
     }
 }
@@ -371,20 +422,26 @@ struct CharCounts {
     at_count: Option<usize>,
     nucleotides: Option<usize>,
     prop_nucleotides: Option<f64>,
+    ambiguous: usize,
+    prop_ambiguous: f64,
     char_counts: BTreeMap<String, usize>,
 }
 
 impl CharCounts {
     fn new(chars: &CharStats, datatype: &DataType) -> Self {
         let is_dna = DataType::Dna == *datatype;
-        let prop = |count: usize| is_dna.then(|| proportion(count, chars.total));
+        // Shares of bases, so gaps do not lower them.
+        let prop = |count: usize| is_dna.then(|| proportion(count, chars.nucleotides));
+        let ambiguous = count_ambiguous(chars.counts, datatype);
         Self {
             gc: prop(chars.gc),
             at: prop(chars.at),
             gc_count: is_dna.then_some(chars.gc),
             at_count: is_dna.then_some(chars.at),
             nucleotides: is_dna.then_some(chars.nucleotides),
-            prop_nucleotides: prop(chars.nucleotides),
+            prop_nucleotides: is_dna.then(|| proportion(chars.nucleotides, chars.total)),
+            ambiguous,
+            prop_ambiguous: proportion(ambiguous, chars.filled()),
             char_counts: chars
                 .counts
                 .iter()
@@ -426,6 +483,9 @@ mod test {
         assert!(report.per_locus.is_empty());
         assert!(report.loci[0].char_counts.is_empty());
         assert_eq!(report.taxa[0].nucleotides, None);
+        assert_eq!(report.summary.mean_entropy, None);
+        assert_eq!(report.loci[0].complete, None);
+        assert_eq!(report.taxa[0].ambiguous, None);
         // Per-locus taxa are left out of reports that have none.
         assert!(!report.to_json().unwrap().contains("per_locus"));
     }

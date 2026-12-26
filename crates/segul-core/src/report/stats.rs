@@ -17,6 +17,8 @@ use super::spec::TaskKind;
 
 /// Typed `statistics` payload for any SEGUL task, dispatched by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
+// A run holds one of these, so the size of the largest does not matter.
+#[allow(clippy::large_enum_variant)]
 pub enum ReportStatistics {
     #[cfg(feature = "align")]
     Align(AlignReport),

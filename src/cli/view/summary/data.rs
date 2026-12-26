@@ -82,7 +82,7 @@ pub(super) enum Format {
     Count,
     /// One decimal.
     Decimal,
-    /// Four decimals, for genetic distances.
+    /// Four decimals, for genetic distances and entropy.
     Distance,
 }
 
@@ -535,6 +535,12 @@ impl SummaryData {
             overview.push((String::from("GC content"), pct(gc)));
             overview.push((String::from("AT content"), pct(at)));
         }
+        if let (Some(ambiguous), Some(prop)) = (s.ambiguous, s.prop_ambiguous) {
+            overview.push((
+                String::from("Ambiguous residues"),
+                format!("{} ({})", count(ambiguous), pct(prop)),
+            ));
+        }
         overview.extend([
             (
                 String::from("Locus length"),
@@ -557,6 +563,15 @@ impl SummaryData {
                 site_type(&s.informative, "loci with any"),
             ),
         ]);
+        if let (Some(complete), Some(prop)) = (s.complete, s.prop_complete) {
+            overview.push((
+                String::from("Complete sites"),
+                format!("{} ({})", count(complete), pct(prop)),
+            ));
+        }
+        if let Some(entropy) = s.mean_entropy {
+            overview.push((String::from("Mean entropy"), format!("{entropy:.3} bits")));
+        }
         let charts = vec![
             Chart {
                 title: String::from("Loci with at least this share of taxa"),
@@ -643,6 +658,31 @@ impl SummaryData {
             taxa_columns.push(Column {
                 label: "GC %",
                 values: percents(taxa.iter().map(|t| t.gc).collect()),
+                format: Format::Decimal,
+            });
+        }
+        // Reports from before these statistics leave the columns out.
+        if s.mean_entropy.is_some() {
+            loci_columns.extend([
+                Column {
+                    label: "Ambiguous %",
+                    values: percents(loci.iter().map(|l| l.prop_ambiguous).collect()),
+                    format: Format::Decimal,
+                },
+                Column {
+                    label: "Complete %",
+                    values: percents(loci.iter().map(|l| l.prop_complete).collect()),
+                    format: Format::Decimal,
+                },
+                Column {
+                    label: "Entropy",
+                    values: loci.iter().map(|l| l.mean_entropy).collect(),
+                    format: Format::Distance,
+                },
+            ]);
+            taxa_columns.push(Column {
+                label: "Ambiguous %",
+                values: percents(taxa.iter().map(|t| t.prop_ambiguous).collect()),
                 format: Format::Decimal,
             });
         }

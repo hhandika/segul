@@ -12,7 +12,7 @@ use ratatui::layout::Rect;
 
 use crate::cli::view::count;
 use crate::core::align::view::{
-    AlignmentView, CodonFrame, PartitionTrack, StopSummary, WindowStat,
+    AlignmentTotals, AlignmentView, CodonFrame, PartitionTrack, StopSummary, WindowStat,
 };
 use crate::helper::types::{DataType, GeneticCodes, InputFmt};
 
@@ -76,6 +76,12 @@ pub(super) enum OverviewMode {
     Occupancy,
     /// Share of variable and parsimony-informative sites.
     Variable,
+    /// Mean Shannon entropy of the sites.
+    Entropy,
+    /// Share of G and C among the bases.
+    Gc,
+    /// Share of residues that are ambiguity codes.
+    Ambiguous,
     /// Data and gaps of every taxon.
     Missing,
     /// Stop codons along the alignment.
@@ -87,7 +93,10 @@ impl OverviewMode {
         match self {
             OverviewMode::Residues => OverviewMode::Occupancy,
             OverviewMode::Occupancy => OverviewMode::Variable,
-            OverviewMode::Variable => OverviewMode::Missing,
+            OverviewMode::Variable => OverviewMode::Entropy,
+            OverviewMode::Entropy => OverviewMode::Gc,
+            OverviewMode::Gc => OverviewMode::Ambiguous,
+            OverviewMode::Ambiguous => OverviewMode::Missing,
             OverviewMode::Missing => OverviewMode::Stops,
             OverviewMode::Stops => OverviewMode::Residues,
         }
@@ -98,9 +107,28 @@ impl OverviewMode {
             OverviewMode::Residues => "Residues",
             OverviewMode::Occupancy => "Site occupancy",
             OverviewMode::Variable => "Variable sites",
+            OverviewMode::Entropy => "Shannon entropy",
+            OverviewMode::Gc => "GC content",
+            OverviewMode::Ambiguous => "Ambiguous residues",
             OverviewMode::Missing => "Missing data",
             OverviewMode::Stops => "Stop codons",
         }
+    }
+
+    pub(super) fn needs_dna(self) -> bool {
+        matches!(self, OverviewMode::Gc | OverviewMode::Stops)
+    }
+
+    /// Whether the graph counts every site, so totals come at no cost.
+    pub(super) fn is_site_graph(self) -> bool {
+        matches!(
+            self,
+            OverviewMode::Occupancy
+                | OverviewMode::Variable
+                | OverviewMode::Entropy
+                | OverviewMode::Gc
+                | OverviewMode::Ambiguous
+        )
     }
 }
 
@@ -157,6 +185,8 @@ pub(super) struct App<'a> {
     pub(super) overview: OverviewMode,
     /// Site profile of the last overview width, kept between draws.
     pub(super) profile: Option<(usize, Vec<WindowStat>)>,
+    /// Statistics of the whole alignment, kept between draws.
+    pub(super) totals: Option<AlignmentTotals>,
     /// Stop profile of the last overview width, frame, and genetic code.
     pub(super) stop_profile: Option<(usize, usize, GeneticCodes, Vec<usize>)>,
     pub(super) letters: bool,
@@ -222,6 +252,7 @@ impl<'a> App<'a> {
             stops: None,
             overview: OverviewMode::Residues,
             profile: None,
+            totals: None,
             stop_profile: None,
             letters: true,
             window_size,
@@ -330,6 +361,11 @@ impl<'a> App<'a> {
             self.profile = Some((bins, self.view.site_profile(bins)));
         }
         self.profile.as_ref().map_or(&[], |(_, p)| p)
+    }
+
+    /// Statistics of the whole alignment, for the site graphs.
+    pub(super) fn totals(&mut self) -> &AlignmentTotals {
+        self.totals.get_or_insert_with(|| self.view.totals())
     }
 
     /// Stop codons in `bins` even runs of sites, cached until frame, code,
@@ -630,7 +666,7 @@ impl<'a> App<'a> {
 
     fn cycle_overview(&mut self) {
         self.overview = self.overview.next();
-        if self.overview == OverviewMode::Stops && !self.view.is_dna() {
+        if self.overview.needs_dna() && !self.view.is_dna() {
             self.overview = self.overview.next();
         }
         self.message = Some(format!("Overview: {}", self.overview.label()));
@@ -802,12 +838,13 @@ impl<'a> App<'a> {
                 self.message = message;
                 if !view.is_dna() {
                     self.translation = Translation::Off;
-                    if self.overview == OverviewMode::Stops {
+                    if self.overview.needs_dna() {
                         self.overview = OverviewMode::Residues;
                     }
                 }
                 self.view = view;
                 self.profile = None;
+                self.totals = None;
                 self.stop_profile = None;
                 self.stops = None;
                 self.file_index = index;
@@ -1115,9 +1152,16 @@ mod test {
         app.handle_key(with(KeyCode::PageDown, KeyModifiers::CONTROL));
         assert_eq!(app.overview, OverviewMode::Variable);
         assert!(app.profile.is_none());
-        app.handle_key(key(KeyCode::F(5)));
-        app.handle_key(key(KeyCode::F(5)));
-        assert_eq!(app.overview, OverviewMode::Residues);
+        // Amino acids have no GC content or stop codons.
+        for mode in [
+            OverviewMode::Entropy,
+            OverviewMode::Ambiguous,
+            OverviewMode::Missing,
+            OverviewMode::Residues,
+        ] {
+            app.handle_key(key(KeyCode::F(5)));
+            assert_eq!(app.overview, mode);
+        }
     }
 
     #[test]
@@ -1127,6 +1171,10 @@ mod test {
             PathBuf::from("tests/files/simple_aa.fas"),
         ];
         let mut app = app(&files);
+        app.overview = OverviewMode::Gc;
+        app.handle_key(with(KeyCode::PageDown, KeyModifiers::CONTROL));
+        assert_eq!(app.overview, OverviewMode::Residues);
+        app.handle_key(with(KeyCode::PageUp, KeyModifiers::CONTROL));
         app.overview = OverviewMode::Stops;
         assert_eq!(app.stop_profile(4).iter().sum::<usize>(), 1);
         assert!(app.stop_profile.is_some());

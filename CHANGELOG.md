@@ -7,7 +7,8 @@ New Features:
 - Phylogenetic tree inference, summary tree annotation, pairwise tree distances, tip renaming, and weak-branch collapsing.
 - Interactive terminal tree viewer with side-by-side tree comparison and geologic timescales.
 - Interactive terminal MAF alignment viewer.
-- Alignment viewer updates: partition navigation, live DNA translation, interactive editing with undo/redo, and overview graphs.
+- Alignment viewer updates: partition navigation, live DNA translation, interactive editing with undo/redo, and overview graphs of site occupancy, variable sites, Shannon entropy, GC content, ambiguous residues, missing data, and stop codons, with totals for the whole alignment.
+- Mean Shannon entropy, complete sites, and ambiguous residues in alignment summaries.
 - Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
 - Reports for every task that record how to rerun it, with optional file checksums, reruns from a report, batch runs, and ready-to-use Methods text.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
@@ -34,6 +35,9 @@ Breaking Changes:
 
 - Standardize alignment summary CSV column names and write per-locus tables to a subfolder.
 - Default read summaries to complete mode, rename the previous default mode to basic, and rename the summary CSV output.
+- GC and AT content in alignment summaries are now shares of A, C, G, and T, not of all characters, so gaps no longer lower them.
+- The alignment viewer ignores ambiguity codes when counting variable sites, as alignment summaries do.
+- `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, and `TaxonReport` have new fields; struct literals need them.
 - Keep codon ranges and subset names as written when reading partitions.
 - Library tasks that write a report now also return where the report was saved.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.

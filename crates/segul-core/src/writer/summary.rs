@@ -11,7 +11,8 @@ use crate::helper::alphabet;
 use crate::helper::types::{DataType, TaxonRecords};
 use crate::helper::utils;
 use crate::stats::sequence::{
-    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, proportion,
+    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, count_ambiguous,
+    proportion,
 };
 use crate::writer::FileWriter;
 
@@ -55,11 +56,13 @@ impl<'a> CsvWriter<'a> {
         let alphabet = self.match_alphabet(self.datatype);
         write!(writer, "taxon")?;
         self.write_char_header(&mut writer, alphabet)?;
+        writeln!(writer)?;
         let mut records: Vec<_> = summary.records.iter().collect();
         records.sort_by(|a, b| a.0.cmp(b.0));
         for (taxon, chars) in records {
             write!(writer, "{}", taxon)?;
             self.write_char_stats(&mut writer, &CharStats::from(chars), alphabet)?;
+            writeln!(writer)?;
         }
         writer.flush()?;
         Ok(output)
@@ -75,9 +78,11 @@ impl<'a> CsvWriter<'a> {
         let alphabet = self.match_alphabet(self.datatype);
         write!(writer, "taxon,loci")?;
         self.write_char_header(&mut writer, alphabet)?;
+        writeln!(writer)?;
         for (taxon, counts) in taxon_summary {
             write!(writer, "{},{}", taxon, counts.locus_counts)?;
             self.write_char_stats(&mut writer, &CharStats::from(counts), alphabet)?;
+            writeln!(writer)?;
         }
         writer.flush()?;
         Ok(output)
@@ -96,6 +101,7 @@ impl<'a> CsvWriter<'a> {
             informative_sites,prop_informative_sites"
         )?;
         self.write_char_header(&mut writer, alphabet)?;
+        writeln!(writer, ",complete_sites,prop_complete_sites,mean_entropy")?;
         for (site, chars, _) in stats {
             self.write_locus_content(&mut writer, site, chars, alphabet)?;
         }
@@ -117,7 +123,9 @@ impl<'a> CsvWriter<'a> {
     }
 
     // Character columns shared by the locus, taxon, and per-locus tables.
-    // Each count is followed by its proportion of all characters.
+    // Counts are followed by their proportion: of bases for G+C and A+T, of
+    // characters with data for ambiguity codes, and of all characters for the
+    // rest. The caller ends the line.
     fn write_char_header<W: Write>(&self, writer: &mut W, alphabet: &str) -> Result<()> {
         write!(writer, ",chars,missing_data,prop_missing_data")?;
         if DataType::Dna == *self.datatype {
@@ -129,7 +137,7 @@ impl<'a> CsvWriter<'a> {
         for ch in alphabet.chars() {
             write!(writer, ",{}", ch)?;
         }
-        writeln!(writer)?;
+        write!(writer, ",ambiguous,prop_ambiguous")?;
         Ok(())
     }
 
@@ -152,9 +160,9 @@ impl<'a> CsvWriter<'a> {
                 writer,
                 ",{},{},{},{},{},{}",
                 stats.gc,
-                prop(stats.gc),
+                proportion(stats.gc, stats.nucleotides),
                 stats.at,
-                prop(stats.at),
+                proportion(stats.at, stats.nucleotides),
                 stats.nucleotides,
                 prop(stats.nucleotides)
             )?;
@@ -162,7 +170,13 @@ impl<'a> CsvWriter<'a> {
         for ch in alphabet.chars() {
             write!(writer, ",{}", stats.counts.get(&ch).unwrap_or(&0))?;
         }
-        writeln!(writer)?;
+        let ambiguous = count_ambiguous(stats.counts, self.datatype);
+        write!(
+            writer,
+            ",{},{}",
+            ambiguous,
+            proportion(ambiguous, stats.filled())
+        )?;
         Ok(())
     }
 
@@ -192,7 +206,15 @@ impl<'a> CsvWriter<'a> {
             site.pars_inf,
             site.prop_pinf
         )?;
-        self.write_char_stats(writer, &CharStats::from(&chars.chars), alphabet)
+        self.write_char_stats(writer, &CharStats::from(&chars.chars), alphabet)?;
+        writeln!(
+            writer,
+            ",{},{},{}",
+            site.complete,
+            proportion(site.complete, site.counts),
+            site.mean_entropy
+        )?;
+        Ok(())
     }
 }
 
@@ -293,6 +315,18 @@ impl<'s> SummaryWriter<'s> {
             self.chars.prop_missing_data * 100.0
         );
         writeln!(writer, "{}", prop_missing_data)?;
+        let ambiguous = count_ambiguous(&self.chars.chars, self.datatype);
+        let filled = self
+            .chars
+            .total_chars
+            .saturating_sub(self.chars.missing_data);
+        writeln!(writer, "{:18}: {}", "Ambiguous", utils::fmt_num(&ambiguous))?;
+        writeln!(
+            writer,
+            "{:18}: {:.2}%",
+            "%Ambiguous",
+            proportion(ambiguous, filled) * 100.0
+        )?;
 
         match self.datatype {
             DataType::Dna => self.write_dna_sum(writer)?,
@@ -360,6 +394,23 @@ impl<'s> SummaryWriter<'s> {
         let mean_site = format!("{:18}: {:.2} bp", "Mean length", self.site.mean_sites);
 
         writeln!(writer, "{}", mean_site)?;
+        writeln!(
+            writer,
+            "{:18}: {}",
+            "Complete sites",
+            utils::fmt_num(&self.site.total_complete_site)
+        )?;
+        writeln!(
+            writer,
+            "{:18}: {:.2}%",
+            "%Complete sites",
+            self.site.prop_complete_site * 100.0
+        )?;
+        writeln!(
+            writer,
+            "{:18}: {:.4} bits",
+            "Mean entropy", self.site.mean_entropy
+        )?;
 
         Ok(())
     }
