@@ -12,7 +12,6 @@
 //! missing data, or an ambiguous character at that site.
 use crate::helper::types::DataType;
 
-#[cfg(feature = "tree")]
 pub(crate) mod planes;
 
 /// Encoded value for gaps, missing data, and ambiguous characters.

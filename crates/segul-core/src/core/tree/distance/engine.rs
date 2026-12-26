@@ -28,8 +28,13 @@ use super::{
 
 const CHUNK_SIZE: usize = 512;
 
-/// Upper bound on pairs held in memory (~10,000 trees all-vs-all).
+/// Upper bound on pairs held in memory with their split counts and every metric
+/// (~10,000 trees all-vs-all).
 const MAX_TREE_PAIRS: u128 = 50_000_000;
+
+/// Upper bound on pairs held as one value each, see [`CsrTrees::all_vs_all`]
+/// (~31,600 trees, 4 GB).
+const MAX_COMPACT_PAIRS: u128 = 500_000_000;
 
 /// Loaded tree item with its metadata before split extraction.
 struct LoadedTree {
@@ -464,7 +469,6 @@ fn compute_loaded(
             n_a
         );
     }
-    check_pair_limit(mode, n_a, n_b)?;
     let labels_a: Vec<String> = loaded_a.iter().map(|t| t.meta.label.clone()).collect();
     let entries_a: Vec<TreeEntryMeta> = loaded_a.iter().map(|t| t.meta.clone()).collect();
     let labels_b: Vec<String> = match mode {
@@ -528,6 +532,7 @@ fn compute_loaded(
         && identical_taxa
         && mode == TreeDistanceMode::AllVsAll
         && !compute.device_info().is_gpu;
+    check_pair_limit(mode, n_a, n_b, compact)?;
     if compact {
         let csr = build_csr_trees(&all_trees, &union_taxa, rooted)?;
         if weighted && csr.has_missing_bl {
@@ -652,20 +657,30 @@ fn count_pairs(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> u128 {
 
 /// Fail early when the pair count would exhaust memory. Allocation failure
 /// aborts the process, which also takes down GUI frontends.
-fn check_pair_limit(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> Result<()> {
+/// `compact` tells whether each pair is held as a single value.
+fn check_pair_limit(mode: TreeDistanceMode, n_a: usize, n_b: usize, compact: bool) -> Result<()> {
     let pairs = count_pairs(mode, n_a, n_b);
-    if pairs <= MAX_TREE_PAIRS {
+    let limit = if compact {
+        MAX_COMPACT_PAIRS
+    } else {
+        MAX_TREE_PAIRS
+    };
+    if pairs <= limit {
         return Ok(());
     }
-    let bytes_per_pair = (std::mem::size_of::<(usize, usize)>()
-        + std::mem::size_of::<TreePairSplitResult>()
-        + std::mem::size_of::<TreePairDistance>()) as u128;
-    let gb = (pairs * bytes_per_pair) as f64 / 1e9;
+    let bytes_per_pair = if compact {
+        std::mem::size_of::<f64>()
+    } else {
+        std::mem::size_of::<(usize, usize)>()
+            + std::mem::size_of::<TreePairSplitResult>()
+            + std::mem::size_of::<TreePairDistance>()
+    };
+    let gb = (pairs * bytes_per_pair as u128) as f64 / 1e9;
     let hint = match mode {
         TreeDistanceMode::AllVsAll => format!(
             "Keep at most {} trees with --sample, --thin, or --burnin, \
              or compare against a target tree (--target)",
-            max_all_vs_all_trees()
+            max_all_vs_all_trees(limit)
         ),
         _ => "Reduce the number of trees with --sample, --thin, or --burnin".to_string(),
     };
@@ -674,15 +689,15 @@ fn check_pair_limit(mode: TreeDistanceMode, n_a: usize, n_b: usize) -> Result<()
          (limit {} pairs). {}",
         pairs,
         gb,
-        MAX_TREE_PAIRS,
+        limit,
         hint
     );
 }
 
-/// Largest tree count whose all-vs-all pairs fit within [`MAX_TREE_PAIRS`].
-fn max_all_vs_all_trees() -> u128 {
-    let mut n = ((1.0 + (1.0 + 8.0 * MAX_TREE_PAIRS as f64).sqrt()) / 2.0) as u128;
-    while n * n.saturating_sub(1) / 2 > MAX_TREE_PAIRS {
+/// Largest tree count whose all-vs-all pairs fit within `limit`.
+fn max_all_vs_all_trees(limit: u128) -> u128 {
+    let mut n = ((1.0 + (1.0 + 8.0 * limit as f64).sqrt()) / 2.0) as u128;
+    while n * n.saturating_sub(1) / 2 > limit {
         n -= 1;
     }
     n
@@ -1568,11 +1583,22 @@ mod tests {
 
     #[test]
     fn test_pair_limit() {
-        assert!(check_pair_limit(TreeDistanceMode::AllVsAll, 10_000, 0).is_ok());
-        assert!(check_pair_limit(TreeDistanceMode::Target, 100_001, 1).is_ok());
-        let err = check_pair_limit(TreeDistanceMode::AllVsAll, 100_001, 0).unwrap_err();
+        assert!(check_pair_limit(TreeDistanceMode::AllVsAll, 10_000, 0, false).is_ok());
+        assert!(check_pair_limit(TreeDistanceMode::Target, 100_001, 1, false).is_ok());
+        let err = check_pair_limit(TreeDistanceMode::AllVsAll, 100_001, 0, false).unwrap_err();
         assert!(err.to_string().contains("5000050000 pairs"));
-        assert!(check_pair_limit(TreeDistanceMode::TwoSet, 100_000, 1_000).is_err());
+        assert!(check_pair_limit(TreeDistanceMode::TwoSet, 100_000, 1_000, false).is_err());
+    }
+
+    #[test]
+    fn test_compact_pair_limit() {
+        let most = max_all_vs_all_trees(MAX_COMPACT_PAIRS) as usize;
+        assert_eq!(most, 31_623);
+        assert!(check_pair_limit(TreeDistanceMode::AllVsAll, most, 0, true).is_ok());
+        assert!(check_pair_limit(TreeDistanceMode::AllVsAll, most, 0, false).is_err());
+        let err = check_pair_limit(TreeDistanceMode::AllVsAll, most + 1, 0, true).unwrap_err();
+        assert!(err.to_string().contains("about 4 GB"));
+        assert!(err.to_string().contains("at most 31623 trees"));
     }
 
     #[test]

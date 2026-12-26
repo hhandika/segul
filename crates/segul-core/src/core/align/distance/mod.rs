@@ -44,6 +44,7 @@ use crate::helper::utils;
 use crate::report::spec::{AlignDistanceParams, DistanceGroupingSpec, TaskKind, canonical};
 use crate::report::{ReportContext, RunReportBuilder, report_path};
 pub use crate::stats::distance::MatrixTriangle;
+use crate::stats::distance::planes::DnaPlanes;
 use crate::stats::distance::{self, BaseFreqs, DistanceModel, DistanceSummary, PairCounts};
 use crate::writer::{create_csv_writer, create_new_file};
 
@@ -429,6 +430,13 @@ impl<'a> AlignmentDistance<'a> {
     }
 
     fn compute_distances(&self, matrix: &SeqMatrix) -> PairDistances {
+        let ntax = matrix.len();
+        let nchar = matrix.values().next().map_or(0, |seq| seq.len());
+        let offload = ntax >= 2 && nchar > 0 && self.compute.offloads_pairwise_counts(ntax, nchar);
+        let is_dna = !matches!(self.datatype, DataType::Aa);
+        if is_dna && !offload {
+            return self.compute_packed_dna(matrix);
+        }
         let seqs: Vec<Vec<u8>> = matrix
             .values()
             .map(|seq| distance::encode_bytes(seq, self.datatype))
@@ -437,14 +445,11 @@ impl<'a> AlignmentDistance<'a> {
             DistanceModel::TamuraNei => BaseFreqs::from_encoded(&seqs),
             _ => BaseFreqs::default(),
         };
-        let ntax = seqs.len();
-        let nchar = seqs.first().map(Vec::len).unwrap_or(0);
-        if ntax >= 2 && nchar > 0 && self.compute.offloads_pairwise_counts(ntax, nchar) {
+        if offload {
             let mut flat = Vec::with_capacity(ntax * nchar);
             for seq in &seqs {
                 flat.extend_from_slice(seq);
             }
-            let is_dna = !matches!(self.datatype, DataType::Aa);
             match self
                 .compute
                 .pairwise_counts(&flat, ntax, nchar, is_dna, None)
@@ -488,6 +493,23 @@ impl<'a> AlignmentDistance<'a> {
             })
             .collect();
         PairDistances { ntax, pairs }
+    }
+
+    fn compute_packed_dna(&self, matrix: &SeqMatrix) -> PairDistances {
+        let seqs: Vec<&[u8]> = matrix.values().collect();
+        let planes = DnaPlanes::new(&seqs);
+        let freqs = match self.model {
+            DistanceModel::TamuraNei => planes.base_freqs(),
+            _ => BaseFreqs::default(),
+        };
+        let pairs = planes.map_pairs(|counts| {
+            let distance = self.model.distance(counts, self.datatype, &freqs);
+            (counts.sites, distance)
+        });
+        PairDistances {
+            ntax: seqs.len(),
+            pairs,
+        }
     }
 
     fn write_matrix(
@@ -1115,6 +1137,40 @@ mod tests {
         assert_approx_eq!(distances.get(0, 2).unwrap(), 1.0 / 5.0);
         assert_eq!(distances.get(2, 0), distances.get(0, 2));
         assert_eq!(distances.pairs[0][1].0, 5);
+    }
+
+    #[test]
+    fn test_packed_dna_matches_encoded_for_all_models() {
+        let path = Path::new("../../tests/files/alignments/gene_2.nex");
+        let (matrix, _) = SeqParser::new(path, &DataType::Dna).get_alignment(&InputFmt::Nexus);
+        let encoded: Vec<Vec<u8>> = matrix
+            .values()
+            .map(|seq| distance::encode_bytes(seq, &DataType::Dna))
+            .collect();
+        for model in [
+            DistanceModel::Uncorrected,
+            DistanceModel::JukesCantor,
+            DistanceModel::Kimura2P,
+            DistanceModel::TamuraNei,
+        ] {
+            let freqs = match model {
+                DistanceModel::TamuraNei => BaseFreqs::from_encoded(&encoded),
+                _ => BaseFreqs::default(),
+            };
+            let handle =
+                AlignmentDistance::new(&InputFmt::Nexus, &DataType::Dna, &model, Path::new("."));
+            let distances = handle.compute_distances(&matrix);
+            assert_eq!(distances.ntax, encoded.len());
+            for (i, row) in distances.pairs.iter().enumerate() {
+                assert_eq!(row.len(), encoded.len() - i - 1);
+                for (offset, pair) in row.iter().enumerate() {
+                    let other = &encoded[i + 1 + offset];
+                    let counts = PairCounts::new(&encoded[i], other, &DataType::Dna);
+                    let expected = model.distance(&counts, &DataType::Dna, &freqs);
+                    assert_eq!(*pair, (counts.sites, expected), "{model}");
+                }
+            }
+        }
     }
 
     #[test]
