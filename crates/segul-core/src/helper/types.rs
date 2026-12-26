@@ -1109,6 +1109,8 @@ pub struct TaxonRecords {
     pub nucleotides: usize,
     /// Number of missing data
     pub missing_data: usize,
+    /// Characters with data in each locus, in the order the loci were added
+    pub locus_lengths: Vec<usize>,
 }
 
 impl Default for TaxonRecords {
@@ -1127,6 +1129,7 @@ impl TaxonRecords {
             at_count: 0,
             nucleotides: 0,
             missing_data: 0,
+            locus_lengths: Vec::new(),
         }
     }
 }

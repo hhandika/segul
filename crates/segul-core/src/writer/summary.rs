@@ -10,6 +10,7 @@ use colored::Colorize;
 use crate::helper::alphabet;
 use crate::helper::types::{DataType, TaxonRecords};
 use crate::helper::utils;
+use crate::stats::align_report::LocusLength;
 use crate::stats::sequence::{
     CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, count_ambiguous,
     proportion,
@@ -78,11 +79,17 @@ impl<'a> CsvWriter<'a> {
         let alphabet = self.match_alphabet(self.datatype);
         write!(writer, "taxon,loci")?;
         self.write_char_header(&mut writer, alphabet)?;
-        writeln!(writer)?;
+        writeln!(
+            writer,
+            ",min_locus_length,max_locus_length,mean_locus_length,median_locus_length"
+        )?;
         for (taxon, counts) in taxon_summary {
             write!(writer, "{},{}", taxon, counts.locus_counts)?;
             self.write_char_stats(&mut writer, &CharStats::from(counts), alphabet)?;
-            writeln!(writer)?;
+            match LocusLength::of(&counts.locus_lengths) {
+                Some(l) => writeln!(writer, ",{},{},{},{}", l.min, l.max, l.mean, l.median)?,
+                None => writeln!(writer, ",,,,")?,
+            }
         }
         writer.flush()?;
         Ok(output)

@@ -15,7 +15,9 @@ use crate::helper::utils;
 use crate::report::spec::{AlignSummaryParams, TaskKind, canonical};
 use crate::report::{ReportContext, RunReport, RunReportBuilder, WrittenReport, report_path};
 use crate::stats::align_report::AlignReport;
-use crate::stats::sequence::{CharMatrix, CharSummary, Completeness, SiteSummary, Sites, Taxa};
+use crate::stats::sequence::{
+    CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa,
+};
 use crate::writer::summary::{CsvWriter, SummaryWriter};
 
 pub use crate::stats::sequence::DEFAULT_INTERVAL;
@@ -207,6 +209,7 @@ impl<'a> AlignmentSummary<'a> {
         stats.iter().for_each(|(_, _, taxa)| {
             ids.iter().for_each(|id| {
                 if let Some(char_counts) = taxa.records.get(id) {
+                    let length = CharStats::from(char_counts).filled();
                     match taxon_summary.get_mut(id) {
                         Some(taxon) => {
                             char_counts.chars.iter().for_each(|(c, count)| {
@@ -215,6 +218,7 @@ impl<'a> AlignmentSummary<'a> {
                             taxon.locus_counts += 1;
                             taxon.total_chars += char_counts.total_chars;
                             taxon.missing_data += char_counts.missing_data;
+                            taxon.locus_lengths.push(length);
                             if DataType::Dna == *self.datatype {
                                 taxon.gc_count += char_counts.gc_count;
                                 taxon.at_count += char_counts.at_count;
@@ -227,6 +231,7 @@ impl<'a> AlignmentSummary<'a> {
                             taxon.locus_counts = 1;
                             taxon.total_chars = char_counts.total_chars;
                             taxon.missing_data = char_counts.missing_data;
+                            taxon.locus_lengths.push(length);
                             if DataType::Dna == *self.datatype {
                                 taxon.gc_count = char_counts.gc_count;
                                 taxon.at_count = char_counts.at_count;
@@ -292,6 +297,7 @@ impl<'a> AlignmentSummary<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::stats::align_report::LocusLength;
     use tempfile::TempDir;
 
     #[test]
@@ -337,6 +343,12 @@ mod test {
         let chars: usize = report.taxa.iter().map(|t| t.chars).sum();
         assert_eq!(chars, report.summary.chars);
         assert!(report.per_locus.is_empty());
+        for taxon in &report.taxa {
+            let length = taxon.locus_length.as_ref().unwrap();
+            let filled = (taxon.chars - taxon.missing) as f64;
+            assert!((length.mean * taxon.loci as f64 - filled).abs() < 1e-6);
+            assert!(length.min as f64 <= length.median && length.median <= length.max as f64);
+        }
         // Counts and proportions agree.
         let locus = &report.loci[0];
         assert_eq!(
@@ -389,5 +401,16 @@ mod test {
             .sum();
         assert_eq!(chars, report.summary.chars);
         assert!(report.per_locus[0].taxa.iter().all(|t| t.loci == 1));
+        // The combined lengths come from the per-locus counts.
+        for taxon in &report.taxa {
+            let lengths: Vec<usize> = report
+                .per_locus
+                .iter()
+                .flat_map(|l| l.taxa.iter())
+                .filter(|t| t.name == taxon.name)
+                .map(|t| t.chars - t.missing)
+                .collect();
+            assert_eq!(taxon.locus_length, LocusLength::of(&lengths));
+        }
     }
 }

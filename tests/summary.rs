@@ -68,8 +68,8 @@ fn test_summary() {
     let taxon_counts = 4;
     // 24 summary columns and 18 DNA characters.
     let locus_cols = 42;
-    // 13 summary columns and 18 DNA characters.
-    let taxon_cols = 31;
+    // 17 summary columns and 18 DNA characters.
+    let taxon_cols = 35;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 
@@ -81,8 +81,8 @@ fn test_summary_aa() {
     let taxon_counts = 3;
     // 18 summary columns and 31 amino acid characters.
     let locus_cols = 49;
-    // 7 summary columns and 31 amino acid characters.
-    let taxon_cols = 38;
+    // 11 summary columns and 31 amino acid characters.
+    let taxon_cols = 42;
     generate_test!(tmp_dir, locus_counts, taxon_counts, locus_cols, taxon_cols);
 }
 

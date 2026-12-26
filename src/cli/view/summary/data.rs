@@ -6,7 +6,7 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 
 use crate::cli::view::thousands;
-use crate::stats::align_report::{AlignReport, SiteTypeSummary};
+use crate::stats::align_report::{AlignReport, LocusLength, SiteTypeSummary};
 use crate::stats::contig_report::ContigReport;
 use crate::stats::distance_report::{DistanceReport, PairStats};
 use segul_core::report::stats::{
@@ -662,6 +662,35 @@ impl SummaryData {
             });
         }
         // Reports from before these statistics leave the columns out.
+        if taxa.iter().any(|t| t.locus_length.is_some()) {
+            let lengths = |value: fn(&LocusLength) -> f64| {
+                taxa.iter()
+                    .map(|t| t.locus_length.as_ref().map(value))
+                    .collect()
+            };
+            taxa_columns.extend([
+                Column {
+                    label: "Min length",
+                    values: lengths(|l| l.min as f64),
+                    format: Format::Count,
+                },
+                Column {
+                    label: "Max length",
+                    values: lengths(|l| l.max as f64),
+                    format: Format::Count,
+                },
+                Column {
+                    label: "Mean length",
+                    values: lengths(|l| l.mean),
+                    format: Format::Decimal,
+                },
+                Column {
+                    label: "Median length",
+                    values: lengths(|l| l.median),
+                    format: Format::Decimal,
+                },
+            ]);
+        }
         if s.mean_entropy.is_some() {
             loci_columns.extend([
                 Column {

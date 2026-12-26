@@ -193,9 +193,23 @@ pub struct TaxonReport {
     /// Share of characters with data that are ambiguity codes.
     #[serde(default)]
     pub prop_ambiguous: Option<f64>,
+    /// Sequence length across the taxon's loci. None in older reports and
+    /// in the taxa of one alignment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locus_length: Option<LocusLength>,
     /// Count of each character.
     #[serde(default)]
     pub char_counts: BTreeMap<String, usize>,
+}
+
+/// Sequence length of one taxon across its loci, without gaps and missing
+/// data.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LocusLength {
+    pub min: usize,
+    pub max: usize,
+    pub mean: f64,
+    pub median: f64,
 }
 
 /// Taxa of one alignment in a per-locus summary.
@@ -281,8 +295,9 @@ impl AlignReport {
             .collect();
         let taxa = taxa
             .iter()
-            .map(|(name, taxon)| {
-                taxon_report(name, taxon.locus_counts, &CharStats::from(taxon), datatype)
+            .map(|(name, taxon)| TaxonReport {
+                locus_length: LocusLength::of(&taxon.locus_lengths),
+                ..taxon_report(name, taxon.locus_counts, &CharStats::from(taxon), datatype)
             })
             .collect();
         Self {
@@ -355,6 +370,24 @@ impl AlignReport {
     }
 }
 
+impl LocusLength {
+    /// Summarize the length of each locus. None without loci.
+    pub fn of(lengths: &[usize]) -> Option<Self> {
+        let mut sorted = lengths.to_vec();
+        sorted.sort_unstable();
+        let (min, max) = (*sorted.first()?, *sorted.last()?);
+        let count = sorted.len();
+        // The two middle loci, or the same one twice when the count is odd.
+        let middle = sorted[(count - 1) / 2] + sorted[count / 2];
+        Some(Self {
+            min,
+            max,
+            mean: sorted.iter().sum::<usize>() as f64 / count as f64,
+            median: middle as f64 / 2.0,
+        })
+    }
+}
+
 fn locus_name(path: &Path) -> String {
     path.file_stem()
         .and_then(OsStr::to_str)
@@ -410,6 +443,7 @@ fn taxon_report(name: &str, loci: usize, chars: &CharStats, datatype: &DataType)
         prop_nucleotides: counts.prop_nucleotides,
         ambiguous: Some(counts.ambiguous),
         prop_ambiguous: Some(counts.prop_ambiguous),
+        locus_length: None,
         char_counts: counts.char_counts,
     }
 }
@@ -456,6 +490,15 @@ mod test {
     use super::*;
 
     #[test]
+    fn test_locus_length() {
+        assert_eq!(LocusLength::of(&[]), None);
+        let odd = LocusLength::of(&[30, 0, 12]).unwrap();
+        assert_eq!((odd.min, odd.max), (0, 30));
+        assert_eq!((odd.mean, odd.median), (14.0, 12.0));
+        assert_eq!(LocusLength::of(&[4, 1, 2, 3]).unwrap().median, 2.5);
+    }
+
+    #[test]
     fn test_reads_report_without_new_fields() {
         let json = r#"{
             "datatype": "aa",
@@ -486,6 +529,7 @@ mod test {
         assert_eq!(report.summary.mean_entropy, None);
         assert_eq!(report.loci[0].complete, None);
         assert_eq!(report.taxa[0].ambiguous, None);
+        assert_eq!(report.taxa[0].locus_length, None);
         // Per-locus taxa are left out of reports that have none.
         assert!(!report.to_json().unwrap().contains("per_locus"));
     }
