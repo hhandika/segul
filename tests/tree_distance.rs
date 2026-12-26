@@ -321,3 +321,61 @@ fn test_tree_distance_thin_and_sample() {
         .assert()
         .failure();
 }
+
+/// `--long` keeps every pair in memory, while the default computes one matrix at a time.
+#[test]
+fn test_tree_distance_matrices_match_with_and_without_long() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let input = tmp.path().join("named.nex");
+    fs::write(
+        &input,
+        "#NEXUS\nBegin trees;\n\
+         tree 'one,two' = ((A:1,B:2):0.5,(C:1,D:1.5):0.25,E:3);\n\
+         tree second = ((A:1,C:2):0.5,(B:1,D:1.5):0.25,E:3);\n\
+         tree third = ((A:1.25,B:2):1,C:1,(D:1.5,E:2):0.75);\n\
+         tree star = (A:1,B:1,C:1,D:1,E:1);\nEnd;\n",
+    )
+    .unwrap();
+
+    for triangle in ["full", "lower", "upper"] {
+        let run = |name: &str, extra: &[&str]| {
+            let out = tmp.path().join(format!("{name}_{triangle}"));
+            utils::segul(tmp.path())
+                .args([
+                    "tree",
+                    "distance",
+                    "-m",
+                    "all",
+                    "--triangle",
+                    triangle,
+                    "-i",
+                ])
+                .arg(&input)
+                .args(extra)
+                .arg("-o")
+                .arg(&out)
+                .assert()
+                .success();
+            out
+        };
+        let compact = run("compact", &[]);
+        let long = run("long", &["--long"]);
+        for table in ["rf", "nrf", "wrf", "kf", "summary"] {
+            let name = format!("tree_distance_{table}.csv");
+            assert_eq!(
+                fs::read_to_string(compact.join(&name)).unwrap(),
+                fs::read_to_string(long.join(&name)).unwrap(),
+                "{name}, {triangle}"
+            );
+        }
+        let statistics = |out: &std::path::Path| {
+            let report = fs::read_to_string(out.join("report.json")).unwrap();
+            let report: serde_json::Value = serde_json::from_str(&report).unwrap();
+            assert!(report["statistics"]["metrics"].is_array());
+            report["statistics"].clone()
+        };
+        assert_eq!(statistics(&compact), statistics(&long));
+    }
+    let rf = fs::read_to_string(tmp.path().join("compact_full/tree_distance_rf.csv")).unwrap();
+    assert!(rf.lines().nth(1).unwrap().starts_with("\"one,two\",0,4,"));
+}

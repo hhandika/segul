@@ -5,6 +5,7 @@ use rayon::prelude::*;
 
 use crate::compute::{ComputeBackend, CpuBackend};
 use crate::helper::types::{DataType, SeqMatrix};
+use crate::stats::distance::planes::DnaPlanes;
 use crate::stats::distance::{self, BaseFreqs, DistanceModel, INVALID, PairCounts};
 
 /// Symmetric pairwise distance matrix ready for distance-based tree estimation.
@@ -72,6 +73,17 @@ impl DistanceMatrix {
         }
 
         let taxa: Vec<String> = matrix.keys().cloned().collect();
+        let is_dna = !matches!(datatype, DataType::Aa);
+        if is_dna && !compute.offloads_pairwise_counts(n, seq_len.unwrap_or(0)) {
+            let seqs: Vec<&[u8]> = matrix.values().collect();
+            let planes = DnaPlanes::new(&seqs);
+            let freqs = match model {
+                DistanceModel::TamuraNei => planes.base_freqs(),
+                _ => BaseFreqs::default(),
+            };
+            let upper_rows = planes.map_pairs(|counts| model.distance(counts, datatype, &freqs));
+            return Self::from_upper_rows(&taxa, upper_rows, model);
+        }
         let encoded: Vec<Vec<u8>> = matrix
             .values()
             .map(|seq| distance::encode_bytes(seq, datatype))
@@ -195,6 +207,17 @@ impl DistanceMatrix {
             }
         };
 
+        Self::from_upper_rows(taxa, upper_rows, model)
+    }
+
+    /// Build the square matrix, imputing undefined pairs.
+    /// Row `i` of `upper_rows` holds the pairs of taxon `i` with each later taxon.
+    fn from_upper_rows(
+        taxa: &[String],
+        upper_rows: Vec<Vec<Option<f64>>>,
+        model: &DistanceModel,
+    ) -> Result<Self> {
+        let n = taxa.len();
         let mut max_finite = 0.0f64;
         let mut has_finite = false;
         let mut undefined_pairs = 0usize;
@@ -362,5 +385,38 @@ mod tests {
         )
         .unwrap();
         assert_eq!(dm1.values, dm2.values);
+    }
+
+    #[test]
+    fn test_packed_dna_matches_encoded_for_all_models() {
+        let mut matrix = SeqMatrix::new();
+        matrix.insert("A".to_string(), b"AACGTACGTTGCA-NACGTAGGCT");
+        matrix.insert("B".to_string(), b"GATGTACGTCGCAA-ACGTACGCT");
+        matrix.insert("C".to_string(), b"aacguacgtagcaaracataggct");
+        matrix.insert("D".to_string(), b"AACGAACATTGC--NACGTAGGTT");
+        let taxa: Vec<String> = matrix.keys().cloned().collect();
+        let encoded: Vec<Vec<u8>> = matrix
+            .values()
+            .map(|seq| distance::encode_bytes(seq, &DataType::Dna))
+            .collect();
+        for model in [
+            DistanceModel::Uncorrected,
+            DistanceModel::JukesCantor,
+            DistanceModel::Kimura2P,
+            DistanceModel::TamuraNei,
+        ] {
+            let packed = DistanceMatrix::from_seq_matrix(&matrix, &DataType::Dna, &model).unwrap();
+            let bytes = DistanceMatrix::from_encoded_inner(
+                &taxa,
+                &encoded,
+                &DataType::Dna,
+                &model,
+                None,
+                &CpuBackend,
+            )
+            .unwrap();
+            assert_eq!(packed.values, bytes.values, "{model}");
+            assert_eq!(packed.undefined_pairs, bytes.undefined_pairs, "{model}");
+        }
     }
 }

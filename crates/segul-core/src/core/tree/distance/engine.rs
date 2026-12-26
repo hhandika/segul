@@ -45,7 +45,7 @@ struct PartialTreeEdges {
 }
 
 /// CSR-packed identical-taxa split representation ready for CPU or GPU merge-join.
-struct CsrTrees {
+pub(crate) struct CsrTrees {
     n_taxa: usize,
     tree_offsets: Vec<u32>,
     split_ids: Vec<u32>,
@@ -55,7 +55,59 @@ struct CsrTrees {
     has_missing_bl: bool,
 }
 
+impl CsrTrees {
+    /// All-vs-all distances of one metric, as the upper triangle in row order.
+    /// See [`condensed_index`].
+    pub(crate) fn all_vs_all(&self, metric: TreeDistanceMetric) -> Vec<f64> {
+        let n = self.split_counts.len();
+        let weighted = metric.requires_branch_lengths();
+        let mut values = vec![0.0f64; n * n.saturating_sub(1) / 2];
+        let mut rows = Vec::with_capacity(n);
+        let mut rest = values.as_mut_slice();
+        for i in 0..n {
+            let (row, tail) = rest.split_at_mut(n - i - 1);
+            rows.push(row);
+            rest = tail;
+        }
+        rows.into_par_iter().enumerate().for_each(|(i, row)| {
+            for (j, value) in (i + 1..n).zip(row) {
+                let pair = cpu_merge_pair(self, i, j, weighted);
+                *value = self.metric_value(metric, i, j, &pair);
+            }
+        });
+        values
+    }
+
+    fn metric_value(
+        &self,
+        metric: TreeDistanceMetric,
+        a: usize,
+        b: usize,
+        pair: &TreePairSplitResult,
+    ) -> f64 {
+        let splits = self.split_counts[a] + self.split_counts[b];
+        let rf = (splits - 2 * pair.shared_splits as usize) as f64;
+        match metric {
+            TreeDistanceMetric::Rf => rf,
+            TreeDistanceMetric::NormalizedRf if splits == 0 => 0.0,
+            TreeDistanceMetric::NormalizedRf => rf / splits as f64,
+            TreeDistanceMetric::WeightedRf => pair.wrf,
+            TreeDistanceMetric::BranchScore => pair.kf_sq.max(0.0).sqrt(),
+        }
+    }
+}
+
+/// Position of the pair `i < j` of `n` trees in an upper triangle in row order.
+pub(crate) fn condensed_index(n: usize, i: usize, j: usize) -> usize {
+    i * (2 * n - i - 1) / 2 + j - i - 1
+}
+
 /// Compute pairwise distances from tree files on disk.
+///
+/// All-vs-all distances of trees with the same taxa are left to the caller when
+/// they run on the CPU and no long table is requested. The result then has no
+/// pairs or metric summaries, and comes with the packed trees to compute one
+/// metric at a time, which takes far less memory.
 pub(crate) fn compute_from_files(
     files_a: &[PathBuf],
     files_b: &[PathBuf],
@@ -63,7 +115,7 @@ pub(crate) fn compute_from_files(
     options: &TreeDistanceOptions,
     compute: Arc<dyn ComputeBackend>,
     progress: Option<&dyn ProgressReporter>,
-) -> Result<TreeDistanceResult> {
+) -> Result<(TreeDistanceResult, Option<CsrTrees>)> {
     let parse_opts = ParseOptions {
         parse_annotations: false,
         ..Default::default()
@@ -103,6 +155,7 @@ pub(crate) fn compute_from_files(
             all_b,
             options,
             compute,
+            options.long_format,
         );
     }
 
@@ -128,6 +181,7 @@ pub(crate) fn compute_from_files(
             loaded_b,
             options,
             compute,
+            options.long_format,
         );
     }
 
@@ -141,6 +195,7 @@ pub(crate) fn compute_from_files(
         Vec::new(),
         options,
         compute,
+        options.long_format,
     )
 }
 
@@ -164,7 +219,9 @@ pub(crate) fn compute_in_memory_all_vs_all(
         Vec::new(),
         options,
         compute,
+        true,
     )
+    .map(|(result, _)| result)
 }
 
 /// Compute distances from in-memory trees against an in-memory target tree.
@@ -201,7 +258,9 @@ pub(crate) fn compute_in_memory_target(
         loaded_b,
         options,
         compute,
+        true,
     )
+    .map(|(result, _)| result)
 }
 
 /// Compute pairwise distances between two in-memory tree slices.
@@ -226,7 +285,9 @@ pub(crate) fn compute_in_memory_two_set(
         loaded_b,
         options,
         compute,
+        true,
     )
+    .map(|(result, _)| result)
 }
 
 fn wrap_in_memory_trees(trees: &[Tree], fallback_prefix: &str) -> Vec<LoadedTree> {
@@ -392,7 +453,8 @@ fn compute_loaded(
     loaded_b: Vec<LoadedTree>,
     options: &TreeDistanceOptions,
     compute: Arc<dyn ComputeBackend>,
-) -> Result<TreeDistanceResult> {
+    keep_pairs: bool,
+) -> Result<(TreeDistanceResult, Option<CsrTrees>)> {
     let n_a = loaded_a.len();
     let n_b = loaded_b.len();
     if mode == TreeDistanceMode::AllVsAll && n_a < 2 {
@@ -443,8 +505,49 @@ fn compute_loaded(
         );
     }
 
-    let pair_indices = build_pair_indices(mode, n_a, n_b);
     let weighted = options.metrics.iter().any(|m| m.requires_branch_lengths());
+    let context = StatsContext {
+        mode,
+        files_a,
+        files_b,
+        trees_a: n_a,
+        trees_b: n_b,
+        trees_burned_in,
+        trees_thinned,
+        ntax: if identical_taxa {
+            ntax_first
+        } else {
+            union_ntax
+        },
+        union_ntax,
+        rooted,
+        allow_partial_taxa: options.allow_partial_taxa,
+    };
+
+    let compact = !keep_pairs
+        && identical_taxa
+        && mode == TreeDistanceMode::AllVsAll
+        && !compute.device_info().is_gpu;
+    if compact {
+        let csr = build_csr_trees(&all_trees, &union_taxa, rooted)?;
+        if weighted && csr.has_missing_bl {
+            warn_missing_branch_lengths();
+        }
+        let mut stats = build_stats(context, &[], &[]);
+        stats.mean_shared_taxa = Some(ntax_first as f64);
+        let result = TreeDistanceResult {
+            mode,
+            rooted,
+            labels_a,
+            labels_b,
+            entries_a,
+            pairs: Vec::new(),
+            stats,
+        };
+        return Ok((result, Some(csr)));
+    }
+
+    let pair_indices = build_pair_indices(mode, n_a, n_b);
     let has_rf = options.metrics.contains(&TreeDistanceMetric::Rf);
     let has_nrf = options.metrics.contains(&TreeDistanceMetric::NormalizedRf);
     let has_wrf = options.metrics.contains(&TreeDistanceMetric::WeightedRf);
@@ -460,12 +563,7 @@ fn compute_loaded(
                 let sa = csr.split_counts[ia];
                 let sb = csr.split_counts[ib];
                 let shared = res.shared_splits as usize;
-                let rf_val = (sa + sb - 2 * shared) as f64;
-                let nrf_val = if sa + sb == 0 {
-                    0.0
-                } else {
-                    rf_val / (sa + sb) as f64
-                };
+                let value = |metric| csr.metric_value(metric, ia, ib, &res);
                 let b_out = if mode == TreeDistanceMode::AllVsAll {
                     ib
                 } else {
@@ -478,10 +576,10 @@ fn compute_loaded(
                     splits_a: sa,
                     splits_b: sb,
                     shared_splits: shared,
-                    rf: has_rf.then_some(rf_val),
-                    nrf: has_nrf.then_some(nrf_val),
-                    wrf: has_wrf.then_some(res.wrf),
-                    kf: has_kf.then_some(res.kf_sq.max(0.0).sqrt()),
+                    rf: has_rf.then(|| value(TreeDistanceMetric::Rf)),
+                    nrf: has_nrf.then(|| value(TreeDistanceMetric::NormalizedRf)),
+                    wrf: has_wrf.then(|| value(TreeDistanceMetric::WeightedRf)),
+                    kf: has_kf.then(|| value(TreeDistanceMetric::BranchScore)),
                 }
             })
             .collect();
@@ -519,34 +617,12 @@ fn compute_loaded(
     };
 
     if weighted && missing_bl {
-        log::warn!(
-            "Some branches have missing lengths; treating missing branch lengths as 0.0 for wRF/KF"
-        );
+        warn_missing_branch_lengths();
     }
 
-    let stats = build_stats(
-        StatsContext {
-            mode,
-            files_a,
-            files_b,
-            trees_a: n_a,
-            trees_b: n_b,
-            trees_burned_in,
-            trees_thinned,
-            ntax: if identical_taxa {
-                ntax_first
-            } else {
-                union_ntax
-            },
-            union_ntax,
-            rooted,
-            allow_partial_taxa: options.allow_partial_taxa,
-        },
-        &options.metrics,
-        &pairs,
-    );
+    let stats = build_stats(context, &options.metrics, &pairs);
 
-    Ok(TreeDistanceResult {
+    let result = TreeDistanceResult {
         mode,
         rooted,
         labels_a,
@@ -554,7 +630,14 @@ fn compute_loaded(
         entries_a,
         pairs,
         stats,
-    })
+    };
+    Ok((result, None))
+}
+
+fn warn_missing_branch_lengths() {
+    log::warn!(
+        "Some branches have missing lengths; treating missing branch lengths as 0.0 for wRF/KF"
+    );
 }
 
 /// Number of tree pairs compared in `mode`.
@@ -1469,6 +1552,18 @@ mod tests {
         assert_eq!(two_res.pairs.len(), 2);
         assert_approx_eq!(two_res.pairs[0].rf.unwrap(), 0.0);
         assert_approx_eq!(two_res.pairs[1].rf.unwrap(), 2.0);
+    }
+
+    #[test]
+    fn test_condensed_index_follows_rows() {
+        let n = 6;
+        let mut expected = 0;
+        for i in 0..n {
+            for j in i + 1..n {
+                assert_eq!(condensed_index(n, i, j), expected);
+                expected += 1;
+            }
+        }
     }
 
     #[test]

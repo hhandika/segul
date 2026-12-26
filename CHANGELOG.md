@@ -31,6 +31,8 @@ Performance:
 
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
 - Faster sequence ID mapping.
+- Faster neighbor joining, BIONJ, and UPGMA trees from DNA alignments, using less memory.
+- Faster all-vs-all tree distances that use about a tenth of the memory, when the trees share the same taxa and `--long` is off.
 - Smaller `report.json` files that open faster, mostly in per-locus alignment summaries. Each list entry takes one line, and `per_locus` keeps only the counts of each taxon. Proportions and counts of each character are in the `per_locus` tables.
 
 Breaking Changes:

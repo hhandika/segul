@@ -12,6 +12,9 @@
 //! missing data, or an ambiguous character at that site.
 use crate::helper::types::DataType;
 
+#[cfg(feature = "tree")]
+pub(crate) mod planes;
+
 /// Encoded value for gaps, missing data, and ambiguous characters.
 pub const INVALID: u8 = u8::MAX;
 
@@ -256,6 +259,11 @@ impl BaseFreqs {
             .flatten()
             .filter(|b| **b <= T)
             .for_each(|b| counts[*b as usize] += 1);
+        Self::from_counts(counts)
+    }
+
+    /// Base frequencies from the counts of A, C, G, and T.
+    fn from_counts(counts: [usize; 4]) -> Self {
         let total: usize = counts.iter().sum();
         if total == 0 {
             return Self::default();
@@ -301,11 +309,16 @@ pub struct DistanceSummary {
 
 impl DistanceSummary {
     pub fn new(values: &[f64]) -> Self {
-        if values.is_empty() {
-            return Self::default();
-        }
         let mut sorted = values.to_vec();
         sorted.sort_by(|a, b| a.total_cmp(b));
+        Self::from_sorted(&sorted)
+    }
+
+    /// Summarize values already in ascending order.
+    pub(crate) fn from_sorted(sorted: &[f64]) -> Self {
+        if sorted.is_empty() {
+            return Self::default();
+        }
         let n = sorted.len();
         let mean = sorted.iter().sum::<f64>() / n as f64;
         let median = if n.is_multiple_of(2) {

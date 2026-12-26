@@ -20,6 +20,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
+use rayon::prelude::*;
 
 use crate::compute::{ComputeBackend, default_compute_backend};
 use crate::core::tree::summary::{BurninSpec, RootedMode, TreeSubsample};
@@ -29,7 +30,7 @@ use crate::parser::tree::{Tree, TreeFmt};
 use crate::report::spec::{TaskKind, TreeDistanceParams, canonical};
 use crate::report::stats::{TreeDistanceMetricSummary, TreeDistanceStats, ValueHistogram};
 use crate::report::{DirSnapshot, ReportContext, RunReport, RunReportBuilder, report_path};
-use crate::stats::distance::MatrixTriangle;
+use crate::stats::distance::{DistanceSummary, MatrixTriangle};
 
 const DEFAULT_PREFIX: &str = "tree_distance";
 /// Most bars in each metric's distance histogram.
@@ -512,7 +513,7 @@ impl<'a> TreeDistance<'a> {
         progress::report_start(self.progress, total_files);
         progress::check_cancelled(self.progress)?;
 
-        let result = engine::compute_from_files(
+        let (mut result, packed_trees) = engine::compute_from_files(
             &sorted,
             &sorted_against,
             *self.input_fmt,
@@ -522,19 +523,39 @@ impl<'a> TreeDistance<'a> {
         )?;
 
         progress::report_stage(self.progress, "Writing tree distance outputs");
-        let summary_path = output.join(format!("{out_prefix}_summary.csv"));
-        writer::write_summary_csv(&summary_path, &result.stats)?;
-
         let mut matrices = Vec::new();
         let mut target_table = None;
-        match result.mode {
-            TreeDistanceMode::AllVsAll => {
+        match (result.mode, packed_trees) {
+            (_, Some(trees)) => {
+                let n = result.labels_a.len();
                 for &metric in &self.options.metrics {
                     let path = output.join(format!("{out_prefix}_{}.csv", metric.canonical_str()));
+                    let values = trees.all_vs_all(metric);
                     writer::write_square_matrix(
                         &path,
                         &result.labels_a,
-                        &result.pairs,
+                        |i, j| Some(values[engine::condensed_index(n, i.min(j), i.max(j))]),
+                        metric,
+                        self.options.triangle,
+                        self.options.diagonal,
+                    )?;
+                    let pairs = values.len();
+                    result
+                        .stats
+                        .metrics
+                        .push(summarize_metric(metric, pairs, values));
+                    matrices.push((metric, path));
+                }
+            }
+            (TreeDistanceMode::AllVsAll, None) => {
+                for &metric in &self.options.metrics {
+                    let path = output.join(format!("{out_prefix}_{}.csv", metric.canonical_str()));
+                    let n = result.labels_a.len();
+                    let values = writer::square_values(n, &result.pairs, metric);
+                    writer::write_square_matrix(
+                        &path,
+                        &result.labels_a,
+                        |i, j| values[i * n + j],
                         metric,
                         self.options.triangle,
                         self.options.diagonal,
@@ -542,7 +563,7 @@ impl<'a> TreeDistance<'a> {
                     matrices.push((metric, path));
                 }
             }
-            TreeDistanceMode::TwoSet => {
+            (TreeDistanceMode::TwoSet, None) => {
                 for &metric in &self.options.metrics {
                     let path = output.join(format!("{out_prefix}_{}.csv", metric.canonical_str()));
                     writer::write_rectangular_matrix(
@@ -555,7 +576,7 @@ impl<'a> TreeDistance<'a> {
                     matrices.push((metric, path));
                 }
             }
-            TreeDistanceMode::Target => {
+            (TreeDistanceMode::Target, None) => {
                 let path = output.join(format!("{out_prefix}_target.csv"));
                 writer::write_target_table(
                     &path,
@@ -566,6 +587,8 @@ impl<'a> TreeDistance<'a> {
                 target_table = Some(path);
             }
         }
+        let summary_path = output.join(format!("{out_prefix}_summary.csv"));
+        writer::write_summary_csv(&summary_path, &result.stats)?;
 
         let pairwise_long = if self.options.long_format {
             let path = output.join(format!("{out_prefix}_pairwise_long.csv"));
@@ -732,6 +755,27 @@ pub(crate) struct StatsContext {
     pub(crate) allow_partial_taxa: bool,
 }
 
+/// Summarize the defined `values` of `pairs` tree pairs, sorting them in place.
+fn summarize_metric(
+    metric: TreeDistanceMetric,
+    pairs: usize,
+    mut values: Vec<f64>,
+) -> TreeDistanceMetricSummary {
+    values.par_sort_unstable_by(f64::total_cmp);
+    let summary = DistanceSummary::from_sorted(&values);
+    TreeDistanceMetricSummary {
+        metric: metric.canonical_str().to_string(),
+        pairs,
+        undefined_pairs: pairs - values.len(),
+        min: summary.min,
+        max: summary.max,
+        mean: summary.mean,
+        median: summary.median,
+        sd: summary.sd,
+        histogram: ValueHistogram::of(&values, METRIC_BINS),
+    }
+}
+
 /// Build [`TreeDistanceStats`] from computed pairs.
 pub(crate) fn build_stats(
     ctx: StatsContext,
@@ -749,18 +793,7 @@ pub(crate) fn build_stats(
         .iter()
         .map(|&metric| {
             let values: Vec<f64> = pairs.iter().filter_map(|p| p.value(metric)).collect();
-            let summary = crate::stats::distance::DistanceSummary::new(&values);
-            TreeDistanceMetricSummary {
-                metric: metric.canonical_str().to_string(),
-                pairs: pairs.len(),
-                undefined_pairs: pairs.len() - values.len(),
-                min: summary.min,
-                max: summary.max,
-                mean: summary.mean,
-                median: summary.median,
-                sd: summary.sd,
-                histogram: ValueHistogram::of(&values, METRIC_BINS),
-            }
+            summarize_metric(metric, pairs.len(), values)
         })
         .collect();
 
