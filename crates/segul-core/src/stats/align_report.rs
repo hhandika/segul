@@ -217,8 +217,26 @@ pub struct LocusLength {
 pub struct LocusTaxa {
     pub path: String,
     pub name: String,
-    /// One entry per taxon, sorted by name, each with `loci` of 1.
-    pub taxa: Vec<TaxonReport>,
+    /// One entry per taxon, sorted by name.
+    pub taxa: Vec<LocusTaxon>,
+}
+
+/// Counts of one taxon in one alignment. Proportions follow from the counts,
+/// and `per_locus/<locus>.csv` has them with the count of each character.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocusTaxon {
+    pub name: String,
+    pub chars: usize,
+    pub missing: usize,
+    /// Ambiguity codes, such as N or X. None in older reports.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ambiguous: Option<usize>,
+    /// DNA only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc_count: Option<usize>,
+    /// DNA only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_count: Option<usize>,
 }
 
 impl AlignReport {
@@ -338,9 +356,7 @@ impl AlignReport {
                     name: locus_name(&site.path),
                     taxa: records
                         .into_iter()
-                        .map(|(name, chars)| {
-                            taxon_report(name, 1, &CharStats::from(chars), datatype)
-                        })
+                        .map(|(name, chars)| locus_taxon(name, &CharStats::from(chars), datatype))
                         .collect(),
                 }
             })
@@ -448,6 +464,18 @@ fn taxon_report(name: &str, loci: usize, chars: &CharStats, datatype: &DataType)
     }
 }
 
+fn locus_taxon(name: &str, chars: &CharStats, datatype: &DataType) -> LocusTaxon {
+    let is_dna = DataType::Dna == *datatype;
+    LocusTaxon {
+        name: name.to_string(),
+        chars: chars.total,
+        missing: chars.missing,
+        ambiguous: Some(count_ambiguous(chars.counts, datatype)),
+        gc_count: is_dna.then_some(chars.gc),
+        at_count: is_dna.then_some(chars.at),
+    }
+}
+
 // DNA-only counts with their proportions, and the count of each character.
 struct CharCounts {
     gc: Option<f64>,
@@ -488,6 +516,15 @@ impl CharCounts {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_older_per_locus_taxon_opens() {
+        let json = r#"{"name": "a", "loci": 1, "chars": 9, "missing": 2, "gc": 0.5,
+            "prop_missing": 0.2, "gc_count": 3, "at_count": 4, "char_counts": {"A": 4}}"#;
+        let taxon: LocusTaxon = serde_json::from_str(json).unwrap();
+        assert_eq!((taxon.chars, taxon.missing), (9, 2));
+        assert_eq!((taxon.gc_count, taxon.ambiguous), (Some(3), None));
+    }
 
     #[test]
     fn test_locus_length() {

@@ -4,6 +4,7 @@
 pub mod batch;
 pub mod checksum;
 pub mod compat;
+mod format;
 pub mod lineage;
 pub mod methods;
 pub mod paths;
@@ -14,7 +15,8 @@ pub mod verify;
 pub mod workflow;
 
 use std::collections::{BTreeMap, HashMap};
-use std::fs;
+use std::fs::{self, File};
+use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Instant, SystemTime};
@@ -27,6 +29,8 @@ use sysinfo::{CpuRefreshKind, System};
 
 use crate::compute::ComputeDeviceInfo;
 use crate::helper::utils;
+
+use format::ReportFormatter;
 
 pub use checksum::ChecksumMode;
 pub use lineage::ParentReportRef;
@@ -360,8 +364,12 @@ impl RunReport {
         Ok(serde_json::to_string(self)?)
     }
 
+    /// The JSON written to `report.json`: indented, with each list entry on
+    /// one line.
     pub fn to_json_pretty(&self) -> Result<String> {
-        Ok(serde_json::to_string_pretty(self)?)
+        let mut json = Vec::new();
+        self.write_json(&mut json)?;
+        Ok(String::from_utf8(json)?)
     }
 
     /// Write formatted JSON to `path`, creating parent directories if needed.
@@ -372,8 +380,22 @@ impl RunReport {
             fs::create_dir_all(parent)
                 .with_context(|| format!("Failed creating {}", parent.display()))?;
         }
-        fs::write(path, self.to_json_pretty()?)
+        self.write_file(path)
             .with_context(|| format!("Failed writing {}", path.display()))
+    }
+
+    fn write_file(&self, path: &Path) -> Result<()> {
+        let mut file = BufWriter::new(File::create(path)?);
+        self.write_json(&mut file)?;
+        file.flush()?;
+        Ok(())
+    }
+
+    fn write_json<W: Write>(&self, writer: W) -> Result<()> {
+        let mut serializer =
+            serde_json::Serializer::with_formatter(writer, ReportFormatter::default());
+        self.serialize(&mut serializer)?;
+        Ok(())
     }
 
     /// Parse `parameters` into a strongly typed [`TaskParameters`] variant.

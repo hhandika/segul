@@ -8,6 +8,7 @@ use anyhow::Context;
 use indexmap::IndexSet;
 use rayon::prelude::*;
 
+use crate::helper::files;
 use crate::helper::finder::IDs;
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, TaxonRecords};
@@ -132,6 +133,10 @@ impl<'a> AlignmentSummary<'a> {
         per_locus: bool,
     ) -> anyhow::Result<AlignSummaryFiles> {
         self.check_datatype();
+        // Before any file is written, so a clash leaves nothing behind.
+        if per_locus {
+            files::check_unique_stems(files)?;
+        }
         let params = AlignSummaryParams {
             input_format: canonical::input_fmt(self.input_fmt).to_string(),
             datatype: canonical::datatype(self.datatype).to_string(),
@@ -297,7 +302,7 @@ impl<'a> AlignmentSummary<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::stats::align_report::LocusLength;
+    use crate::stats::align_report::{LocusLength, LocusTaxon};
     use tempfile::TempDir;
 
     #[test]
@@ -370,6 +375,46 @@ mod test {
     }
 
     #[test]
+    fn test_per_locus_file_names() {
+        let input = TempDir::with_prefix("test").expect("Failed to create temp dir");
+        let source = Path::new("../../tests/files/alignments");
+        let files: Vec<PathBuf> = ["uce.1.nex", "uce.2.nex", "a,b.nex"]
+            .iter()
+            .map(|name| {
+                let path = input.path().join(name);
+                fs::copy(source.join("gene_1.nex"), &path).unwrap();
+                path
+            })
+            .collect();
+        let output = input.path().join("out");
+        let mut summary = AlignmentSummary::new(&InputFmt::Nexus, &output, 5, &DataType::Dna);
+        let written = summary.summarize_per_locus(&files, Some("v1.0")).unwrap();
+        let dir = written.per_locus_dir.unwrap();
+        for name in ["v1.0_uce.1.csv", "v1.0_uce.2.csv", "v1.0_a,b.csv"] {
+            assert!(dir.join(name).is_file(), "{name}");
+        }
+        assert_eq!(written.locus, output.join("v1.0_locus_summary.csv"));
+        assert_eq!(written.taxon, output.join("v1.0_taxon_summary.csv"));
+        assert_eq!(written.text, output.join("v1.0_alignment_summary.txt"));
+        // Commas in names keep every row at the width of the header.
+        let mut csv = csv::Reader::from_path(&written.locus).unwrap();
+        let loci: Vec<String> = csv.records().map(|r| r.unwrap()[1].to_string()).collect();
+        assert!(loci.contains(&String::from("a,b")));
+    }
+
+    #[test]
+    fn test_per_locus_same_names_write_nothing() {
+        let output = TempDir::with_prefix("test").expect("Failed to create temp dir");
+        let gene = PathBuf::from("../../tests/files/alignments/gene_1.nex");
+        let files = vec![gene.clone(), gene];
+        let out = output.path().join("out");
+        let mut summary = AlignmentSummary::new(&InputFmt::Nexus, &out, 5, &DataType::Dna);
+        let err = summary.summarize_per_locus(&files, None).unwrap_err();
+        assert!(err.to_string().contains("named gene_1"));
+        assert!(!out.exists());
+    }
+
+    #[test]
     fn test_per_locus_summary() {
         let output = TempDir::with_prefix("test").expect("Failed to create temp dir");
         let files: Vec<PathBuf> = ["gene_1.nex", "gene_2.nex", "gene_3.nex"]
@@ -400,7 +445,15 @@ mod test {
             .map(|t| t.chars)
             .sum();
         assert_eq!(chars, report.summary.chars);
-        assert!(report.per_locus[0].taxa.iter().all(|t| t.loci == 1));
+        let bases = |t: &LocusTaxon| t.gc_count.unwrap() + t.at_count.unwrap();
+        let nucleotides: usize = report
+            .per_locus
+            .iter()
+            .flat_map(|l| l.taxa.iter())
+            .map(bases)
+            .sum();
+        let combined: usize = report.taxa.iter().map(|t| t.nucleotides.unwrap()).sum();
+        assert_eq!(nucleotides, combined);
         // The combined lengths come from the per-locus counts.
         for taxon in &report.taxa {
             let lengths: Vec<usize> = report

@@ -37,6 +37,7 @@ use rayon::prelude::*;
 use serde::Serialize;
 
 use crate::compute::{ComputeBackend, default_compute_backend};
+use crate::helper::files;
 use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, SeqMatrix};
 use crate::helper::utils;
@@ -251,6 +252,7 @@ impl<'a> AlignmentDistance<'a> {
             self.model,
             self.datatype
         );
+        files::check_unique_stems(files)?;
         let params = AlignDistanceParams {
             input_format: canonical::input_fmt(self.input_fmt).to_string(),
             datatype: canonical::datatype(self.datatype).to_string(),
@@ -288,20 +290,17 @@ impl<'a> AlignmentDistance<'a> {
         let mut report_outputs: Vec<(&str, PathBuf)> = vec![("summary", summary.clone())];
         for r in &results {
             let locus = self.get_locus_id(&r.summary.path);
-            let matrix_path = self
-                .output_dir
-                .join(PER_LOCUS_DIR)
-                .join(&locus)
-                .with_extension("csv");
+            let matrix_path =
+                files::path_from_stem(&self.output_dir.join(PER_LOCUS_DIR), &locus, "csv");
             if matrix_path.is_file() {
                 report_outputs.push(("per_locus_matrix", matrix_path));
             }
             if r.groups.is_some() {
-                let group_path = self
-                    .output_dir
-                    .join(PER_LOCUS_GROUP_DIR)
-                    .join(&locus)
-                    .with_extension("csv");
+                let group_path = files::path_from_stem(
+                    &self.output_dir.join(PER_LOCUS_GROUP_DIR),
+                    &locus,
+                    "csv",
+                );
                 if group_path.is_file() {
                     report_outputs.push(("per_locus_group", group_path));
                 }
@@ -398,7 +397,7 @@ impl<'a> AlignmentDistance<'a> {
         let (matrix, header) = SeqParser::new(file, self.datatype).get_alignment(self.input_fmt);
         let distances = self.compute_distances(&matrix);
         let locus = self.get_locus_id(file);
-        let output_path = matrix_dir.join(&locus).with_extension("csv");
+        let output_path = files::path_from_stem(matrix_dir, &locus, "csv");
         self.write_matrix(&output_path, &matrix, &distances)?;
         let ids: Vec<String> = matrix.keys().cloned().collect();
         accumulator
@@ -410,11 +409,8 @@ impl<'a> AlignmentDistance<'a> {
             .as_ref()
             .map(|a| self.compute_group_distances(a, &distances));
         if let Some(groups) = &groups {
-            let path = self
-                .output_dir
-                .join(PER_LOCUS_GROUP_DIR)
-                .join(&locus)
-                .with_extension("csv");
+            let path =
+                files::path_from_stem(&self.output_dir.join(PER_LOCUS_GROUP_DIR), &locus, "csv");
             self.write_group_mean_matrix(&path, groups)?;
         }
         let long_path = if self.long_format {
@@ -715,9 +711,7 @@ impl<'a> AlignmentDistance<'a> {
     }
 
     fn prefixed_path(&self, prefix: &str, name: &str) -> PathBuf {
-        self.output_dir
-            .join(format!("{}_{}", prefix, name))
-            .with_extension("csv")
+        files::path_from_stem(self.output_dir, &format!("{}_{}", prefix, name), "csv")
     }
 
     fn log_unassigned(&self, results: &[LocusResult]) {

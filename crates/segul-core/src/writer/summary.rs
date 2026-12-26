@@ -1,4 +1,5 @@
 //! Summary writer for alignment files
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -8,6 +9,7 @@ use anyhow::{Context, Ok, Result};
 use colored::Colorize;
 
 use crate::helper::alphabet;
+use crate::helper::files;
 use crate::helper::types::{DataType, TaxonRecords};
 use crate::helper::utils;
 use crate::stats::align_report::LocusLength;
@@ -16,6 +18,23 @@ use crate::stats::sequence::{
     proportion,
 };
 use crate::writer::FileWriter;
+
+/// `<prefix>_<name>.<extension>` in `dir`, or without the prefix.
+fn output_path(dir: &Path, prefix: Option<&str>, name: &str, extension: &str) -> PathBuf {
+    match prefix.filter(|prefix| !prefix.is_empty()) {
+        Some(prefix) => files::path_from_stem(dir, &format!("{}_{}", prefix, name), extension),
+        None => files::path_from_stem(dir, name, extension),
+    }
+}
+
+/// Quote a name that would otherwise break its CSV row.
+fn csv_field(text: &str) -> Cow<'_, str> {
+    if text.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", text.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 trait Alphabet {
     fn match_alphabet(&self, datatype: &DataType) -> &str {
@@ -61,7 +80,7 @@ impl<'a> CsvWriter<'a> {
         let mut records: Vec<_> = summary.records.iter().collect();
         records.sort_by(|a, b| a.0.cmp(b.0));
         for (taxon, chars) in records {
-            write!(writer, "{}", taxon)?;
+            write!(writer, "{}", csv_field(taxon))?;
             self.write_char_stats(&mut writer, &CharStats::from(chars), alphabet)?;
             writeln!(writer)?;
         }
@@ -84,7 +103,7 @@ impl<'a> CsvWriter<'a> {
             ",min_locus_length,max_locus_length,mean_locus_length,median_locus_length"
         )?;
         for (taxon, counts) in taxon_summary {
-            write!(writer, "{},{}", taxon, counts.locus_counts)?;
+            write!(writer, "{},{}", csv_field(taxon), counts.locus_counts)?;
             self.write_char_stats(&mut writer, &CharStats::from(counts), alphabet)?;
             match LocusLength::of(&counts.locus_lengths) {
                 Some(l) => writeln!(writer, ",{},{},{},{}", l.min, l.max, l.mean, l.median)?,
@@ -120,13 +139,7 @@ impl<'a> CsvWriter<'a> {
     }
 
     fn create_output_fname(&self, default_prefix: &str) -> PathBuf {
-        match self.prefix {
-            Some(fname) => {
-                let out_name = format!("{}_{}", fname, default_prefix);
-                self.output.join(out_name).with_extension("csv")
-            }
-            None => self.output.join(default_prefix).with_extension("csv"),
-        }
+        output_path(self.output, self.prefix, default_prefix, "csv")
     }
 
     // Character columns shared by the locus, taxon, and per-locus tables.
@@ -202,8 +215,8 @@ impl<'a> CsvWriter<'a> {
         write!(
             writer,
             "{},{},{},{},{},{},{},{},{},{}",
-            site.path.display(),
-            locus,
+            csv_field(&site.path.display().to_string()),
+            csv_field(locus),
             chars.ntax,
             site.counts,
             site.conserved,
@@ -251,15 +264,9 @@ impl<'s> SummaryWriter<'s> {
         }
     }
 
-    pub fn write(&self, output_path: &Path, prefix: Option<&str>) -> Result<PathBuf> {
+    pub fn write(&self, output_dir: &Path, prefix: Option<&str>) -> Result<PathBuf> {
         let default_prefix = "alignment_summary";
-        let output = match prefix {
-            Some(fname) => {
-                let out_name = format!("{}_{}", fname, default_prefix);
-                output_path.join(out_name).with_extension("txt")
-            }
-            None => output_path.join(default_prefix).with_extension("txt"),
-        };
+        let output = output_path(output_dir, prefix, default_prefix, "txt");
         let mut writer = self.create_output_file(&output)?;
         self.write_to_file(&mut writer)?;
         writer.flush()?;

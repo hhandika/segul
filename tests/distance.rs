@@ -139,3 +139,24 @@ fn test_align_distance_group_max_diagonal() {
     assert!(matrix.lines().nth(1).unwrap().starts_with("ABCD,0.000000"));
     tmp_dir.close().unwrap();
 }
+
+#[test]
+fn test_dotted_locus_names_get_own_files() {
+    let tmp_dir = utils::create_tmp_dir().unwrap();
+    let input = tmp_dir.path().join("input");
+    std::fs::create_dir_all(&input).unwrap();
+    for name in ["uce.1.nex", "uce.2.nex"] {
+        std::fs::copy("tests/files/alignments/gene_2.nex", input.join(name)).unwrap();
+    }
+    let output = tmp_dir.path().join("out");
+    let mut cmd = utils::segul(tmp_dir.path());
+    cmd.args(["align", "distance", "-f", "nexus", "--prefix", "v1.0", "-d"])
+        .arg(&input)
+        .arg("-o")
+        .arg(&output)
+        .assert()
+        .success();
+    assert!(output.join("per_locus").join("uce.1.csv").is_file());
+    assert!(output.join("per_locus").join("uce.2.csv").is_file());
+    assert!(output.join("v1.0_summary.csv").is_file());
+}

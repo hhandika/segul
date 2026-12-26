@@ -31,6 +31,7 @@ Performance:
 
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
 - Faster sequence ID mapping.
+- Smaller `report.json` files that open faster, mostly in per-locus alignment summaries. Each list entry takes one line, and `per_locus` keeps only the counts of each taxon. Proportions and counts of each character are in the `per_locus` tables.
 
 Breaking Changes:
 
@@ -50,6 +51,9 @@ Bug Fixes:
 
 - End the axis of tree figures at the tips when node bars reach past them.
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.
+- Keep dots in locus names and prefixes when naming alignment summary and distance files. Loci such as `uce.1` and `uce.2`, or a prefix such as `v1.0`, no longer point to the same file.
+- Stop per-locus summaries and distances before writing anything when two alignments have the same name.
+- Quote names with commas in alignment summary tables.
 - Fix read summary quality score rounding, compressed FASTQ sample naming, and counts of bases other than A, C, G, T, and N.
 - Fix contig summaries of empty files, the length standard deviation of single contigs, and chart labels.
 - Fix automatic reading frame detection for sequences ending in a stop codon.

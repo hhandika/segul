@@ -1,4 +1,6 @@
 //! Helper functions for creating output filenames
+use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
 use std::{fs::File, io::BufReader};
@@ -96,6 +98,33 @@ pub fn create_output_fname_from_stem(dir: &Path, stem: &str, output_fmt: &Output
     dir.join(format!("{}.{}", stem, output_extension(output_fmt)))
 }
 
+/// Path of `<stem>.<extension>` in `dir`. Dots in the stem stay, unlike with
+/// [`Path::with_extension`], so `uce.1` and `uce.2` get their own files.
+pub fn path_from_stem(dir: &Path, stem: &str, extension: &str) -> PathBuf {
+    dir.join(format!("{}.{}", stem, extension))
+}
+
+/// Check that no two files share a name without its extension, for tasks
+/// that name an output after each input.
+pub fn check_unique_stems(files: &[PathBuf]) -> anyhow::Result<()> {
+    let mut seen: HashMap<&OsStr, &Path> = HashMap::with_capacity(files.len());
+    for file in files {
+        let Some(stem) = file.file_stem() else {
+            continue;
+        };
+        if let Some(other) = seen.insert(stem, file) {
+            anyhow::bail!(
+                "Two input files are named {}: {} and {}. Rename one, because each locus \
+                 writes a file with its name.",
+                stem.to_string_lossy(),
+                other.display(),
+                file.display()
+            );
+        }
+    }
+    Ok(())
+}
+
 /// File extension for an output format, without the dot.
 pub fn output_extension(output_fmt: &OutputFmt) -> &'static str {
     match output_fmt {
@@ -141,6 +170,20 @@ mod tests {
             create_output_fname(dir, path, &OutputFmt::Fasta),
             Path::new("tests/test_create_output_fname.fas")
         );
+    }
+
+    #[test]
+    fn test_path_from_stem_keeps_dots() {
+        let path = path_from_stem(Path::new("out"), "v1.0_uce.1", "csv");
+        assert_eq!(path, Path::new("out").join("v1.0_uce.1.csv"));
+    }
+
+    #[test]
+    fn test_check_unique_stems() {
+        let paths = |names: [&str; 2]| names.map(PathBuf::from).to_vec();
+        assert!(check_unique_stems(&paths(["uce.1.nex", "uce.2.nex"])).is_ok());
+        let err = check_unique_stems(&paths(["a/gene.nex", "b/gene.fas"])).unwrap_err();
+        assert!(err.to_string().contains("named gene"));
     }
 
     #[test]
