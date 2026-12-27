@@ -58,11 +58,16 @@ impl HostClass {
     }
 
     /// Returns `(safe_max_connections, base_request_interval)` for this host class.
+    ///
+    /// NCBI limits E-utilities by requests per second, so slow requests may
+    /// overlap. The interval leaves room for the first request, which arrives
+    /// late because it also connects. File servers state no request rate, so
+    /// the number of connections is what limits them.
     pub fn policy(self, has_ncbi_key: bool) -> (usize, Duration) {
         match self {
             Self::NcbiEutils if has_ncbi_key => (8, Duration::from_millis(115)),
-            Self::NcbiEutils => (3, Duration::from_millis(350)),
-            Self::NcbiBulk => (4, Duration::from_millis(250)),
+            Self::NcbiEutils => (8, Duration::from_millis(400)),
+            Self::NcbiBulk => (4, Duration::from_millis(20)),
             Self::EnaApi | Self::EnaBulk => (8, Duration::from_millis(100)),
             Self::Other => (8, Duration::from_millis(10)),
         }
@@ -228,6 +233,9 @@ impl HostLimiter {
     }
 
     /// Steps concurrency down slightly after repeated transient network failures.
+    ///
+    /// Stops at half the maximum, since dropped connections are common on busy
+    /// file servers and do not ask for fewer requests as HTTP 429 does.
     pub fn on_transient_error(&self, host: &str) {
         let gate = self.gate_for(host);
         let mut state = lock_gate(&gate);
@@ -235,7 +243,8 @@ impl HostLimiter {
         state.transient_streak = state.transient_streak.saturating_add(1);
         if state.transient_streak >= 2 {
             state.transient_streak = 0;
-            state.limit = state.limit.saturating_sub(1).max(1);
+            let floor = state.max_limit.div_ceil(2).min(state.limit);
+            state.limit = state.limit.saturating_sub(1).max(floor);
         }
     }
 
@@ -326,7 +335,7 @@ mod tests {
     #[test]
     fn test_hard_clamping_respects_archive_policy() {
         let unkeyed = HostLimiter::new(false, ConcurrencyProfile::Max(100));
-        assert_eq!(unkeyed.max_limit("eutils.ncbi.nlm.nih.gov"), 3);
+        assert_eq!(unkeyed.max_limit("eutils.ncbi.nlm.nih.gov"), 8);
         assert_eq!(unkeyed.max_limit("ftp.ncbi.nlm.nih.gov"), 4);
         assert_eq!(unkeyed.max_limit("www.ebi.ac.uk"), 8);
         assert_eq!(unkeyed.max_limit("ftp.sra.ebi.ac.uk"), 8);
@@ -341,7 +350,7 @@ mod tests {
         assert_eq!(
             HostLimiter::new(false, ConcurrencyProfile::Max(4))
                 .max_limit("eutils.ncbi.nlm.nih.gov"),
-            3
+            4
         );
 
         let conservative = HostLimiter::new(true, ConcurrencyProfile::Conservative);
@@ -374,9 +383,37 @@ mod tests {
         assert_eq!(limiter.current_limit(host), 3);
 
         limiter.on_transient_error(host);
-        assert_eq!(limiter.current_limit(host), 3);
         limiter.on_transient_error(host);
-        assert_eq!(limiter.current_limit(host), 2);
+        assert_eq!(limiter.current_limit(host), 3);
+    }
+
+    #[test]
+    fn test_dropped_connections_keep_half_the_limit() {
+        let limiter = HostLimiter::new(false, ConcurrencyProfile::Auto);
+        let host = "ftp.sra.ebi.ac.uk";
+        limiter.on_transient_error(host);
+        assert_eq!(limiter.current_limit(host), 8);
+        limiter.on_transient_error(host);
+        assert_eq!(limiter.current_limit(host), 7);
+        for _ in 0..40 {
+            limiter.on_transient_error(host);
+        }
+        assert_eq!(limiter.current_limit(host), 4);
+    }
+
+    #[tokio::test]
+    async fn test_genbank_requests_keep_the_rate_limit() {
+        let limiter = HostLimiter::new(false, ConcurrencyProfile::Auto);
+        let cancel = CancelSignal::new();
+        let start = Instant::now();
+        for _ in 0..4 {
+            limiter
+                .pace("eutils.ncbi.nlm.nih.gov", &cancel)
+                .await
+                .unwrap();
+        }
+        // The fourth request comes more than a second after the first.
+        assert!(start.elapsed() > Duration::from_millis(1150));
     }
 
     #[test]

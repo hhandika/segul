@@ -30,7 +30,14 @@ use range::{ParallelErr, RangeChunk, parse_content_range_total, run_range_worker
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(20);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(45);
 const READ_TIMEOUT: Duration = Duration::from_secs(30);
+/// Wait for more of a file that can resume, where reconnecting is cheap.
+const STALL_TIMEOUT: Duration = Duration::from_secs(10);
+/// Smallest gain that makes an interrupted transfer count as working.
+const MIN_PROGRESS_BYTES: u64 = 16 * 1024;
 const MAX_ATTEMPTS: u32 = 5;
+/// Attempts in a row without progress for a file that can resume. They span
+/// about two minutes, since file servers can refuse connections for a while.
+const MAX_FILE_ATTEMPTS: u32 = 8;
 const MAX_REDIRECTS: usize = 4;
 const RETRY_BASE_DELAY: Duration = Duration::from_secs(2);
 const POOL_MAX_IDLE_PER_HOST: usize = 10;
@@ -170,7 +177,7 @@ impl ArchiveClient {
         cancel: &CancelSignal,
         on_retry: &(dyn Fn(u32, u32) + Send + Sync),
     ) -> Result<(u16, String)> {
-        self.with_retry(url, cancel, on_retry, |is_last| async move {
+        self.with_retry(url, MAX_ATTEMPTS, cancel, on_retry, |is_last| async move {
             let (response, active_host, _permit) =
                 self.send_request(url, form, None, true, cancel).await?;
             let status = response.status();
@@ -216,25 +223,30 @@ impl ArchiveClient {
         on_retry: &(dyn Fn(u32, u32) + Send + Sync),
     ) -> Result<SaveResult> {
         let concurrent_files = options.concurrent_files.max(1);
-        let workers = url
-            .host_str()
-            .map(|h| self.limiter.range_workers_for(h, concurrent_files))
-            .unwrap_or(1);
+        let (workers, share) = url.host_str().map_or((1, 1), |host| {
+            (
+                self.limiter.current_limit(host),
+                self.limiter.range_workers_for(host, concurrent_files),
+            )
+        });
+        let total = if !options.allow_parallel_ranges || options.form.is_some() || workers < 2 {
+            None
+        } else if options.known_size.is_some() {
+            options.known_size
+        } else if share > 1 {
+            self.probe_parallel_size(url, cancel).await?
+        } else {
+            None
+        };
 
-        if options.allow_parallel_ranges
-            && options.form.is_none()
-            && workers > 1
-            && let Some(total) = self
-                .probe_parallel_size(url, options.known_size, cancel)
-                .await?
-            && total >= PARALLEL_THRESHOLD_BYTES
-        {
+        if let Some(total) = total.filter(|&size| size >= PARALLEL_THRESHOLD_BYTES) {
             match self
                 .save_parallel(
                     url,
                     dest,
                     total,
                     workers,
+                    share,
                     options.compute_md5,
                     cancel,
                     on_bytes,
@@ -255,15 +267,7 @@ impl ArchiveClient {
             .await
     }
 
-    async fn probe_parallel_size(
-        &self,
-        start: &Url,
-        known_size: Option<u64>,
-        cancel: &CancelSignal,
-    ) -> Result<Option<u64>> {
-        if known_size.is_some_and(|s| s < PARALLEL_THRESHOLD_BYTES) {
-            return Ok(None);
-        }
+    async fn probe_parallel_size(&self, start: &Url, cancel: &CancelSignal) -> Result<Option<u64>> {
         let Ok(resp) = self.send_head(start, cancel).await else {
             return Ok(None);
         };
@@ -282,11 +286,15 @@ impl ArchiveClient {
             .headers()
             .get(CONTENT_LENGTH)
             .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse::<u64>().ok())
-            .or(known_size);
-        Ok(len.filter(|&s| s >= PARALLEL_THRESHOLD_BYTES))
+            .and_then(|v| v.parse::<u64>().ok());
+        Ok(len)
     }
 
+    /// Downloads parts of a file at once.
+    ///
+    /// All `workers` compete for the connections of the host, so those of a
+    /// finished file go to the others. `share` is what each file gets while
+    /// others are active, and sets how finely the file is split.
     #[allow(clippy::too_many_arguments)]
     async fn save_parallel(
         &self,
@@ -294,6 +302,7 @@ impl ArchiveClient {
         dest: &Path,
         total: u64,
         workers: usize,
+        share: usize,
         compute_md5: bool,
         cancel: &CancelSignal,
         on_bytes: &(dyn Fn(u64, Option<u64>) + Send + Sync),
@@ -310,7 +319,7 @@ impl ArchiveClient {
             ));
         }
 
-        let target_chunks = (workers as u64).saturating_mul(4).max(4);
+        let target_chunks = (share as u64).saturating_mul(4).max(4);
         let chunk_size = total
             .div_ceil(target_chunks)
             .clamp(MIN_CHUNK_BYTES, MAX_CHUNK_BYTES);
@@ -446,8 +455,20 @@ impl ArchiveClient {
         on_retry: &(dyn Fn(u32, u32) + Send + Sync),
     ) -> Result<SaveResult> {
         let form = options.form.as_deref();
-        self.with_retry(url, cancel, on_retry, |is_last| async move {
-            let existing = if options.allow_resume && form.is_none() {
+        let can_resume = options.allow_resume && form.is_none();
+        let read_timeout = if can_resume {
+            STALL_TIMEOUT
+        } else {
+            READ_TIMEOUT
+        };
+        let max_attempts = if can_resume {
+            MAX_FILE_ATTEMPTS
+        } else {
+            MAX_ATTEMPTS
+        };
+        let furthest = &AtomicU64::new(0);
+        self.with_retry(url, max_attempts, cancel, on_retry, |is_last| async move {
+            let existing = if can_resume {
                 std::fs::metadata(dest).map(|m| m.len()).unwrap_or(0)
             } else {
                 0
@@ -499,13 +520,17 @@ impl ArchiveClient {
             loop {
                 let chunk = cancel
                     .run_cancellable(async {
-                        timeout(READ_TIMEOUT, response.chunk())
+                        timeout(read_timeout, response.chunk())
                             .await
                             .map_err(|_| anyhow::anyhow!("Timed out reading stream"))?
                             .map_err(Into::into)
                     })
                     .await
-                    .map_err(AttemptErr::classify)?;
+                    .map_err(|err| {
+                        let previous = furthest.fetch_max(received, Ordering::Relaxed);
+                        let has_progress = received >= previous + MIN_PROGRESS_BYTES;
+                        AttemptErr::classify(err).with_progress(can_resume && has_progress)
+                    })?;
                 let Some(bytes) = chunk else {
                     break;
                 };
@@ -542,6 +567,7 @@ impl ArchiveClient {
     async fn with_retry<T, F, Fut>(
         &self,
         url: &Url,
+        max_attempts: u32,
         cancel: &CancelSignal,
         on_retry: &(dyn Fn(u32, u32) + Send + Sync),
         mut attempt: F,
@@ -550,9 +576,11 @@ impl ArchiveClient {
         F: FnMut(bool) -> Fut,
         Fut: std::future::Future<Output = std::result::Result<T, AttemptErr>>,
     {
-        for count in 1..=MAX_ATTEMPTS {
+        let mut count = 0;
+        loop {
+            count += 1;
             cancel.throw_if_cancelled()?;
-            let is_last = count >= MAX_ATTEMPTS;
+            let is_last = count >= max_attempts;
             match attempt(is_last).await {
                 Ok(val) => return Ok(val),
                 Err(AttemptErr::Cancelled) => return Err(DownloadCancelled.into()),
@@ -575,8 +603,14 @@ impl ArchiveClient {
                     if is_last {
                         return Err(DownloadError(status_message(status)).into());
                     }
-                    on_retry(count + 1, MAX_ATTEMPTS);
+                    on_retry(count + 1, max_attempts);
                     cancel.wait(delay).await?;
+                }
+                Err(AttemptErr::Interrupted) => {
+                    // Only attempts in a row without progress count.
+                    count = 0;
+                    on_retry(1, max_attempts);
+                    cancel.wait(resume_delay(self.retry_base_delay)).await?;
                 }
                 Err(AttemptErr::Transient(msg)) => {
                     if let Some(h) = url.host_str() {
@@ -586,12 +620,11 @@ impl ArchiveClient {
                         return Err(DownloadError(msg).into());
                     }
                     let delay = jittered_backoff(self.retry_base_delay, count, None);
-                    on_retry(count + 1, MAX_ATTEMPTS);
+                    on_retry(count + 1, max_attempts);
                     cancel.wait(delay).await?;
                 }
             }
         }
-        unreachable!()
     }
 
     async fn send_request(
@@ -761,6 +794,8 @@ enum AttemptErr {
         retry_after: Option<Duration>,
         host: Option<String>,
     },
+    /// The connection dropped after part of the file arrived.
+    Interrupted,
     Transient(String),
 }
 
@@ -788,6 +823,18 @@ impl AttemptErr {
         }
         Self::Transient("The connection was interrupted. Try again.".to_string())
     }
+
+    fn with_progress(self, has_progress: bool) -> Self {
+        match self {
+            Self::Transient(_) if has_progress => Self::Interrupted,
+            other => other,
+        }
+    }
+}
+
+/// Short wait before resuming a transfer that was working.
+fn resume_delay(retry_base: Duration) -> Duration {
+    jittered_backoff(retry_base / 8, 1, None)
 }
 
 fn is_busy(status: StatusCode) -> bool {
@@ -1189,5 +1236,107 @@ mod tests {
         assert_eq!((status2, body2.as_str()), (200, "ok"));
         assert_eq!(connections.load(Ordering::SeqCst), 1);
         assert_eq!(requests.load(Ordering::SeqCst), 3);
+    }
+
+    /// Serves `payload`, but drops the first `drops` transfers after `sent` bytes.
+    async fn dropping_server(
+        payload: Vec<u8>,
+        drops: usize,
+        sent: usize,
+    ) -> (Url, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let requests = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&requests);
+        let payload = Arc::new(payload);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = Arc::clone(&payload);
+                let count = Arc::clone(&counter);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    assert!(!request.starts_with("head "), "No size check is needed");
+                    let (start, end) = request
+                        .lines()
+                        .find_map(|line| line.strip_prefix("range: bytes="))
+                        .map_or((0, data.len() - 1), |range| {
+                            let (start, end) = range.trim().split_once('-').unwrap();
+                            (
+                                start.parse().unwrap(),
+                                end.parse().unwrap_or(data.len() - 1),
+                            )
+                        });
+                    let body = &data[start..=end];
+                    let is_dropped = count.fetch_add(1, Ordering::SeqCst) < drops;
+                    let body_len = if is_dropped {
+                        sent.min(body.len())
+                    } else {
+                        body.len()
+                    };
+                    let status = if request.contains("range: ") {
+                        "206 Partial Content"
+                    } else {
+                        "200 OK"
+                    };
+                    let header = format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                        body.len(),
+                        data.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    let _ = sock.write_all(&body[..body_len]).await;
+                });
+            }
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{}/reads.fastq.gz", addr.port())).unwrap();
+        (url, requests)
+    }
+
+    async fn save_resumable(url: &Url, dest: &Path, size: usize) -> Result<SaveResult> {
+        test_client()
+            .save_file(
+                url,
+                dest,
+                &SaveOptions {
+                    allow_resume: true,
+                    allow_parallel_ranges: true,
+                    known_size: Some(size as u64),
+                    compute_md5: true,
+                    concurrent_files: 8,
+                    ..Default::default()
+                },
+                &CancelSignal::new(),
+                &|_, _| {},
+                &|_, _| {},
+            )
+            .await
+    }
+
+    #[tokio::test]
+    async fn test_transfers_with_progress_outlast_the_retry_limit() {
+        let dir = TempDir::new().unwrap();
+        let dest = dir.path().join("reads.fastq.gz");
+        // A single stream, then parts of a larger file.
+        for size in [1_000_000, 9_000_000] {
+            let payload: Vec<u8> = (0..size).map(|i| (i % 199) as u8).collect();
+            let drops = 3 * MAX_FILE_ATTEMPTS as usize;
+            let (url, requests) = dropping_server(payload.clone(), drops, 40_000).await;
+            let _ = std::fs::remove_file(&dest);
+            let saved = save_resumable(&url, &dest, size).await.unwrap();
+            let md5 = crate::report::checksum::hex_lower(&Md5::digest(&payload));
+            assert_eq!(saved.md5, Some(md5));
+            assert!(requests.load(Ordering::SeqCst) > drops);
+        }
+    }
+
+    #[tokio::test]
+    async fn test_transfers_without_progress_stop() {
+        let dir = TempDir::new().unwrap();
+        let dest = dir.path().join("reads.fastq.gz");
+        let (url, requests) = dropping_server(vec![b'A'; 100_000], usize::MAX, 0).await;
+        assert!(save_resumable(&url, &dest, 100_000).await.is_err());
+        assert_eq!(requests.load(Ordering::SeqCst), MAX_FILE_ATTEMPTS as usize);
     }
 }

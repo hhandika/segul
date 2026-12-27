@@ -26,7 +26,7 @@ mod runs;
 
 use progress::{ProgressTracker, spawn_heartbeat};
 
-const GENBANK_BATCH_COUNT: usize = 200;
+const GENBANK_BATCH_COUNT: usize = 500;
 const ENA_BATCH_COUNT: usize = 100;
 const MAX_BATCH_BYTES: u64 = 5 * 1024 * 1024;
 

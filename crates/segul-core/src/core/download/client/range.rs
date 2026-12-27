@@ -17,8 +17,8 @@ use super::super::limiter::{HostLimiter, HostPermit, jittered_backoff};
 use super::super::types::{DownloadCancelled, DownloadError};
 use super::cancel::CancelSignal;
 use super::{
-    MAX_ATTEMPTS, MAX_REDIRECTS, READ_TIMEOUT, RESPONSE_TIMEOUT, WRITE_BUF_SIZE, is_busy,
-    parse_retry_after, status_message,
+    MAX_FILE_ATTEMPTS, MAX_REDIRECTS, MIN_PROGRESS_BYTES, RESPONSE_TIMEOUT, STALL_TIMEOUT,
+    WRITE_BUF_SIZE, is_busy, parse_retry_after, resume_delay, status_message,
 };
 
 pub(super) struct RangeChunk {
@@ -101,7 +101,9 @@ pub(super) async fn download_range_chunk(
     retry_notify: &Notify,
 ) -> std::result::Result<(), ParallelErr> {
     let mut offset = range_start;
-    for attempt in 1..=MAX_ATTEMPTS {
+    let mut attempt = 0;
+    loop {
+        attempt += 1;
         if cancel.is_cancelled() {
             return Err(ParallelErr::Cancelled);
         }
@@ -176,7 +178,7 @@ pub(super) async fn download_range_chunk(
             if let Some(host) = url.host_str() {
                 limiter.on_transient_error(host);
             }
-            if attempt >= MAX_ATTEMPTS {
+            if attempt >= MAX_FILE_ATTEMPTS {
                 return Err(ParallelErr::Fatal(
                     DownloadError("The connection was interrupted. Try again.".to_string()).into(),
                 ));
@@ -201,7 +203,7 @@ pub(super) async fn download_range_chunk(
                 if let Some(host) = active_host.as_deref().or_else(|| url.host_str()) {
                     limiter.on_throttled(host, delay);
                 }
-                if attempt < MAX_ATTEMPTS {
+                if attempt < MAX_FILE_ATTEMPTS {
                     record_retry(retry_packed, retry_notify, attempt);
                     limiter_wait(cancel, delay).await?;
                     continue;
@@ -226,10 +228,11 @@ pub(super) async fn download_range_chunk(
         })?;
         let mut writer = BufWriter::with_capacity(WRITE_BUF_SIZE, file);
         let mut stream_err: Option<anyhow::Error> = None;
+        let attempt_start = offset;
         loop {
             let next = cancel
                 .run_cancellable(async {
-                    timeout(READ_TIMEOUT, response.chunk())
+                    timeout(STALL_TIMEOUT, response.chunk())
                         .await
                         .map_err(|_| anyhow::anyhow!("Timed out reading range"))?
                         .map_err(Into::into)
@@ -262,22 +265,8 @@ pub(super) async fn download_range_chunk(
         })?;
         drop(_permit);
 
-        if let Some(err) = stream_err {
-            if err.downcast_ref::<DownloadCancelled>().is_some() {
-                return Err(ParallelErr::Cancelled);
-            }
-            if let Some(host) = active_host.as_deref().or_else(|| url.host_str()) {
-                limiter.on_transient_error(host);
-            }
-            if attempt >= MAX_ATTEMPTS {
-                return Err(ParallelErr::Fatal(
-                    DownloadError("The connection was interrupted. Try again.".to_string()).into(),
-                ));
-            }
-            record_retry(retry_packed, retry_notify, attempt);
-            let delay = jittered_backoff(retry_base, attempt, None);
-            limiter_wait(cancel, delay).await?;
-            continue;
+        if stream_err.is_some_and(|err| err.downcast_ref::<DownloadCancelled>().is_some()) {
+            return Err(ParallelErr::Cancelled);
         }
         if offset > range_end {
             if let Some(host) = active_host.as_deref().or_else(|| url.host_str()) {
@@ -285,10 +274,17 @@ pub(super) async fn download_range_chunk(
             }
             return Ok(());
         }
+        if offset - attempt_start >= MIN_PROGRESS_BYTES {
+            // Only attempts in a row without progress count.
+            attempt = 0;
+            record_retry(retry_packed, retry_notify, attempt);
+            limiter_wait(cancel, resume_delay(retry_base)).await?;
+            continue;
+        }
         if let Some(host) = active_host.as_deref().or_else(|| url.host_str()) {
             limiter.on_transient_error(host);
         }
-        if attempt >= MAX_ATTEMPTS {
+        if attempt >= MAX_FILE_ATTEMPTS {
             return Err(ParallelErr::Fatal(
                 DownloadError("The connection was interrupted. Try again.".to_string()).into(),
             ));
@@ -297,11 +293,10 @@ pub(super) async fn download_range_chunk(
         let delay = jittered_backoff(retry_base, attempt, None);
         limiter_wait(cancel, delay).await?;
     }
-    Ok(())
 }
 
 pub(super) fn record_retry(retry_packed: &AtomicU64, retry_notify: &Notify, attempt: u32) {
-    let packed = ((attempt as u64 + 1) << 32) | (MAX_ATTEMPTS as u64);
+    let packed = ((attempt as u64 + 1) << 32) | (MAX_FILE_ATTEMPTS as u64);
     retry_packed.store(packed, Ordering::Relaxed);
     retry_notify.notify_one();
 }
