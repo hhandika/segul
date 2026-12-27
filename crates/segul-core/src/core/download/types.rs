@@ -190,6 +190,28 @@ impl Default for DownloadConfig {
     }
 }
 
+impl DownloadConfig {
+    /// The NCBI API key, unless it is blank.
+    pub(super) fn ncbi_key(&self) -> Option<&str> {
+        self.ncbi_api_key
+            .as_deref()
+            .map(str::trim)
+            .filter(|key| !key.is_empty())
+    }
+
+    /// Form fields that identify this client to NCBI, as it asks.
+    pub(super) fn ncbi_identity(&self) -> Vec<(String, String)> {
+        let mut fields = vec![
+            ("tool".to_string(), self.tool_name.clone()),
+            ("email".to_string(), self.contact_email.clone()),
+        ];
+        if let Some(key) = self.ncbi_key() {
+            fields.push(("api_key".to_string(), key.to_string()));
+        }
+        fields
+    }
+}
+
 /// Snapshot of download progress, throughput, stage, and per-record states.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DownloadProgress {

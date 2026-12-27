@@ -3,6 +3,7 @@ mod align;
 mod args;
 mod commands;
 mod contig;
+mod download;
 mod maf;
 #[cfg(feature = "mcp")]
 mod mcp;

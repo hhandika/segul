@@ -359,14 +359,8 @@ pub(super) fn build_sequence_request(
                 ("rettype".to_string(), rettype.to_string()),
                 ("retmode".to_string(), "text".to_string()),
                 ("id".to_string(), ids),
-                ("tool".to_string(), config.tool_name.clone()),
-                ("email".to_string(), config.contact_email.clone()),
             ];
-            if let Some(key) = config.ncbi_api_key.as_deref().map(str::trim)
-                && !key.is_empty()
-            {
-                form.push(("api_key".to_string(), key.to_string()));
-            }
+            form.extend(config.ncbi_identity());
             Ok(SequenceRequest {
                 url: base,
                 form: Some(form),

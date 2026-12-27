@@ -19,11 +19,13 @@ use super::align::trim::AlignTrimParser;
 use super::align::unalign::UnalignParser;
 use super::args::MainSubcommand;
 use super::args::align::{AlignmentSubcommand, PartitionSubcommand};
+use super::args::download::DownloadSubcommand;
 use super::args::genomics::{ContigSubcommand, MafSubcommand, SeqReadSubcommand};
 use super::args::sequence::SequenceSubcommand;
 use super::args::tree::TreeSubcommand;
 use super::args::view::ViewSubcommand;
 use super::contig::summarize::ContigCliParser;
+use super::download::DownloadParser;
 use super::maf::convert::MafConvertParser;
 use super::maf::summary::MafSummaryParser;
 use super::report::{ReportCliParser, RunCliParser};
@@ -50,6 +52,7 @@ pub(crate) fn match_cli_subcommand(subcommand: &MainSubcommand, ctx: &ReportCont
         MainSubcommand::Partition(subcommand) => match_partition_subcommand(subcommand, ctx),
         MainSubcommand::Sequence(subcommand) => match_sequence_subcommand(subcommand, ctx),
         MainSubcommand::Tree(subcommand) => match_tree_subcommand(subcommand, ctx),
+        MainSubcommand::Download(subcommand) => match_download_subcommand(subcommand),
         MainSubcommand::Run(args) => RunCliParser::new(args).run(ctx),
         MainSubcommand::Report(sub) => match sub {
             super::args::ReportSubcommand::Verify(args) => ReportCliParser::verify(args),
@@ -133,6 +136,14 @@ pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand) {
         ViewSubcommand::Maf(args) => MafViewParser::new(args).view(),
         ViewSubcommand::Summary(args) => SummaryViewParser::new(args).view(),
         ViewSubcommand::Tree(args) => TreeViewParser::new(args).view(),
+    };
+}
+
+fn match_download_subcommand(subcommand: &DownloadSubcommand) {
+    match subcommand {
+        DownloadSubcommand::Reads(args) => DownloadParser::reads(args).download(),
+        DownloadSubcommand::Assembly(args) => DownloadParser::assembly(args).download(),
+        DownloadSubcommand::Sequence(args) => DownloadParser::sequence(args).download(),
     };
 }
 

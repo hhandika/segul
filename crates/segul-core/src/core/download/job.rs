@@ -47,16 +47,26 @@ const SOURCE_COLUMNS: [&str; 8] = [
 ];
 
 #[derive(Debug, Clone)]
-struct Endpoints {
-    genbank_efetch: String,
-    ena_fasta_base: String,
-    ena_report_base: String,
+pub(super) struct Endpoints {
+    pub(super) genbank_efetch: String,
+    pub(super) genbank_esearch: String,
+    pub(super) genbank_esummary: String,
+    pub(super) ena_portal: String,
+    pub(super) ena_taxonomy: String,
+    pub(super) ena_fasta_base: String,
+    pub(super) ena_report_base: String,
 }
 
 impl Default for Endpoints {
     fn default() -> Self {
         Self {
             genbank_efetch: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/efetch.fcgi".to_string(),
+            genbank_esearch: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esearch.fcgi"
+                .to_string(),
+            genbank_esummary: "https://eutils.ncbi.nlm.nih.gov/entrez/eutils/esummary.fcgi"
+                .to_string(),
+            ena_portal: "https://www.ebi.ac.uk/ena/portal/api".to_string(),
+            ena_taxonomy: "https://www.ebi.ac.uk/ena/taxonomy/rest".to_string(),
             ena_fasta_base: "https://www.ebi.ac.uk/ena/browser/api/fasta".to_string(),
             ena_report_base: "https://ftp.ebi.ac.uk/pub/databases/ena/assembly".to_string(),
         }
@@ -98,10 +108,7 @@ impl DownloadJob {
         root: PathBuf,
         taken_names: HashSet<String>,
     ) -> Result<Self> {
-        let has_key = config
-            .ncbi_api_key
-            .as_deref()
-            .is_some_and(|k| !k.trim().is_empty());
+        let has_key = config.ncbi_key().is_some();
         let client = Arc::new(ArchiveClient::with_profile(has_key, config.concurrency)?);
         Ok(Self::with_client(
             client,
@@ -116,7 +123,7 @@ impl DownloadJob {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn with_client(
+    pub(super) fn with_client(
         client: Arc<ArchiveClient>,
         records: Vec<DownloadRecord>,
         options: DownloadOptions,
@@ -162,28 +169,8 @@ impl DownloadJob {
         outcome
     }
 
-    /// Finalizes `sources.tsv` and renames the staging folder into `root`.
+    /// Finalizes `sources.tsv` and moves the files to a dated folder in `root`.
     pub fn commit(&mut self) -> Result<CompletedDownload> {
-        let Some(staging) = self.staging.as_ref() else {
-            return Err(DownloadError("Nothing was downloaded.".to_string()).into());
-        };
-        if self.file_names.is_empty() {
-            return Err(DownloadError("Nothing was downloaded.".to_string()).into());
-        }
-        let sources_path = staging.join("sources.tsv");
-        {
-            let mut writer = BufWriter::new(File::create(&sources_path)?);
-            writeln!(writer, "{}", SOURCE_COLUMNS.join("\t"))?;
-            for row in &self.sources {
-                let clean: Vec<String> = row
-                    .iter()
-                    .map(|cell| WHITESPACE_RE.replace_all(cell, " ").into_owned())
-                    .collect();
-                writeln!(writer, "{}", clean.join("\t"))?;
-            }
-            writer.flush()?;
-        }
-
         let stamp = Utc::now().format("%Y%m%d-%H%M%S").to_string();
         let fallback = self
             .records
@@ -203,7 +190,37 @@ impl DownloadJob {
             target = self.root.join(format!("{label}-{stamp}-{idx}"));
             idx += 1;
         }
-        fs::rename(staging, &target)?;
+        self.commit_to(&target)
+    }
+
+    /// Finalizes `sources.tsv` and moves the files to `target`.
+    ///
+    /// `target` must be missing or empty, and on the same disk as `root`.
+    pub fn commit_to(&mut self, target: &Path) -> Result<CompletedDownload> {
+        let Some(staging) = self.staging.as_ref() else {
+            return Err(DownloadError("Nothing was downloaded.".to_string()).into());
+        };
+        if self.file_names.is_empty() {
+            return Err(DownloadError("Nothing was downloaded.".to_string()).into());
+        }
+        let sources_path = staging.join("sources.tsv");
+        {
+            let mut writer = BufWriter::new(File::create(&sources_path)?);
+            writeln!(writer, "{}", SOURCE_COLUMNS.join("\t"))?;
+            for row in &self.sources {
+                let clean: Vec<String> = row
+                    .iter()
+                    .map(|cell| WHITESPACE_RE.replace_all(cell, " ").into_owned())
+                    .collect();
+                writeln!(writer, "{}", clean.join("\t"))?;
+            }
+            writer.flush()?;
+        }
+        if target.is_dir() {
+            // Windows cannot rename over a folder. This fails if it has files.
+            fs::remove_dir(target)?;
+        }
+        fs::rename(staging, target)?;
         self.staging = None;
 
         let files = self.file_names.iter().map(|n| target.join(n)).collect();
@@ -469,7 +486,7 @@ fn known_bytes(pending: &[DownloadRecord]) -> u64 {
     pending.iter().filter_map(|r| r.estimated_bytes()).sum()
 }
 
-fn spawn_cancel_watcher(
+pub(super) fn spawn_cancel_watcher(
     reporter: Option<Arc<dyn DownloadProgressReporter>>,
     cancel: &CancelSignal,
 ) -> Option<tokio::task::JoinHandle<()>> {
@@ -485,6 +502,9 @@ fn spawn_cancel_watcher(
         }
     }))
 }
+
+#[cfg(test)]
+mod output_tests;
 
 #[cfg(test)]
 mod tests {

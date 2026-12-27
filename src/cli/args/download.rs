@@ -1,0 +1,101 @@
+use std::path::PathBuf;
+
+use clap::{Args, Subcommand, builder};
+
+#[derive(Subcommand)]
+pub(crate) enum DownloadSubcommand {
+    #[command(about = "Download FASTQ files from ENA", name = "reads")]
+    Reads(ReadDownloadArgs),
+    #[command(about = "Download genome assemblies", name = "assembly")]
+    Assembly(AssemblyDownloadArgs),
+    #[command(about = "Download sequences", name = "sequence")]
+    Sequence(SequenceDownloadArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct DownloadIOArgs {
+    #[arg(
+        value_name = "ACCESSION",
+        help = "Accessions to download",
+        required_unless_present = "input"
+    )]
+    pub(crate) accessions: Vec<String>,
+    #[arg(short, long, value_name = "FILE", help = "Text file with accessions")]
+    pub(crate) input: Option<PathBuf>,
+    #[arg(
+        short,
+        long,
+        value_name = "NUMBER",
+        help = "Maximum connections per server [default: the server's limit]",
+        value_parser = clap::value_parser!(u16).range(1..),
+    )]
+    pub(crate) connections: Option<u16>,
+    #[arg(long, help = "Force overwriting existing output files/directory")]
+    pub(crate) force: bool,
+}
+
+#[derive(Args)]
+#[command(after_help = "Runs, experiments, samples, and studies are accepted.")]
+pub(crate) struct ReadDownloadArgs {
+    #[command(flatten)]
+    pub(crate) io: DownloadIOArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Reads")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(after_help = API_KEY_HELP)]
+pub(crate) struct AssemblyDownloadArgs {
+    #[command(flatten)]
+    pub(crate) io: DownloadIOArgs,
+    #[command(flatten)]
+    pub(crate) source: DownloadSourceArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Assembly")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(after_help = API_KEY_HELP)]
+pub(crate) struct SequenceDownloadArgs {
+    #[command(flatten)]
+    pub(crate) io: DownloadIOArgs,
+    #[command(flatten)]
+    pub(crate) source: DownloadSourceArgs,
+    #[arg(
+        short = 't',
+        long = "type",
+        value_name = "TYPE",
+        help = "Sequences to download. ENA has no proteins",
+        default_value = "nucleotide",
+        value_parser = builder::PossibleValuesParser::new(["nucleotide", "coding", "protein"]),
+    )]
+    pub(crate) content: String,
+    #[arg(long, help = "Keep only coding sequences of this gene")]
+    pub(crate) gene: Option<String>,
+    #[arg(long, help = "Start coding sequences at the first complete codon")]
+    pub(crate) trim: bool,
+    #[arg(long, help = "Write a file per record")]
+    pub(crate) split: bool,
+    #[arg(
+        long,
+        help = "Sequence names",
+        default_value = "species",
+        value_parser = builder::PossibleValuesParser::new(["species", "accession"]),
+    )]
+    pub(crate) naming: String,
+    #[arg(short, long, help = "Output path", default_value = "Download-Sequence")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+pub(crate) struct DownloadSourceArgs {
+    #[arg(
+        long,
+        help = "Database to download from",
+        default_value = "genbank",
+        value_parser = builder::PossibleValuesParser::new(["genbank", "ena"]),
+    )]
+    pub(crate) source: String,
+}
+
+const API_KEY_HELP: &str = "Set NCBI_API_KEY to raise the GenBank request limit.";

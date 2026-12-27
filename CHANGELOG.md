@@ -17,6 +17,8 @@ New Features:
 - Support for combined summaries and plots in per-locus alignment summaries.
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Run SEGUL tasks from AI assistants.
+- Download reads, genome assemblies, and sequences from GenBank and ENA by accession with `segul download`.
+- Search GenBank and ENA, look up accessions, and suggest organism names.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Pages of composed figures that fit their panels.
 - Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
@@ -63,7 +65,7 @@ Bug Fixes:
 - Fix alignment splitting order and range checks for merged and strided partitions.
 - Stop with an error naming the file, instead of crashing, when an output file already exists, such as when rerunning into the same folder and prefix.
 - Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.
-- Stop with an error when alignment distance cannot save a per-locus matrix, instead of carrying on.
+- Stop with an error when alignment distance cannot save a per-locus matrix.
 - Exit with a normal error code instead of aborting when a file is malformed.
 
 ## v0.25.0 - 2026-11-09

@@ -7,6 +7,7 @@ use clap::Parser;
 use clap::Subcommand;
 use clap::builder;
 use clap::builder::TypedValueParser as _;
+use download::DownloadSubcommand;
 use genomics::ContigSubcommand;
 use genomics::MafSubcommand;
 use genomics::SeqReadSubcommand;
@@ -24,6 +25,7 @@ use crate::helper::logger;
 use clap::{crate_authors, crate_description, crate_name, crate_version};
 
 pub(crate) mod align;
+pub(crate) mod download;
 pub(crate) mod genomics;
 #[cfg(feature = "mcp")]
 pub(crate) mod mcp;
@@ -81,6 +83,12 @@ pub(crate) enum MainSubcommand {
     Sequence(SequenceSubcommand),
     #[command(subcommand, about = "Phylogenetic tree analyses", name = "tree")]
     Tree(TreeSubcommand),
+    #[command(
+        subcommand,
+        about = "Download data from GenBank and ENA",
+        name = "download"
+    )]
+    Download(DownloadSubcommand),
     #[command(about = "Rerun a report.json or segul-workflow.json", name = "run")]
     Run(RunArgs),
     #[command(
