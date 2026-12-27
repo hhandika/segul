@@ -64,6 +64,7 @@ Bug Fixes:
 - Stop with an error naming the file, instead of crashing, when an output file already exists, such as when rerunning into the same folder and prefix.
 - Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.
 - Stop with an error when alignment distance cannot save a per-locus matrix, instead of carrying on.
+- Exit with a normal error code instead of aborting when a file is malformed.
 
 ## v0.25.0 - 2026-11-09
 

@@ -236,4 +236,27 @@ fn test_cli_workflow_new_inputs_and_batch() {
     );
     let summary = fs::read_to_string(batch_out.join("batch-summary.csv")).unwrap();
     assert_eq!(summary.lines().count(), 3);
+
+    // A malformed sample fails without stopping the ones after it.
+    let malformed = samples.join("s1_malformed");
+    fs::create_dir_all(&malformed).unwrap();
+    fs::write(
+        malformed.join("gene_1.nex"),
+        "#NEXUS\nbegin data;\ndimensions ntax=x nchar=4;\nmatrix\nA ACGT\n;\nend;\n",
+    )
+    .unwrap();
+    let batch_out = tmp.path().join("batch_malformed");
+    utils::segul(tmp.path())
+        .args(["run"])
+        .arg(&wf_file)
+        .arg("--batch")
+        .arg(&samples)
+        .arg("-o")
+        .arg(&batch_out)
+        .assert()
+        .failure();
+    let summary = fs::read_to_string(batch_out.join("batch-summary.csv")).unwrap();
+    assert!(summary.contains("\ns1,done,"));
+    assert!(summary.contains("\ns1_malformed,failed,"));
+    assert!(summary.contains("\ns2,done,"));
 }

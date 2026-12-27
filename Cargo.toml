@@ -139,10 +139,11 @@ tempfile.workspace = true
 [profile.dev]
 debug = "line-tables-only"
 
+# Do not set `panic = "abort"`. Batch runs, the alignment viewer, and GPU setup
+# catch panics to carry on or to report an error.
 [profile.release]
 debug = false
 lto = "fat"
-panic = "abort"
 
 [lints]
 workspace = true
