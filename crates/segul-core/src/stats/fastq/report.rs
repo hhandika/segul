@@ -9,10 +9,11 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use super::accumulate::{
-    ADAPTERS, BASE_A, BASE_C, BASE_G, BASE_N, BASE_OTHER, BASE_T, EE_BOUNDS, ERROR_PROB, GC_WEIGHT,
-    LENGTH_QUALITY_BOUNDS, LIBRARY_ADAPTERS, LOW_QSCORE, MAX_QSCORE, POLY_G, PositionCounts,
-    QSCORE_BINS, RELATIVE_POSITION_BINS, ReadAccumulator, bin_range, from_fixed,
+    BASE_A, BASE_C, BASE_G, BASE_N, BASE_OTHER, BASE_T, EE_BOUNDS, ERROR_PROB, GC_WEIGHT,
+    LENGTH_QUALITY_BOUNDS, LOW_QSCORE, MAX_QSCORE, PositionCounts, QSCORE_BINS,
+    RELATIVE_POSITION_BINS, ReadAccumulator, bin_range, from_fixed,
 };
+use super::adapters::{AdapterKind, ReadReferences, SequenceMatch};
 pub use super::cohort::{CohortOutlier, CohortSummary, PairedReadSummary};
 use super::cohort::{pair_samples, summarize_cohort};
 use super::qc::QcProfile;
@@ -453,8 +454,11 @@ pub struct OverrepresentedSequence {
     /// Share of all reads, in percent.
     pub percent: f64,
     pub max_error_pct: f64,
-    /// Adapter found in the sequence, or "No hit".
+    /// Known sequence it matches, or "No hit".
     pub source: String,
+    /// How it matches `source`. Missing when only an adapter start was found.
+    #[serde(default)]
+    pub matched: Option<SequenceMatch>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -462,6 +466,7 @@ pub struct AdapterContent {
     pub name: String,
     pub sequence: String,
     /// Share of reads with the adapter starting at or before each position, in percent.
+    /// Empty when no read has it.
     pub cumulative_pct: Vec<f64>,
 }
 
@@ -473,6 +478,7 @@ impl SampleReadReport {
         path: &Path,
         acc: &ReadAccumulator,
         duplicates: Option<&DuplicationSketch>,
+        references: &ReadReferences,
     ) -> Self {
         let complete = duplicates.is_some();
         let file_name = path
@@ -492,13 +498,13 @@ impl SampleReadReport {
             .collect();
         let (gc_theoretical, gc_stdev) = normal_curve(&acc.gc, GC_WEIGHT);
         let adapters = if complete {
-            adapter_content(acc)
+            adapter_content(acc, references)
         } else {
             Vec::new()
         };
         let duplication = duplicates.map(|sketch| duplication(acc, sketch));
         let overrepresented = if complete {
-            overrepresented(acc)
+            overrepresented(acc, references)
         } else {
             Vec::new()
         };
@@ -517,7 +523,13 @@ impl SampleReadReport {
             let reads = acc.reads.max(1) as f64;
             metrics.duplicate_pct_est = duplication.as_ref().map(|d| d.duplicate_pct);
             metrics.adapter_reads_pct = Some(100.0 * acc.adapter_reads as f64 / reads);
-            let poly_g: u64 = acc.adapters[POLY_G].iter().sum();
+            let poly_g: u64 = references
+                .adapters
+                .iter()
+                .zip(&acc.adapters)
+                .filter(|(adapter, _)| adapter.kind == AdapterKind::PolyG)
+                .flat_map(|(_, starts)| starts)
+                .sum();
             metrics.poly_g_reads_pct = Some(100.0 * poly_g as f64 / reads);
             metrics.overrepresented_count = Some(overrepresented.len() as u64);
             metrics.qscore_tail_drop = qscore_tail_drop(&acc.relative_positions);
@@ -926,23 +938,28 @@ fn head_bias_bp(positions: &[PositionSummary]) -> u64 {
     last_biased
 }
 
-fn adapter_content(acc: &ReadAccumulator) -> Vec<AdapterContent> {
+fn adapter_content(acc: &ReadAccumulator, references: &ReadReferences) -> Vec<AdapterContent> {
     let reads = acc.reads.max(1) as f64;
-    ADAPTERS
+    references
+        .adapters
         .iter()
         .zip(&acc.adapters)
-        .map(|((name, sequence), starts)| {
+        .map(|(adapter, starts)| {
             let mut total = 0;
-            let cumulative_pct = starts
-                .iter()
-                .map(|count| {
-                    total += count;
-                    100.0 * total as f64 / reads
-                })
-                .collect();
+            let cumulative_pct = if starts.iter().all(|count| *count == 0) {
+                Vec::new()
+            } else {
+                starts
+                    .iter()
+                    .map(|count| {
+                        total += count;
+                        100.0 * total as f64 / reads
+                    })
+                    .collect()
+            };
             AdapterContent {
-                name: name.to_string(),
-                sequence: sequence.to_string(),
+                name: adapter.name.clone(),
+                sequence: adapter.sequence.clone(),
                 cumulative_pct,
             }
         })
@@ -989,7 +1006,10 @@ fn duplication(acc: &ReadAccumulator, sketch: &DuplicationSketch) -> Duplication
     }
 }
 
-fn overrepresented(acc: &ReadAccumulator) -> Vec<OverrepresentedSequence> {
+fn overrepresented(
+    acc: &ReadAccumulator,
+    references: &ReadReferences,
+) -> Vec<OverrepresentedSequence> {
     let hitters = &acc.heavy_hitters;
     let reads = hitters.reads() as f64;
     let error = hitters.max_error();
@@ -1004,22 +1024,18 @@ fn overrepresented(acc: &ReadAccumulator) -> Vec<OverrepresentedSequence> {
     found
         .into_iter()
         .take(MAX_OVERREPRESENTED)
-        .map(|(seq, count)| OverrepresentedSequence {
-            sequence: String::from_utf8_lossy(seq).to_string(),
-            count,
-            percent: 100.0 * count as f64 / reads,
-            max_error_pct: 100.0 * error as f64 / reads,
-            source: adapter_source(seq),
+        .map(|(seq, count)| {
+            let (source, matched) = references.identify(seq);
+            OverrepresentedSequence {
+                sequence: String::from_utf8_lossy(seq).to_string(),
+                count,
+                percent: 100.0 * count as f64 / reads,
+                max_error_pct: 100.0 * error as f64 / reads,
+                source,
+                matched,
+            }
         })
         .collect()
-}
-
-fn adapter_source(sequence: &[u8]) -> String {
-    ADAPTERS[..LIBRARY_ADAPTERS]
-        .iter()
-        .find(|(_, adapter)| memchr::memmem::find(sequence, adapter.as_bytes()).is_some())
-        .map(|(name, _)| name.to_string())
-        .unwrap_or_else(|| String::from("No hit"))
 }
 
 /// Normal curve fitted to the GC histogram, scaled to the same number of reads,

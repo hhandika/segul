@@ -22,6 +22,8 @@ pub mod text;
 #[cfg(feature = "tree")]
 pub mod tree;
 
+#[cfg(any(feature = "align", feature = "read"))]
+use std::borrow::Cow;
 use std::fs::{self, File, OpenOptions};
 use std::io::BufWriter;
 use std::path::Path;
@@ -29,6 +31,16 @@ use std::path::Path;
 use anyhow::{Context, Result, bail};
 #[cfg(feature = "read")]
 use zip::ZipWriter;
+
+/// Quote a name that would otherwise break its CSV row.
+#[cfg(any(feature = "align", feature = "read"))]
+fn csv_field(text: &str) -> Cow<'_, str> {
+    if text.contains([',', '"', '\n', '\r']) {
+        Cow::Owned(format!("\"{}\"", text.replace('"', "\"\"")))
+    } else {
+        Cow::Borrowed(text)
+    }
+}
 
 trait FileWriter {
     /// Create `path` for writing. Existing files are never replaced, so a

@@ -46,9 +46,15 @@ impl<'a> ReadSummaryCliParser<'a> {
         )
         .with_phred(self.args.phred)
         .with_dup_sketch_size(self.args.dup_size)
+        .with_adapters(self.args.adapters.clone())
+        .with_contaminants(self.args.contaminants.clone())
         .with_qc_profile(self.args.qc_profile)
         .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()))
-        .summarize();
+        .try_summarize()
+        .unwrap_or_else(|error| {
+            log::error!("Failed summarizing reads: {error:#}");
+            std::process::exit(1);
+        });
         let plots = self.write_plots(&self.args.plot, &self.args.output, prefix, |writer| {
             plot_read_summary(&outputs, writer)
         });

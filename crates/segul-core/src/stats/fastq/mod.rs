@@ -7,6 +7,7 @@
 //! Plain, gzip, and BGZF files are detected from their first bytes.
 //! BGZF files are also decompressed in parallel.
 mod accumulate;
+pub mod adapters;
 mod chunk;
 pub mod cohort;
 mod header;
@@ -30,6 +31,7 @@ use crate::stats::qscores::ReadQScore;
 use crate::stats::read::{ReadRecord, ReadSummary};
 
 use accumulate::{ReadAccumulator, detect_offset};
+use adapters::ReadReferences;
 use chunk::{ChunkReader, chunk_size_for, open_fastq, recycle};
 use report::{ReadMetrics, SampleReadReport};
 pub use sketch::DEFAULT_DUP_SKETCH_SIZE;
@@ -49,6 +51,8 @@ pub struct FastqAnalyzer<'a> {
     threads: usize,
     /// Distinct sequences kept to estimate duplication. Zero keeps all.
     dup_sketch_size: usize,
+    /// Adapters and contaminants searched when `complete`.
+    references: &'a ReadReferences,
     chunk_size: usize,
     /// Checked before each block, so a cancelled run stops mid-file.
     progress: Option<&'a dyn ProgressReporter>,
@@ -62,6 +66,7 @@ impl<'a> FastqAnalyzer<'a> {
             complete,
             threads,
             dup_sketch_size: DEFAULT_DUP_SKETCH_SIZE,
+            references: ReadReferences::builtin(),
             chunk_size: chunk_size_for(threads),
             progress: None,
         }
@@ -81,6 +86,12 @@ impl<'a> FastqAnalyzer<'a> {
         self
     }
 
+    /// Search these adapters and contaminants instead of only the default ones.
+    pub fn with_references(mut self, references: &'a ReadReferences) -> Self {
+        self.references = references;
+        self
+    }
+
     /// Read the file once and return its statistics.
     pub fn analyze(&self) -> Result<SampleReadReport> {
         let duplicates = self
@@ -93,14 +104,20 @@ impl<'a> FastqAnalyzer<'a> {
             self.path,
             &acc,
             duplicates.as_ref(),
+            self.references,
         ))
     }
 
     fn accumulate(&self, duplicates: Option<&DuplicationSketch>) -> Result<ReadAccumulator> {
         let reader = open_fastq(self.path, self.threads)?;
         let mut chunks = ChunkReader::new(reader, self.chunk_size);
+        let adapters = &self.references.adapters;
         let Some(first) = chunks.next_chunk(Vec::with_capacity(self.chunk_size))? else {
-            return Ok(ReadAccumulator::new(self.complete, self.default_offset()));
+            return Ok(ReadAccumulator::new(
+                self.complete,
+                self.default_offset(),
+                adapters.len(),
+            ));
         };
         let offset = match self.phred {
             PhredOffset::Auto => detect_offset(&first.data),
@@ -124,16 +141,16 @@ impl<'a> FastqAnalyzer<'a> {
                 .into_iter()
                 .par_bridge()
                 .try_fold(
-                    || ReadAccumulator::new(complete, offset),
+                    || ReadAccumulator::new(complete, offset, adapters.len()),
                     |mut acc, chunk| {
                         progress::check_cancelled(reporter)?;
-                        acc.add_chunk(&chunk.data, chunk.first_read, duplicates)?;
+                        acc.add_chunk(&chunk.data, chunk.first_read, duplicates, adapters)?;
                         recycle(&recycle_sender, chunk.data);
                         Ok::<_, anyhow::Error>(acc)
                     },
                 )
                 .try_reduce(
-                    || ReadAccumulator::new(complete, offset),
+                    || ReadAccumulator::new(complete, offset, adapters.len()),
                     |a, b| Ok(a.merge(b)),
                 );
             let read_result = reader

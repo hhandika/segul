@@ -7,6 +7,7 @@ use ratatui::symbols::Marker;
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Axis, Block, BorderType, Chart, Dataset, GraphType, Paragraph, Wrap};
 use segul_core::stats::fastq::qc::{overall_status, pair_qc_checks};
+use segul_core::stats::fastq::report::OverrepresentedSequence;
 
 use super::super::super::ui::{accent, bar, truncate};
 use super::super::app::{App, SpreadView, Tab, keep_visible};
@@ -863,7 +864,7 @@ pub(super) fn render_sequences(frame: &mut Frame, area: Rect, app: &mut App) {
                 seq.sequence.clone(),
                 thousands(seq.count as i128),
                 percent,
-                seq.source.clone(),
+                sequence_source(seq),
             ];
             let mut spans = vec![];
             for (c, text) in texts.into_iter().enumerate() {
@@ -881,6 +882,23 @@ pub(super) fn render_sequences(frame: &mut Frame, area: Rect, app: &mut App) {
         })
         .collect();
     frame.render_widget(Paragraph::new(lines), body);
+}
+
+/// The source of a sequence with how it matches, such as
+/// "Nextera (reverse, 32 bp)".
+fn sequence_source(seq: &OverrepresentedSequence) -> String {
+    let Some(matched) = &seq.matched else {
+        return seq.source.clone();
+    };
+    let mismatches = match matched.mismatches {
+        0 => String::new(),
+        1 => String::from(", 1 mismatch"),
+        n => format!(", {n} mismatches"),
+    };
+    format!(
+        "{} ({}, {} bp{})",
+        seq.source, matched.strand, matched.overlap, mismatches
+    )
 }
 
 /// A line of a chart, named in the legend or not.
@@ -1010,5 +1028,32 @@ pub(super) fn position_points(
     Points {
         x: positions.iter().map(|p| p.start as f64).collect(),
         y: positions.iter().map(value).collect(),
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use super::*;
+
+    use segul_core::stats::fastq::adapters::{MatchStrand, SequenceMatch};
+
+    #[test]
+    fn test_sequence_source() {
+        let mut seq = OverrepresentedSequence {
+            sequence: String::from("ACGT"),
+            count: 2,
+            percent: 1.0,
+            max_error_pct: 0.0,
+            source: String::from("Primer"),
+            matched: None,
+        };
+        assert_eq!(sequence_source(&seq), "Primer");
+        seq.matched = Some(SequenceMatch {
+            name: String::from("Primer"),
+            strand: MatchStrand::Reverse,
+            overlap: 32,
+            mismatches: 1,
+        });
+        assert_eq!(sequence_source(&seq), "Primer (reverse, 32 bp, 1 mismatch)");
     }
 }

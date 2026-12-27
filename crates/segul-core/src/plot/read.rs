@@ -543,8 +543,14 @@ fn adapter_content(sample: &SampleReadReport) -> Result<PlotSpec> {
     spec.series = sample
         .adapters
         .iter()
+        .filter(|a| a.cumulative_pct.iter().any(|pct| *pct > 0.0))
         .map(|a| Series::xy(&a.name, positions.clone(), a.cumulative_pct.clone()))
         .collect();
+    if spec.series.is_empty() {
+        let zeros = vec![0.0; positions.len()];
+        spec.series
+            .push(Series::xy("No adapters found", positions, zeros));
+    }
     Ok(spec)
 }
 
@@ -852,6 +858,28 @@ mod test {
                 .validate()
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn test_adapter_chart_skips_missing() {
+        let mut sample = ReadReport::from_path(Path::new(REPORT))
+            .unwrap()
+            .samples
+            .into_iter()
+            .find(|s| s.sample == "read_1")
+            .unwrap();
+        let positions = sample.positions.len();
+        for adapter in &mut sample.adapters {
+            adapter.cumulative_pct.clear();
+        }
+        let spec = adapter_content(&sample).unwrap();
+        spec.validate().unwrap();
+        assert_eq!(spec.series.len(), 1);
+        assert_eq!(spec.series[0].name, "No adapters found");
+        sample.adapters[1].cumulative_pct = vec![25.0; positions];
+        let spec = adapter_content(&sample).unwrap();
+        assert_eq!(spec.series.len(), 1);
+        assert_eq!(spec.series[0].name, "Nextera");
     }
 
     #[test]

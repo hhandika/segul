@@ -1,5 +1,4 @@
 //! Summary writer for alignment files
-use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::io::Write;
@@ -17,22 +16,13 @@ use crate::stats::sequence::{
     CharMatrix, CharStats, CharSummary, Completeness, SiteSummary, Sites, Taxa, count_ambiguous,
     proportion,
 };
-use crate::writer::FileWriter;
+use crate::writer::{FileWriter, csv_field};
 
 /// `<prefix>_<name>.<extension>` in `dir`, or without the prefix.
 fn output_path(dir: &Path, prefix: Option<&str>, name: &str, extension: &str) -> PathBuf {
     match prefix.filter(|prefix| !prefix.is_empty()) {
         Some(prefix) => files::path_from_stem(dir, &format!("{}_{}", prefix, name), extension),
         None => files::path_from_stem(dir, name, extension),
-    }
-}
-
-/// Quote a name that would otherwise break its CSV row.
-fn csv_field(text: &str) -> Cow<'_, str> {
-    if text.contains([',', '"', '\n', '\r']) {
-        Cow::Owned(format!("\"{}\"", text.replace('"', "\"\"")))
-    } else {
-        Cow::Borrowed(text)
     }
 }
 

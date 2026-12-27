@@ -69,6 +69,20 @@ pub(crate) struct SeqReadSummaryArgs {
     )]
     pub(crate) dup_size: usize,
     #[arg(
+        long = "adapters",
+        value_name = "FASTA",
+        help = "FASTA file of adapters to search besides the default ones. \
+            Reads are matched to their first 12 bases. Needs complete mode"
+    )]
+    pub(crate) adapters: Option<PathBuf>,
+    #[arg(
+        long = "contaminants",
+        value_name = "FASTA",
+        help = "FASTA file of sequences that name overrepresented sequences. \
+            Needs complete mode"
+    )]
+    pub(crate) contaminants: Option<PathBuf>,
+    #[arg(
         long = "qc-profile",
         help = "Quality-check profile for pass/warn/fail thresholds",
         default_value_t = QcProfile::Auto,
