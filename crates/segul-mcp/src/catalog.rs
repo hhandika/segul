@@ -220,6 +220,7 @@ fn auxiliary_roles_of(kind: TaskKind) -> &'static [&'static str] {
         TaskKind::AlignDistance => &["group_map"],
         TaskKind::AlignSplit => &["partition"],
         TaskKind::MafConvert => &["bed"],
+        TaskKind::ReadSummary => &["adapters", "contaminants"],
         TaskKind::SequenceAdd => &["destination"],
         TaskKind::SequenceExtract | TaskKind::SequenceRemove => &["id_file"],
         TaskKind::SequenceRename | TaskKind::TreeRename => &["rename_map"],
@@ -400,7 +401,7 @@ fn schema_of(kind: TaskKind) -> Value {
                 "mode": enum_str(&["minimal", "basic", "complete"]),
                 "phred": enum_str(&["auto", "33", "64"]),
                 "dup_sketch_size": { "type": "integer", "default": 100000 },
-                "qc_profile": enum_str(&["auto", "illumina", "ont", "pacbio", "generic"]),
+                "qc_profile": enum_str(&["auto", "short-wgs", "amplicon", "long-ont", "long-hifi"]),
                 "prefix": opt_str()
             }
         }),

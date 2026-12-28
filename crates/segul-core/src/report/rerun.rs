@@ -515,6 +515,8 @@ pub fn execute_task(
             )
             .with_phred(phred)
             .with_dup_sketch_size(p.dup_sketch_size)
+            .with_adapters(aux_path(auxiliary, "adapters").map(Path::to_path_buf))
+            .with_contaminants(aux_path(auxiliary, "contaminants").map(Path::to_path_buf))
             .with_qc_profile(qc_profile)
             .with_report_context(ctx.clone())
             .try_summarize()?;

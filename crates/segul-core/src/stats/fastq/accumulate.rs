@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 use std::sync::LazyLock;
 
 use anyhow::{Result, bail};
-use memchr::memmem::Finder;
 
+use super::adapters::{AdapterKind, AdapterSet};
 use super::header::HeaderAccumulator;
 use super::parse::RecordParser;
 use super::sketch::{DuplicationSketch, HEAVY_HITTERS, HeavyHitters};
@@ -118,25 +118,6 @@ const fn build_base_index() -> [u8; 256] {
     table[b'n' as usize] = BASE_N as u8;
     table
 }
-
-/// Adapters and artifacts searched in Complete mode, as (name, sequence).
-pub(crate) const ADAPTERS: [(&str, &str); 5] = [
-    ("Illumina Universal", "AGATCGGAAGAG"),
-    ("Nextera", "CTGTCTCTTATA"),
-    ("Illumina Small RNA", "TGGAATTCTCGG"),
-    ("PolyA", "AAAAAAAAAAAA"),
-    ("PolyG", "GGGGGGGGGGGG"),
-];
-/// Adapters counted as library adapters, not homopolymer artifacts.
-pub(crate) const LIBRARY_ADAPTERS: usize = 3;
-pub(crate) const POLY_G: usize = 4;
-
-static ADAPTER_FINDERS: LazyLock<Vec<Finder<'static>>> = LazyLock::new(|| {
-    ADAPTERS
-        .iter()
-        .map(|(_, seq)| Finder::new(seq.as_bytes()).into_owned())
-        .collect()
-});
 
 /// Convert a non-negative floating-point value to fixed-point units for exact merges.
 fn to_fixed(value: f64) -> u128 {
@@ -508,8 +489,9 @@ pub(crate) struct ReadAccumulator {
 
 impl ReadAccumulator {
     /// `complete` adds per-position, relative-position, length-quality,
-    /// adapter, and overrepresented counts.
-    pub(crate) fn new(complete: bool, offset: u8) -> Self {
+    /// adapter, and overrepresented counts. `adapter_count` is the number of
+    /// adapters later given to [`Self::add_chunk`].
+    pub(crate) fn new(complete: bool, offset: u8, adapter_count: usize) -> Self {
         let relative_positions = if complete {
             vec![PositionCounts::new(); RELATIVE_POSITION_BINS]
         } else {
@@ -552,7 +534,7 @@ impl ReadAccumulator {
             positions: Vec::new(),
             relative_positions,
             length_quality,
-            adapters: vec![Vec::new(); ADAPTERS.len()],
+            adapters: vec![Vec::new(); adapter_count],
             adapter_reads: 0,
             heavy_hitters: HeavyHitters::new(HEAVY_HITTERS),
             invalid_quality: false,
@@ -571,11 +553,12 @@ impl ReadAccumulator {
         data: &[u8],
         first_read: u64,
         duplicates: Option<&DuplicationSketch>,
+        adapters: &AdapterSet,
     ) -> Result<()> {
         for record in RecordParser::new(data, first_read) {
             let record = record?;
             self.header.add(record.header);
-            self.add_record(record.sequence, record.quality);
+            self.add_record(record.sequence, record.quality, adapters);
             if let Some(sketch) = duplicates
                 && !record.sequence.is_empty()
             {
@@ -592,7 +575,7 @@ impl ReadAccumulator {
         Ok(())
     }
 
-    fn add_record(&mut self, sequence: &[u8], quality: &[u8]) {
+    fn add_record(&mut self, sequence: &[u8], quality: &[u8], adapters: &AdapterSet) {
         let len = sequence.len();
         self.reads += 1;
         self.lengths.add(len);
@@ -664,7 +647,7 @@ impl ReadAccumulator {
             lq.base_quality_sum += scan.quality_sum;
             lq.expected_errors_sum += ee_fixed;
             lq.read_qualities[rounded_q] += 1;
-            self.find_adapters(sequence);
+            self.find_adapters(sequence, adapters);
             self.heavy_hitters.add(sequence);
         }
     }
@@ -726,16 +709,15 @@ impl ReadAccumulator {
         scan
     }
 
-    fn find_adapters(&mut self, sequence: &[u8]) {
+    fn find_adapters(&mut self, sequence: &[u8], adapters: &AdapterSet) {
         let mut has_adapter = false;
-        ADAPTER_FINDERS
+        adapters
             .iter()
             .zip(self.adapters.iter_mut())
-            .enumerate()
-            .for_each(|(i, (finder, starts))| {
-                if let Some(pos) = finder.find(sequence) {
+            .for_each(|(adapter, starts)| {
+                if let Some(pos) = adapter.find(sequence) {
                     starts[position_bin(pos)] += 1;
-                    has_adapter |= i < LIBRARY_ADAPTERS;
+                    has_adapter |= adapter.kind == AdapterKind::Library;
                 }
             });
         self.adapter_reads += u64::from(has_adapter);
@@ -864,11 +846,21 @@ fn add_arrays(target: &mut [u64], values: &[u64]) {
 mod test {
     use super::*;
 
+    use crate::stats::fastq::adapters::ReadReferences;
+
     const RECORDS: &[u8] = b"@r1\nACGTN\n+\nII5#!\n@r2\nGGCCA\n+\nIIIII\n@r3\nGGCCA\n+\nIIIII\n";
 
+    fn builtin() -> &'static AdapterSet {
+        &ReadReferences::builtin().adapters
+    }
+
+    fn new_accumulator(complete: bool, offset: u8) -> ReadAccumulator {
+        ReadAccumulator::new(complete, offset, builtin().len())
+    }
+
     fn accumulate(data: &[u8], complete: bool) -> ReadAccumulator {
-        let mut acc = ReadAccumulator::new(complete, 33);
-        acc.add_chunk(data, 0, None).unwrap();
+        let mut acc = new_accumulator(complete, 33);
+        acc.add_chunk(data, 0, None, builtin()).unwrap();
         acc.finish();
         acc
     }
@@ -919,10 +911,13 @@ mod test {
         let whole = accumulate(RECORDS, true);
         // Start of the second record.
         let second = 1 + RECORDS[1..].iter().position(|b| *b == b'@').unwrap();
-        let mut first = ReadAccumulator::new(true, 33);
-        first.add_chunk(&RECORDS[..second], 0, None).unwrap();
-        let mut rest = ReadAccumulator::new(true, 33);
-        rest.add_chunk(&RECORDS[second..], 1, None).unwrap();
+        let mut first = new_accumulator(true, 33);
+        first
+            .add_chunk(&RECORDS[..second], 0, None, builtin())
+            .unwrap();
+        let mut rest = new_accumulator(true, 33);
+        rest.add_chunk(&RECORDS[second..], 1, None, builtin())
+            .unwrap();
         let mut merged = first.merge(rest);
         merged.finish();
         assert_eq!(merged, whole);
@@ -974,6 +969,29 @@ mod test {
     }
 
     #[test]
+    fn test_custom_adapters_merge() {
+        let mut file = tempfile::NamedTempFile::new().unwrap();
+        std::io::Write::write_all(&mut file, b">Kit\nACGTTGCAAGCTTGACC\n").unwrap();
+        let refs = ReadReferences::from_paths(Some(file.path()), None).unwrap();
+        let adapters = &refs.adapters;
+        // r1 has the custom and a built-in adapter, r2 only the custom one.
+        let r1 = b"@r1\nTTACGTTGCAAGCTAGATCGGAAGAG\n+\nIIIIIIIIIIIIIIIIIIIIIIIIII\n";
+        let r2 = b"@r2\nACGTTGCAAGCT\n+\nIIIIIIIIIIII\n";
+        let count = |data: &[u8], first| {
+            let mut acc = ReadAccumulator::new(true, 33, adapters.len());
+            acc.add_chunk(data, first, None, adapters).unwrap();
+            acc
+        };
+        let whole = count(&[&r1[..], &r2[..]].concat(), 0);
+        assert_eq!(whole.adapters.len(), 6);
+        assert_eq!((whole.adapters[5][0], whole.adapters[5][2]), (1, 1));
+        assert_eq!(whole.adapters[0][14], 1);
+        // A read with two adapters counts once.
+        assert_eq!(whole.adapter_reads, 2);
+        assert_eq!(count(r1, 0).merge(count(r2, 1)), whole);
+    }
+
+    #[test]
     fn test_long_read_bins() {
         assert_eq!(position_bin(999), 999);
         assert_eq!(position_bin(1_000), 1_000);
@@ -981,8 +999,8 @@ mod test {
         assert_eq!(bin_range(1_001), (2_001, 3_000));
         let seq = vec![b'A'; 2_500];
         let qual = vec![b'I'; 2_500];
-        let mut acc = ReadAccumulator::new(true, 33);
-        acc.add_record(&seq, &qual);
+        let mut acc = new_accumulator(true, 33);
+        acc.add_record(&seq, &qual, builtin());
         assert_eq!(acc.positions.len(), 1_002);
         assert_eq!(acc.positions[1_001].bases[BASE_A], 500);
         assert_eq!(acc.length_quality[length_quality_bin(2_500)].reads, 1);
@@ -997,7 +1015,10 @@ mod test {
 
     #[test]
     fn test_invalid_quality() {
-        let mut acc = ReadAccumulator::new(false, 64);
-        assert!(acc.add_chunk(b"@r1\nACGT\n+\nII!I\n", 0, None).is_err());
+        let mut acc = new_accumulator(false, 64);
+        assert!(
+            acc.add_chunk(b"@r1\nACGT\n+\nII!I\n", 0, None, builtin())
+                .is_err()
+        );
     }
 }

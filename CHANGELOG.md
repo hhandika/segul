@@ -13,6 +13,8 @@ New Features:
 - Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
 - Reports for every task that record how to rerun it, with optional file checksums, reruns from a report, batch runs, and ready-to-use Methods text.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
+- Custom adapter and contaminant lists in read summaries.
+- Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.
 - Contig summary JSON reports and expanded CSV statistics.
 - Support for combined summaries and plots in per-locus alignment summaries.
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.

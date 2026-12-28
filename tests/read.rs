@@ -4,6 +4,9 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use segul_core::report::RunReport;
+use segul_core::report::rerun::{RerunOptions, rerun_report};
+use segul_core::stats::fastq::adapters::MatchStrand;
 use segul_core::stats::fastq::qc::QcProfile;
 use segul_core::stats::fastq::report::ReadReport;
 
@@ -160,5 +163,82 @@ fn test_read_summary_dup_size() {
                 .iter()
                 .all(|s| s.duplication.as_ref().is_some_and(|d| d.exact == exact))
         );
+    }
+}
+
+fn list(name: &str) -> PathBuf {
+    fixture(QC_DIR).join(name)
+}
+
+fn zip_text(path: &Path, entry: &str) -> String {
+    let mut archive = zip::ZipArchive::new(fs::File::open(path).unwrap()).unwrap();
+    std::io::read_to_string(archive.by_name(entry).unwrap()).unwrap()
+}
+
+#[test]
+fn test_read_summary_custom_lists() {
+    initiate_raw_cmd!(cmd, tmp_dir, QC_DIR);
+    cmd.arg("--adapters")
+        .arg(list("adapters.fasta"))
+        .arg("--contaminants")
+        .arg(list("contaminants.fasta"))
+        .args(["--checksum", "inputs", "--plot"])
+        .assert()
+        .success();
+    let output = tmp_dir.path().join(OUTPUT);
+    let report_path = output.join("report.json");
+    let report = RunReport::from_path(&report_path).unwrap();
+    let auxiliary = &report.inputs.auxiliary;
+    let roles: Vec<&str> = auxiliary.iter().map(|a| a.role.as_str()).collect();
+    assert_eq!(roles, ["adapters", "contaminants"]);
+    assert!(auxiliary.iter().all(|a| a.sha256.is_some()));
+
+    let reads = ReadReport::from_path(&report_path).unwrap();
+    let sample = &reads.samples[0];
+    let custom = sample.adapters.last().unwrap();
+    assert_eq!(custom.name, "Custom kit, read 1");
+    assert_eq!(custom.cumulative_pct.last(), Some(&50.0));
+    assert!(sample.adapters[1].cumulative_pct.is_empty());
+    let matched = sample.overrepresented[0].matched.as_ref().unwrap();
+    assert_eq!(matched.name, "Test primer");
+    assert_eq!(matched.strand, MatchStrand::Reverse);
+    assert_eq!((matched.overlap, matched.mismatches), (24, 0));
+
+    let zip = output.join("read-dist-summary.zip");
+    let sequences = zip_text(&zip, "qc_adapter/overrepresented.csv");
+    assert!(sequences.starts_with("sequence,count,percent,source,strand,overlap,mismatches"));
+    assert!(sequences.contains("Test primer,reverse,24,0"));
+    let adapters = zip_text(&zip, "qc_adapter/adapters.csv");
+    assert!(adapters.starts_with(
+        "index,end_index,Illumina Universal,Nextera,Illumina Small RNA,PolyA,PolyG,\
+        \"Custom kit, read 1\""
+    ));
+
+    // The lists are found again from the report.
+    let rerun = tmp_dir.path().join("rerun");
+    let options = RerunOptions {
+        output_dir: Some(rerun.clone()),
+        ..Default::default()
+    };
+    rerun_report(&report_path, &options).unwrap();
+    let repeated = ReadReport::from_path(&rerun.join("report.json")).unwrap();
+    assert_eq!(repeated.samples[0].adapters, sample.adapters);
+    assert_eq!(repeated.samples[0].overrepresented, sample.overrepresented);
+}
+
+#[test]
+fn test_read_summary_invalid_lists() {
+    initiate_raw_cmd!(cmd, tmp_dir, QC_DIR);
+    let invalid = tmp_dir.path().join("short.fasta");
+    fs::write(&invalid, ">Short\nACGT\n").unwrap();
+    cmd.arg("--adapters").arg(&invalid).assert().code(1);
+    assert!(!tmp_dir.path().join(OUTPUT).join("report.json").exists());
+
+    for mode in ["basic", "minimal"] {
+        initiate_raw_cmd!(cmd, tmp_dir, QC_DIR);
+        cmd.args(["--mode", mode, "--contaminants"])
+            .arg(list("contaminants.fasta"))
+            .assert()
+            .code(1);
     }
 }

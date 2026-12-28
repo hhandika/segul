@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use zip::ZipWriter;
 use zip::write::SimpleFileOptions;
 
-use super::FileWriter;
+use super::{FileWriter, csv_field};
 
 use crate::stats::fastq::report::{ReadReport, SampleReadReport};
 use crate::stats::fastq::{FastqSummary, FastqSummaryMin};
@@ -501,24 +501,37 @@ impl<'a> ReadDistSummaryWriter<'a> {
         }
 
         start_entry(zip, &entry("overrepresented"))?;
-        writeln!(zip, "sequence,count,percent,source")?;
+        // New columns are appended so readers that use column names keep working.
+        writeln!(
+            zip,
+            "sequence,count,percent,source,strand,overlap,mismatches"
+        )?;
         for seq in &report.overrepresented {
+            let matched = seq.matched.as_ref().map_or_else(
+                || String::from(",,"),
+                |m| format!("{},{},{}", m.strand, m.overlap, m.mismatches),
+            );
             writeln!(
                 zip,
-                "{},{},{},{}",
-                seq.sequence, seq.count, seq.percent, seq.source
+                "{},{},{},{},{}",
+                seq.sequence,
+                seq.count,
+                seq.percent,
+                csv_field(&seq.source),
+                matched
             )?;
         }
 
         if !report.adapters.is_empty() {
             start_entry(zip, &entry("adapters"))?;
-            let names: Vec<&str> = report.adapters.iter().map(|a| a.name.as_str()).collect();
+            let names: Vec<_> = report.adapters.iter().map(|a| csv_field(&a.name)).collect();
             writeln!(zip, "index,end_index,{}", names.join(","))?;
             for (i, p) in report.positions.iter().enumerate() {
                 let values: Vec<String> = report
                     .adapters
                     .iter()
-                    .map(|a| a.cumulative_pct[i].to_string())
+                    // Adapters that no read has are stored without values.
+                    .map(|a| a.cumulative_pct.get(i).copied().unwrap_or(0.0).to_string())
                     .collect();
                 writeln!(zip, "{},{},{}", p.start, p.end, values.join(","))?;
             }

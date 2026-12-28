@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use anyhow::Result;
+use anyhow::{Result, ensure};
 use colored::Colorize;
 use indicatif::ProgressBar;
 use rayon::prelude::*;
@@ -20,6 +20,7 @@ use crate::{
     },
     stats::fastq::{
         DEFAULT_DUP_SKETCH_SIZE, FastqAnalyzer, FastqSummary, FastqSummaryMin,
+        adapters::ReadReferences,
         count_reads_with_progress,
         qc::QcProfile,
         report::{ReadMetrics, ReadReport, SampleReadReport, sample_name},
@@ -77,6 +78,9 @@ pub struct GenomicReadSummary<'a> {
     /// Distinct sequences kept to estimate duplication in Complete mode.
     /// Zero counts every distinct sequence.
     pub dup_sketch_size: usize,
+    /// FASTA files with more adapters and contaminants, for Complete mode.
+    adapters: Option<PathBuf>,
+    contaminants: Option<PathBuf>,
     /// Quality-check profile stored in `report.json`.
     pub qc_profile: QcProfile,
     /// Receives per-file progress and can cancel the run.
@@ -101,6 +105,8 @@ impl<'a> GenomicReadSummary<'a> {
             prefix,
             phred: PhredOffset::Auto,
             dup_sketch_size: DEFAULT_DUP_SKETCH_SIZE,
+            adapters: None,
+            contaminants: None,
             qc_profile: QcProfile::Auto,
             progress: None,
             report_context: ReportContext::default(),
@@ -117,6 +123,20 @@ impl<'a> GenomicReadSummary<'a> {
     /// to count every one. See [`FastqAnalyzer::with_dup_sketch_size`].
     pub fn with_dup_sketch_size(mut self, size: usize) -> Self {
         self.dup_sketch_size = size;
+        self
+    }
+
+    /// Search the adapters of a FASTA file besides the default ones.
+    /// Reads are matched to the first 12 bases of each. Needs Complete mode.
+    pub fn with_adapters(mut self, path: Option<PathBuf>) -> Self {
+        self.adapters = path;
+        self
+    }
+
+    /// Name overrepresented sequences that match a FASTA file, besides the
+    /// default contaminants. Needs Complete mode.
+    pub fn with_contaminants(mut self, path: Option<PathBuf>) -> Self {
+        self.contaminants = path;
         self
     }
 
@@ -173,6 +193,7 @@ impl<'a> GenomicReadSummary<'a> {
 
     /// Same as [`Self::summarize`], but returns errors from invalid input files.
     pub fn try_summarize(&self) -> Result<ReadSummaryFiles> {
+        let references = self.load_references()?;
         let params = ReadSummaryParams {
             input_format: canonical::read_fmt(self.input_fmt).to_string(),
             mode: canonical::summary_mode(self.mode).to_string(),
@@ -185,6 +206,7 @@ impl<'a> GenomicReadSummary<'a> {
         alphanumeric_sort::sort_path_slice(&mut sorted_inputs);
         let builder = RunReportBuilder::new(TaskKind::ReadSummary, &self.report_context)
             .primary_inputs(&sorted_inputs)
+            .auxiliary_inputs(self.auxiliary_inputs())
             .parameters(&params)?;
         let spin = set_spinner();
         spin.set_message("Calculating summary of fastq files");
@@ -208,7 +230,7 @@ impl<'a> GenomicReadSummary<'a> {
                 }
             }
             SummaryMode::Basic => {
-                let records = self.par_summarize(&sorted_inputs, false)?;
+                let records = self.par_summarize(&sorted_inputs, false, &references)?;
                 let summary = self.write_record_basic(&spin, &records, false)?;
                 let report = ReadReport::from_samples(
                     records.into_iter().map(|r| r.report).collect(),
@@ -228,7 +250,7 @@ impl<'a> GenomicReadSummary<'a> {
                 }
             }
             SummaryMode::Complete => {
-                let records = self.par_summarize(&sorted_inputs, true)?;
+                let records = self.par_summarize(&sorted_inputs, true, &references)?;
                 self.write_record_complete(&spin, records, builder)?
             }
         };
@@ -237,12 +259,46 @@ impl<'a> GenomicReadSummary<'a> {
         Ok(files)
     }
 
+    fn load_references(&self) -> Result<ReadReferences> {
+        let has_lists = self.adapters.is_some() || self.contaminants.is_some();
+        ensure!(
+            !has_lists || matches!(self.mode, SummaryMode::Complete),
+            "Adapter and contaminant lists need complete mode"
+        );
+        let references =
+            ReadReferences::from_paths(self.adapters.as_deref(), self.contaminants.as_deref())?;
+        for (name, first) in references.shared_adapters() {
+            log::warn!(
+                "{:18}: {} starts like {} and is counted with it",
+                "Shared adapter",
+                name,
+                first
+            );
+        }
+        Ok(references)
+    }
+
+    fn auxiliary_inputs(&self) -> Vec<(&'static str, PathBuf)> {
+        [
+            ("adapters", &self.adapters),
+            ("contaminants", &self.contaminants),
+        ]
+        .into_iter()
+        .filter_map(|(role, path)| path.clone().map(|path| (role, path)))
+        .collect()
+    }
+
     /// Threads for each file when the pool is shared between files.
     fn file_threads(&self) -> usize {
         (rayon::current_num_threads() / self.inputs.len().max(1)).clamp(1, MAX_FILE_THREADS)
     }
 
-    fn par_summarize(&self, inputs: &[PathBuf], complete: bool) -> Result<Vec<FastqSummary>> {
+    fn par_summarize(
+        &self,
+        inputs: &[PathBuf],
+        complete: bool,
+        references: &ReadReferences,
+    ) -> Result<Vec<FastqSummary>> {
         let threads = self.file_threads();
         let mut records = inputs
             .par_iter()
@@ -250,6 +306,7 @@ impl<'a> GenomicReadSummary<'a> {
                 progress::track(self.progress, path, || {
                     FastqAnalyzer::new(path, self.phred, complete, threads)
                         .with_dup_sketch_size(self.dup_sketch_size)
+                        .with_references(references)
                         .with_progress(self.progress)
                         .analyze()
                         .map(|report| FastqSummary::from_report(path, report))
