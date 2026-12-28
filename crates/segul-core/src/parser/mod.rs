@@ -16,6 +16,12 @@ pub mod summary_csv;
 pub mod tree;
 pub mod txt;
 
+use std::fs::File;
+use std::io;
+use std::path::Path;
+
+use anyhow::{Result, ensure};
+
 #[cfg(feature = "maf")]
 const END_OF_LINE: u8 = b'\n';
 #[cfg(feature = "maf")]
@@ -27,6 +33,23 @@ pub(crate) const IO_BUF_SIZE: usize = 64 * 1024;
 /// Upper bound for pre-allocating interleaved sequences,
 /// guarding against invalid NCHAR values in the header.
 pub(crate) const MAX_RESERVE: usize = 1 << 30;
+
+/// Length of a regular file. Other inputs, such as pipes, have no known length.
+pub(crate) fn regular_file_len(file: &File) -> io::Result<Option<u64>> {
+    let metadata = file.metadata()?;
+    Ok(metadata.is_file().then_some(metadata.len()))
+}
+
+/// Reject a header with more taxa than bytes in the file.
+/// Parsers reserve memory from the header, so check it first.
+pub(crate) fn check_ntax_fits(input: &Path, file_len: Option<u64>, ntax: usize) -> Result<()> {
+    ensure!(
+        file_len.is_none_or(|len| ntax as u64 <= len),
+        "Error reading {}. The header lists {ntax} taxa, more than the file can hold.",
+        input.display()
+    );
+    Ok(())
+}
 
 /// Split a matrix line into its ID and sequence bytes.
 /// Returns None unless the line has exactly two whitespace-separated tokens.
@@ -194,7 +217,7 @@ impl InterleavedMatrixBuilder {
 macro_rules! insert_matrix {
     ($self: ident, $id: ident, $seq: ident ) => {
         match $self.matrix.get($id) {
-            Some(original_seq) => panic!(
+            Some(original_seq) => anyhow::bail!(
                 "Found duplicate IDs for file {}. \
                 First duplicate ID found: {}. \
                 Both sequences are the same: {}.",

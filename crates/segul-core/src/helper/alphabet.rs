@@ -1,6 +1,8 @@
 //! Provide utilities to generate and checking DNA and Amino Acid alphabet.
 use std::path::Path;
 
+use anyhow::{Result, ensure};
+
 use crate::helper::types::DataType;
 
 /// Alphabeth for dna. In uppercase only.
@@ -56,10 +58,21 @@ pub fn check_valid_seq(input: &Path, datatype: &DataType, id: &str, seq: &str) {
 /// Check for valid DNA or amino acid sequence bytes.
 /// Panic if the sequence is invalid.
 pub fn check_valid_seq_bytes(input: &Path, datatype: &DataType, id: &str, seq: &[u8]) {
+    validate_seq_bytes(input, datatype, id, seq).unwrap_or_else(|err| panic!("{err}"));
+}
+
+/// Check for valid DNA or amino acid sequence bytes.
+/// Return an error if the sequence is invalid.
+pub(crate) fn validate_seq_bytes(
+    input: &Path,
+    datatype: &DataType,
+    id: &str,
+    seq: &[u8],
+) -> Result<()> {
     match datatype {
-        DataType::Dna => check_valid_dna_bytes(input, id, seq),
-        DataType::Aa => check_valid_aa_bytes(input, id, seq),
-        DataType::Ignore => (),
+        DataType::Dna => validate_dna_bytes(input, id, seq),
+        DataType::Aa => validate_aa_bytes(input, id, seq),
+        DataType::Ignore => Ok(()),
     }
 }
 
@@ -71,24 +84,28 @@ pub fn check_valid_dna(input: &Path, id: &str, dna: &str) {
 
 /// Check for valid DNA sequence bytes.
 pub fn check_valid_dna_bytes(input: &Path, id: &str, dna: &[u8]) {
-    if !is_valid_dna_bytes(dna) {
-        panic!(
-            "Ups... The sequence {} in file {} is not a dna sequence. \
-            Check whether the sequence is amino acid",
-            id,
-            input.display()
-        );
-    }
+    validate_dna_bytes(input, id, dna).unwrap_or_else(|err| panic!("{err}"));
 }
 
-fn check_valid_aa_bytes(input: &Path, id: &str, aa: &[u8]) {
-    if !is_valid_aa_bytes(aa) {
-        panic!(
-            "Ups... The sequence {} in file {} is not an amino acid sequence.",
-            id,
-            input.display()
-        );
-    }
+fn validate_dna_bytes(input: &Path, id: &str, dna: &[u8]) -> Result<()> {
+    ensure!(
+        is_valid_dna_bytes(dna),
+        "Ups... The sequence {} in file {} is not a dna sequence. \
+        Check whether the sequence is amino acid",
+        id,
+        input.display()
+    );
+    Ok(())
+}
+
+fn validate_aa_bytes(input: &Path, id: &str, aa: &[u8]) -> Result<()> {
+    ensure!(
+        is_valid_aa_bytes(aa),
+        "Ups... The sequence {} in file {} is not an amino acid sequence.",
+        id,
+        input.display()
+    );
+    Ok(())
 }
 
 /// Check for valid DNA sequence.

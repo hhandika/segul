@@ -26,7 +26,6 @@ use std::ffi::OsStr;
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read};
 use std::ops::Range;
-use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, RwLock};
 
@@ -35,9 +34,11 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
-use crate::helper::sequence::SeqParser;
 use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt};
+use crate::parser::fasta::Fasta;
+use crate::parser::nexus::Nexus;
 use crate::parser::partition::PartitionParser;
+use crate::parser::phylip::Phylip;
 use crate::stats::sequence::SiteTally;
 
 mod codon;
@@ -463,11 +464,25 @@ impl AlignmentView {
         if !path.is_file() {
             anyhow::bail!("Failed to open {}: no such file", path.display());
         }
-        // SEGUL parsers panic on malformed input; report it as an error instead.
-        let (matrix, _) = panic::catch_unwind(AssertUnwindSafe(|| {
-            SeqParser::new(path, &DataType::Ignore).parse(input_fmt)
-        }))
-        .map_err(|_| anyhow::anyhow!("Failed to read {} as a sequence file", path.display()))?;
+        let datatype = DataType::Ignore;
+        let matrix = match input_fmt {
+            InputFmt::Fasta => {
+                let mut fasta = Fasta::new(path, &datatype);
+                fasta.try_parse()?;
+                fasta.matrix
+            }
+            InputFmt::Nexus => {
+                let mut nexus = Nexus::new(path, &datatype);
+                nexus.try_parse()?;
+                nexus.matrix
+            }
+            InputFmt::Phylip => {
+                let mut phylip = Phylip::new(path, &datatype);
+                phylip.try_parse()?;
+                phylip.matrix
+            }
+            InputFmt::Auto => return Self::parse(path, &Self::format_of(path)?),
+        };
         let mut names = Vec::with_capacity(matrix.len());
         let mut rows = Vec::with_capacity(matrix.len());
         for (name, mut seq) in matrix.into_rows() {
@@ -1224,6 +1239,7 @@ impl<'a> Iterator for Lines<'a> {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::helper::sequence::SeqParser;
 
     use std::fs;
 
@@ -1308,6 +1324,24 @@ mod test {
     fn test_upper_case_extension() {
         let (view, _dir) = open("upper.FAS", ">a\nACGT\n");
         assert_eq!(view.length(), 4);
+    }
+
+    #[test]
+    fn test_open_invalid_files_explains_why() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("reads.dat");
+        std::fs::write(&path, "@r1\nACGT\n+\nIIII\n").unwrap();
+        let cases = [
+            (InputFmt::Fasta, "file format is fasta"),
+            (InputFmt::Nexus, "invalid nexus format"),
+            (InputFmt::Phylip, "relaxed phylip"),
+        ];
+        for (input_fmt, expected) in cases {
+            let err = AlignmentView::open(&path, &input_fmt, &DataType::Ignore)
+                .err()
+                .expect("Failed rejecting an invalid file");
+            assert!(err.to_string().contains(expected), "{err}");
+        }
     }
 
     #[test]

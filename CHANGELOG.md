@@ -69,6 +69,7 @@ Bug Fixes:
 - Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.
 - Stop with an error when alignment distance cannot save a per-locus matrix.
 - Exit with a normal error code instead of aborting when a file is malformed.
+- Show why a FASTA, NEXUS, or PHYLIP file cannot be opened in the alignment viewer.
 
 ## v0.25.0 - 2026-11-09
 

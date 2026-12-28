@@ -5,6 +5,7 @@ use std::io::BufReader;
 use std::io::prelude::*;
 use std::path::Path;
 
+use anyhow::{Context, Result, bail, ensure};
 use indexmap::IndexSet;
 
 use crate::helper::alphabet;
@@ -102,18 +103,24 @@ impl<'a> Fasta<'a> {
         }
     }
 
-    /// Parse a fasta file.
+    /// Parse a fasta file. Panics when the file is invalid.
+    /// Use [`Fasta::try_parse`] to get an error instead.
     pub fn parse(&mut self) {
-        let file = File::open(self.input).expect("Failed opening a fasta file");
+        self.try_parse().unwrap_or_else(|err| panic!("{err:#}"));
+    }
+
+    /// Parse a fasta file, returning an error when it is invalid.
+    pub fn try_parse(&mut self) -> Result<()> {
+        let file = File::open(self.input).with_context(|| self.read_error())?;
         let file_len = file.metadata().map(|m| m.len() as usize).unwrap_or(0);
         self.matrix.reserve_bytes(file_len.min(parser::MAX_RESERVE));
         let mut buff = BufReader::with_capacity(parser::IO_BUF_SIZE, file);
-        self.parse_matrix(&mut buff);
+        self.parse_matrix(&mut buff)?;
         let mut seq_info = SeqCheck::new();
-        assert!(
+        ensure!(
             !self.matrix.is_empty(),
             "{} is empty. \
-        Make sure the file format is fasta or it is not an empty file!",
+            Make sure the file format is fasta or it is not an empty file!",
             self.input.display()
         );
         seq_info.check(&self.matrix);
@@ -121,20 +128,25 @@ impl<'a> Fasta<'a> {
         self.header.nchar = seq_info.longest;
         self.header.ntax = self.matrix.len();
         self.match_header_datatype();
+        Ok(())
     }
 
-    fn parse_matrix<R: BufRead>(&mut self, buff: &mut R) {
+    fn parse_matrix<R: BufRead>(&mut self, buff: &mut R) -> Result<()> {
         let mut line = Vec::new();
         let mut current_id = String::new();
-        while matches!(buff.read_until(b'\n', &mut line), Ok(n) if n > 0) {
+        while buff
+            .read_until(b'\n', &mut line)
+            .with_context(|| self.read_error())?
+            > 0
+        {
             let trimmed = line.trim_ascii_end();
             if let Some(hdr) = trimmed.strip_prefix(b">") {
                 if !current_id.is_empty() {
-                    self.commit_record(std::mem::take(&mut current_id));
+                    self.commit_record(std::mem::take(&mut current_id))?;
                 }
-                let id_str = std::str::from_utf8(hdr.trim_ascii()).unwrap_or_else(|_| {
-                    panic!("Failed reading FASTA header in {}", self.input.display())
-                });
+                let id_str = std::str::from_utf8(hdr.trim_ascii()).with_context(|| {
+                    format!("Failed reading FASTA header in {}", self.input.display())
+                })?;
                 current_id.push_str(id_str);
             } else if !current_id.is_empty() {
                 self.matrix
@@ -144,24 +156,30 @@ impl<'a> Fasta<'a> {
             line.clear();
         }
         if !current_id.is_empty() {
-            self.commit_record(current_id);
+            self.commit_record(current_id)?;
         }
+        Ok(())
     }
 
-    fn commit_record(&mut self, id: String) {
+    fn commit_record(&mut self, id: String) -> Result<()> {
         if let Some(original_seq) = self.matrix.get(&id) {
             let same = original_seq == self.matrix.staged();
-            panic!(
-                "\nFound duplicate IDs for file {}. \
+            bail!(
+                "Found duplicate IDs for file {}. \
                 First duplicate ID found: {}. \
-                Both sequences are the same: {}.\n",
+                Both sequences are the same: {}.",
                 self.input.display(),
                 id,
                 same
             );
         }
-        alphabet::check_valid_seq_bytes(self.input, self.datatype, &id, self.matrix.staged());
+        alphabet::validate_seq_bytes(self.input, self.datatype, &id, self.matrix.staged())?;
         self.matrix.commit_staged(id);
+        Ok(())
+    }
+
+    fn read_error(&self) -> String {
+        format!("Failed reading fasta file {}", self.input.display())
     }
 
     #[inline]
@@ -321,5 +339,31 @@ mod test {
         fas.parse();
         let res = b"ATGTAT".as_slice();
         assert_eq!(Some(res), fas.matrix.get("CDEF"));
+    }
+
+    #[test]
+    fn test_try_parse_returns_errors() {
+        let cases: [(&[u8], &str); 5] = [
+            (b"", "is empty"),
+            (b"@r1\nACGT\n+\nIIII\n", "is empty"),
+            (b">a\nACGT\n>a\nACGT\n", "duplicate IDs"),
+            (b">a\nAC!T\n", "not a dna sequence"),
+            (b">\xff\nACGT\n", "Failed reading FASTA header"),
+        ];
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("invalid.fas");
+        for (content, expected) in cases {
+            std::fs::write(&path, content).unwrap();
+            let err = Fasta::new(&path, &DNA).try_parse().unwrap_err();
+            let message = format!("{err:#}");
+            assert!(message.contains(expected), "{message}");
+            assert!(message.contains("invalid.fas"), "{message}");
+        }
+    }
+
+    #[test]
+    fn test_try_parse_missing_file() {
+        let path = Path::new("../../tests/files/missing.fas");
+        assert!(Fasta::new(path, &DNA).try_parse().is_err());
     }
 }
