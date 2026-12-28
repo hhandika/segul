@@ -102,6 +102,7 @@ pub(super) async fn download_range_chunk(
 ) -> std::result::Result<(), ParallelErr> {
     let mut offset = range_start;
     let mut attempt = 0;
+    let mut file_received = received_total.load(Ordering::Relaxed);
     loop {
         attempt += 1;
         if cancel.is_cancelled() {
@@ -177,6 +178,9 @@ pub(super) async fn download_range_chunk(
             }
             if let Some(host) = url.host_str() {
                 limiter.on_transient_error(host);
+            }
+            if has_file_progress(received_total, &mut file_received) {
+                attempt = 1;
             }
             if attempt >= MAX_FILE_ATTEMPTS {
                 return Err(ParallelErr::Fatal(
@@ -284,6 +288,9 @@ pub(super) async fn download_range_chunk(
         if let Some(host) = active_host.as_deref().or_else(|| url.host_str()) {
             limiter.on_transient_error(host);
         }
+        if has_file_progress(received_total, &mut file_received) {
+            attempt = 1;
+        }
         if attempt >= MAX_FILE_ATTEMPTS {
             return Err(ParallelErr::Fatal(
                 DownloadError("The connection was interrupted. Try again.".to_string()).into(),
@@ -293,6 +300,19 @@ pub(super) async fn download_range_chunk(
         let delay = jittered_backoff(retry_base, attempt, None);
         limiter_wait(cancel, delay).await?;
     }
+}
+
+/// Whether any part of the file has progressed since the last call that returned `true`.
+///
+/// Servers may refuse some connections while serving others, so a part gives
+/// up only when the whole file has stopped.
+fn has_file_progress(received_total: &AtomicU64, last_received: &mut u64) -> bool {
+    let received = received_total.load(Ordering::Relaxed);
+    if received - *last_received < MIN_PROGRESS_BYTES {
+        return false;
+    }
+    *last_received = received;
+    true
 }
 
 pub(super) fn record_retry(retry_packed: &AtomicU64, retry_notify: &Notify, attempt: u32) {

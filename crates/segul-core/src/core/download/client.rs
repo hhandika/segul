@@ -1238,6 +1238,53 @@ mod tests {
         assert_eq!(requests.load(Ordering::SeqCst), 3);
     }
 
+    fn requested_range(request: &str, len: usize) -> (usize, usize) {
+        request
+            .lines()
+            .find_map(|line| line.strip_prefix("range: bytes="))
+            .map_or((0, len - 1), |range| {
+                let (start, end) = range.trim().split_once('-').unwrap();
+                (start.parse().unwrap(), end.parse().unwrap_or(len - 1))
+            })
+    }
+
+    /// Serves `payload` slowly, but drops the first `refusals` requests for its first part.
+    async fn refusing_server(payload: Vec<u8>, refusals: usize) -> (Url, Arc<AtomicUsize>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let refused = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&refused);
+        let payload = Arc::new(payload);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let data = Arc::clone(&payload);
+                let count = Arc::clone(&counter);
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 2048];
+                    let n = sock.read(&mut buf).await.unwrap_or(0);
+                    let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                    let (start, end) = requested_range(&request, data.len());
+                    if start == 0 && count.load(Ordering::SeqCst) < refusals {
+                        count.fetch_add(1, Ordering::SeqCst);
+                        return;
+                    }
+                    let header = format!(
+                        "HTTP/1.1 206 Partial Content\r\nContent-Length: {}\r\nContent-Range: bytes {start}-{end}/{}\r\nConnection: close\r\n\r\n",
+                        end - start + 1,
+                        data.len()
+                    );
+                    let _ = sock.write_all(header.as_bytes()).await;
+                    for piece in data[start..=end].chunks(20_000) {
+                        let _ = sock.write_all(piece).await;
+                        tokio::time::sleep(Duration::from_millis(5)).await;
+                    }
+                });
+            }
+        });
+        let url = Url::parse(&format!("http://127.0.0.1:{}/reads.fastq.gz", addr.port())).unwrap();
+        (url, refused)
+    }
+
     /// Serves `payload`, but drops the first `drops` transfers after `sent` bytes.
     async fn dropping_server(
         payload: Vec<u8>,
@@ -1258,16 +1305,7 @@ mod tests {
                     let n = sock.read(&mut buf).await.unwrap_or(0);
                     let request = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
                     assert!(!request.starts_with("head "), "No size check is needed");
-                    let (start, end) = request
-                        .lines()
-                        .find_map(|line| line.strip_prefix("range: bytes="))
-                        .map_or((0, data.len() - 1), |range| {
-                            let (start, end) = range.trim().split_once('-').unwrap();
-                            (
-                                start.parse().unwrap(),
-                                end.parse().unwrap_or(data.len() - 1),
-                            )
-                        });
+                    let (start, end) = requested_range(&request, data.len());
                     let body = &data[start..=end];
                     let is_dropped = count.fetch_add(1, Ordering::SeqCst) < drops;
                     let body_len = if is_dropped {
@@ -1338,5 +1376,29 @@ mod tests {
         let (url, requests) = dropping_server(vec![b'A'; 100_000], usize::MAX, 0).await;
         assert!(save_resumable(&url, &dest, 100_000).await.is_err());
         assert_eq!(requests.load(Ordering::SeqCst), MAX_FILE_ATTEMPTS as usize);
+    }
+
+    #[tokio::test]
+    async fn test_refused_part_waits_while_others_progress() {
+        let dir = TempDir::new().unwrap();
+        let dest = dir.path().join("reads.fastq.gz");
+        let size = 12_000_000;
+        let payload: Vec<u8> = (0..size).map(|i| (i % 199) as u8).collect();
+        let refusals = 2 * MAX_FILE_ATTEMPTS as usize;
+        let (url, refused) = refusing_server(payload.clone(), refusals).await;
+        let saved = save_resumable(&url, &dest, size).await.unwrap();
+        let md5 = crate::report::checksum::hex_lower(&Md5::digest(&payload));
+        assert_eq!(saved.md5, Some(md5));
+        assert_eq!(refused.load(Ordering::SeqCst), refusals);
+    }
+
+    #[tokio::test]
+    async fn test_refused_part_stops_after_others_finish() {
+        let dir = TempDir::new().unwrap();
+        let dest = dir.path().join("reads.fastq.gz");
+        let size = 9_000_000;
+        let (url, refused) = refusing_server(vec![b'A'; size], usize::MAX).await;
+        assert!(save_resumable(&url, &dest, size).await.is_err());
+        assert!(refused.load(Ordering::SeqCst) > MAX_FILE_ATTEMPTS as usize);
     }
 }
