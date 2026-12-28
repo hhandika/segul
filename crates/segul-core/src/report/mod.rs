@@ -23,6 +23,7 @@ use std::time::{Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sysinfo::{CpuRefreshKind, System};
@@ -540,19 +541,19 @@ impl RunReportBuilder {
             None
         };
         let mut input_hash_map: HashMap<PathBuf, String> = HashMap::new();
-        let mut primary_records = Vec::with_capacity(self.primary.len());
-        for (idx, path) in self.primary.iter().enumerate() {
-            let size_bytes = file_size(path);
-            let sha256 = primary_hashes.as_ref().map(|h| h[idx].clone());
-            if let Some(hash) = &sha256 {
-                input_hash_map.insert(lineage::canonical_or_normalized(path), hash.clone());
-            }
-            primary_records.push(FileRecord {
-                path: paths::relative_posix(path, &base_dir),
-                size_bytes,
-                sha256,
-            });
+        if let Some(hashes) = &primary_hashes {
+            input_hash_map.extend(hashes_by_path(&self.primary, hashes));
         }
+        let primary_records: Vec<FileRecord> = self
+            .primary
+            .par_iter()
+            .enumerate()
+            .map(|(idx, path)| FileRecord {
+                path: paths::relative_posix(path, &base_dir),
+                size_bytes: file_size(path),
+                sha256: primary_hashes.as_ref().map(|h| h[idx].clone()),
+            })
+            .collect();
 
         let aux_paths: Vec<PathBuf> = self.auxiliary.iter().map(|(_, p)| p.clone()).collect();
         let aux_hashes = if hash_inputs {
@@ -560,20 +561,20 @@ impl RunReportBuilder {
         } else {
             None
         };
-        let mut aux_records = Vec::with_capacity(self.auxiliary.len());
-        for (idx, (role, path)) in self.auxiliary.iter().enumerate() {
-            let size_bytes = file_size(path);
-            let sha256 = aux_hashes.as_ref().map(|h| h[idx].clone());
-            if let Some(hash) = &sha256 {
-                input_hash_map.insert(lineage::canonical_or_normalized(path), hash.clone());
-            }
-            aux_records.push(AuxFileRecord {
+        if let Some(hashes) = &aux_hashes {
+            input_hash_map.extend(hashes_by_path(&aux_paths, hashes));
+        }
+        let aux_records: Vec<AuxFileRecord> = self
+            .auxiliary
+            .par_iter()
+            .enumerate()
+            .map(|(idx, (role, path))| AuxFileRecord {
                 role: role.clone(),
                 path: paths::relative_posix(path, &base_dir),
-                size_bytes,
-                sha256,
-            });
-        }
+                size_bytes: file_size(path),
+                sha256: aux_hashes.as_ref().map(|h| h[idx].clone()),
+            })
+            .collect();
 
         let output_pairs: Vec<(&str, PathBuf)> = self
             .outputs
@@ -647,50 +648,43 @@ impl RunReportBuilder {
     }
 }
 
+/// Size and modification time of a file.
+type FileState = (u64, Option<SystemTime>);
+
 /// Snapshot of files inside an output directory before running a transform task,
 /// so only files created or modified by the run are recorded in `outputs.files`.
 #[derive(Debug, Default)]
 pub struct DirSnapshot {
-    entries: BTreeMap<PathBuf, (u64, Option<SystemTime>)>,
+    entries: BTreeMap<PathBuf, FileState>,
 }
 
 impl DirSnapshot {
     /// Capture existing files in `dir` (empty snapshot if `dir` does not exist yet).
     pub fn capture(dir: &Path) -> Self {
-        let mut entries = BTreeMap::new();
-        if dir.is_dir() {
-            for path in walk_files(dir) {
-                if let Ok(meta) = fs::metadata(&path) {
-                    entries.insert(path, (meta.len(), meta.modified().ok()));
-                }
-            }
+        if !dir.is_dir() {
+            return Self::default();
         }
+        let entries = walk_files(dir)
+            .into_par_iter()
+            .filter_map(|path| file_state(&path).map(|state| (path, state)))
+            .collect();
         Self { entries }
     }
 
     /// Return sorted files in `dir` that were created or modified since `capture`,
     /// ignoring any report JSON files.
     pub fn written_files(&self, dir: &Path) -> Vec<PathBuf> {
-        let mut written = Vec::new();
         if !dir.is_dir() {
-            return written;
+            return Vec::new();
         }
-        for path in walk_files(dir) {
-            if lineage::is_report_filename(&path) {
-                continue;
-            }
-            let Ok(meta) = fs::metadata(&path) else {
-                continue;
-            };
-            let current = (meta.len(), meta.modified().ok());
-            let changed = match self.entries.get(&path) {
+        let mut written: Vec<PathBuf> = walk_files(dir)
+            .into_par_iter()
+            .filter(|path| !lineage::is_report_filename(path))
+            .filter(|path| match self.entries.get(path) {
                 None => true,
-                Some(prev) => prev != &current,
-            };
-            if changed {
-                written.push(path);
-            }
-        }
+                Some(prev) => file_state(path).is_some_and(|current| current != *prev),
+            })
+            .collect();
         alphanumeric_sort::sort_path_slice(&mut written);
         written
     }
@@ -734,16 +728,31 @@ fn build_output_records(
     } else {
         None
     };
-    let mut records = Vec::with_capacity(files.len());
-    for (idx, (role, path)) in files.iter().enumerate() {
-        records.push(OutputFileRecord {
+    let records = files
+        .par_iter()
+        .enumerate()
+        .map(|(idx, (role, path))| OutputFileRecord {
             role: (*role).to_string(),
             path: paths::relative_posix(path, output_dir),
             size_bytes: file_size(path),
             sha256: hashes.as_ref().map(|h| h[idx].clone()),
-        });
-    }
+        })
+        .collect();
     Ok(records)
+}
+
+/// Pair each hash with the canonical path of its file.
+fn hashes_by_path(files: &[PathBuf], hashes: &[String]) -> Vec<(PathBuf, String)> {
+    files
+        .par_iter()
+        .zip(hashes)
+        .map(|(path, hash)| (lineage::canonical_or_normalized(path), hash.clone()))
+        .collect()
+}
+
+fn file_state(path: &Path) -> Option<FileState> {
+    let meta = fs::metadata(path).ok()?;
+    Some((meta.len(), meta.modified().ok()))
 }
 
 fn file_size(path: &Path) -> u64 {
@@ -853,5 +862,79 @@ mod test {
         assert_eq!(report.schema_version, SCHEMA_VERSION);
         assert_eq!(SCHEMA_VERSION, 3);
         assert_eq!(report.run.platform.gpu_backend.as_deref(), Some("cuda"));
+    }
+
+    #[test]
+    fn test_snapshot_finds_new_and_modified_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = |name: &str| dir.path().join(name);
+        fs::create_dir(path("sub")).unwrap();
+        for name in ["kept.txt", "edited.txt", "removed.txt"] {
+            fs::write(path(name), "old").unwrap();
+        }
+        let snapshot = DirSnapshot::capture(dir.path());
+        fs::write(path("edited.txt"), "longer").unwrap();
+        fs::remove_file(path("removed.txt")).unwrap();
+        fs::write(path("locus_10.txt"), "new").unwrap();
+        fs::write(path("locus_2.txt"), "new").unwrap();
+        fs::write(path("sub").join("nested.txt"), "new").unwrap();
+        fs::write(path(DEFAULT_REPORT_NAME), "{}").unwrap();
+
+        let written = snapshot.written_files(dir.path());
+        let expected = [
+            path("edited.txt"),
+            path("locus_2.txt"),
+            path("locus_10.txt"),
+            path("sub").join("nested.txt"),
+        ];
+        assert_eq!(written, expected);
+    }
+
+    #[test]
+    fn test_snapshot_of_missing_dir_is_empty() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let missing = dir.path().join("missing");
+        let snapshot = DirSnapshot::capture(&missing);
+        assert!(snapshot.entries.is_empty());
+        assert!(snapshot.written_files(&missing).is_empty());
+    }
+
+    #[test]
+    fn test_records_keep_order_size_and_hash() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let input_dir = dir.path().join("in");
+        fs::create_dir(&input_dir).unwrap();
+        let files: Vec<PathBuf> = (1..=200)
+            .map(|i| {
+                let path = input_dir.join(format!("locus_{i}.txt"));
+                fs::write(&path, "a".repeat(i)).unwrap();
+                path
+            })
+            .collect();
+        let ctx = ReportContext::new(FrontendInfo::core(), ChecksumMode::All);
+        let report = RunReportBuilder::new(TaskKind::AlignConvert, &ctx)
+            .primary_inputs(&files)
+            .auxiliary_inputs([("ids", files[4].clone())])
+            .outputs(dir.path(), files.iter().map(|p| ("alignment", p.clone())))
+            .build()
+            .unwrap();
+
+        assert_eq!(report.inputs.primary.len(), files.len());
+        assert_eq!(report.outputs.files.len(), files.len());
+        for (i, file) in files.iter().enumerate() {
+            let hash = checksum::sha256_file(file).unwrap();
+            let name = format!("locus_{}.txt", i + 1);
+            let input = &report.inputs.primary[i];
+            assert_eq!(input.path, name);
+            assert_eq!(input.size_bytes, i as u64 + 1);
+            assert_eq!(input.sha256.as_ref(), Some(&hash));
+            let output = &report.outputs.files[i];
+            assert_eq!(output.path, format!("in/{name}"));
+            assert_eq!(output.size_bytes, i as u64 + 1);
+            assert_eq!(output.sha256.as_ref(), Some(&hash));
+        }
+        let aux = &report.inputs.auxiliary[0];
+        assert_eq!((aux.path.as_str(), aux.size_bytes), ("locus_5.txt", 5));
+        assert_eq!(aux.sha256, report.inputs.primary[4].sha256);
     }
 }
