@@ -588,7 +588,7 @@ impl RunReportBuilder {
             .map(|(idx, path)| FileRecord {
                 path: paths::relative_posix(path, &base_dir),
                 size_bytes: file_size(path),
-                sha256: primary_hashes.as_ref().map(|h| h[idx].clone()),
+                sha256: primary_hashes.as_ref().and_then(|h| h[idx].clone()),
             })
             .collect();
 
@@ -609,7 +609,7 @@ impl RunReportBuilder {
                 role: role.clone(),
                 path: paths::relative_posix(path, &base_dir),
                 size_bytes: file_size(path),
-                sha256: aux_hashes.as_ref().map(|h| h[idx].clone()),
+                sha256: aux_hashes.as_ref().and_then(|h| h[idx].clone()),
             })
             .collect();
 
@@ -784,18 +784,18 @@ fn build_output_records(
             role: (*role).to_string(),
             path: paths::relative_posix(path, output_dir),
             size_bytes: file_size(path),
-            sha256: hashes.as_ref().map(|h| h[idx].clone()),
+            sha256: hashes.as_ref().and_then(|h| h[idx].clone()),
         })
         .collect();
     Ok(records)
 }
 
 /// Pair each hash with the canonical path of its file.
-fn hashes_by_path(files: &[PathBuf], hashes: &[String]) -> Vec<(PathBuf, String)> {
+fn hashes_by_path(files: &[PathBuf], hashes: &[Option<String>]) -> Vec<(PathBuf, String)> {
     files
         .par_iter()
         .zip(hashes)
-        .map(|(path, hash)| (lineage::canonical_or_normalized(path), hash.clone()))
+        .filter_map(|(path, hash)| Some((lineage::canonical_or_normalized(path), hash.clone()?)))
         .collect()
 }
 

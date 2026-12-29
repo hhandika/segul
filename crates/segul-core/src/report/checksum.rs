@@ -21,27 +21,27 @@ const HASH_BUFFER_BYTES: usize = 64 * 1024;
 #[serde(rename_all = "lowercase")]
 pub enum ChecksumMode {
     /// Do not compute SHA-256 checksums (fastest).
-    #[default]
     None,
     /// Compute SHA-256 for written output files only.
     Outputs,
     /// Compute SHA-256 for primary and auxiliary input files only.
     Inputs,
     /// Compute SHA-256 for both inputs and outputs.
+    #[default]
     All,
 }
 
 impl ChecksumMode {
-    /// Read the default mode from `SEGUL_CHECKSUM`, falling back to `None`
+    /// Read the default mode from `SEGUL_CHECKSUM`, falling back to `All`
     /// if unset or unrecognized.
     pub fn from_env() -> Self {
-        match std::env::var(ENV_CHECKSUM_MODE) {
-            Ok(raw) => raw.trim().to_ascii_lowercase().parse().unwrap_or_default(),
-            Err(_) => Self::None,
-        }
+        std::env::var(ENV_CHECKSUM_MODE)
+            .ok()
+            .and_then(|raw| raw.parse().ok())
+            .unwrap_or_default()
     }
 
-    /// Resolve an explicit optional mode against `SEGUL_CHECKSUM` and `None`.
+    /// Resolve an explicit optional mode against `SEGUL_CHECKSUM` and `All`.
     pub fn resolve(explicit: Option<Self>) -> Self {
         explicit.unwrap_or_else(Self::from_env)
     }
@@ -114,8 +114,17 @@ pub fn sha256_file(path: &Path) -> Result<String> {
 }
 
 /// Compute SHA-256 digests for `paths` in parallel, preserving order.
-pub fn sha256_files(paths: &[PathBuf]) -> Result<Vec<String>> {
-    paths.par_iter().map(|path| sha256_file(path)).collect()
+///
+/// Pipes and other special files get no digest. Their data is gone once the
+/// task has read it, and opening a named pipe again would wait forever.
+pub fn sha256_files(paths: &[PathBuf]) -> Result<Vec<Option<String>>> {
+    paths
+        .par_iter()
+        .map(|path| match path.metadata() {
+            Ok(meta) if !meta.is_file() => Ok(None),
+            _ => sha256_file(path).map(Some),
+        })
+        .collect()
 }
 
 pub(crate) fn hex_lower(bytes: &[u8]) -> String {
@@ -148,6 +157,21 @@ mod tests {
             assert_eq!(parsed, mode);
         }
         assert!("invalid".parse::<ChecksumMode>().is_err());
+    }
+
+    #[test]
+    fn test_default_checksum_mode() {
+        assert_eq!(ChecksumMode::default(), ChecksumMode::All);
+        assert_eq!(
+            ChecksumMode::resolve(Some(ChecksumMode::None)),
+            ChecksumMode::None
+        );
+    }
+
+    #[test]
+    fn test_sha256_files_errors_on_missing_file() {
+        let dir = tempfile::tempdir().unwrap();
+        assert!(sha256_files(&[dir.path().join("missing.fas")]).is_err());
     }
 
     #[test]

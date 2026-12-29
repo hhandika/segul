@@ -11,7 +11,7 @@ New Features:
 - Mean Shannon entropy, complete sites, and ambiguous residues in alignment summaries.
 - Shortest, longest, mean, and median locus length of each taxon in alignment summaries, without gaps and missing data.
 - Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
-- Reports for every task that record how to rerun it, with optional file checksums, reruns from a report, batch runs, and ready-to-use Methods text.
+- Reports for every task that record how to rerun it, with SHA-256 checksums of input and output files, reruns from a report, batch runs, and ready-to-use Methods text.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
 - Custom adapter and contaminant lists in read summaries.
 - Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.

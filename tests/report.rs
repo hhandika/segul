@@ -4,8 +4,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
-use segul_core::report::RunReport;
+use segul_core::report::checksum::ENV_CHECKSUM_MODE;
 use segul_core::report::verify::VerifyReport;
+use segul_core::report::{ChecksumMode, RunReport};
 
 fn fixture_dir(name: &str) -> PathBuf {
     env::current_dir().unwrap().join("tests/files").join(name)
@@ -259,4 +260,68 @@ fn test_cli_workflow_new_inputs_and_batch() {
     assert!(summary.contains("\ns1,done,"));
     assert!(summary.contains("\ns1_malformed,failed,"));
     assert!(summary.contains("\ns2,done,"));
+}
+
+#[test]
+fn test_cli_records_checksums_by_default() {
+    // Mode from the environment, mode from the command line, and the result.
+    for (env_mode, option, expected) in [
+        (None, None, ChecksumMode::All),
+        (None, Some("none"), ChecksumMode::None),
+        (Some("none"), None, ChecksumMode::None),
+        (Some("none"), Some("inputs"), ChecksumMode::Inputs),
+    ] {
+        let tmp = utils::create_tmp_dir().unwrap();
+        let out = tmp.path().join("ids");
+        let mut cmd = utils::segul(tmp.path());
+        cmd.env_remove(ENV_CHECKSUM_MODE);
+        if let Some(mode) = env_mode {
+            cmd.env(ENV_CHECKSUM_MODE, mode);
+        }
+        if let Some(mode) = option {
+            cmd.args(["--checksum", mode]);
+        }
+        cmd.args(["sequence", "id", "-i"])
+            .arg(fixture_dir("simple.fas"))
+            .arg("-o")
+            .arg(&out)
+            .assert()
+            .success();
+
+        let report = RunReport::from_path(&out.join("report.json")).unwrap();
+        let input = &report.inputs.primary[0];
+        let output = &report.outputs.files[0];
+        assert_eq!(report.run.checksum_mode, expected);
+        assert_eq!(input.sha256.is_some(), expected.includes_inputs());
+        assert_eq!(output.sha256.is_some(), expected.includes_outputs());
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn test_cli_skips_checksum_of_piped_input() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let pipe = tmp.path().join("pipe.fas");
+    let out = tmp.path().join("ids");
+    let status = std::process::Command::new("mkfifo").arg(&pipe).status();
+    assert!(status.unwrap().success());
+    let content = fs::read(fixture_dir("simple.fas")).unwrap();
+    let writer = {
+        let pipe = pipe.clone();
+        std::thread::spawn(move || fs::write(pipe, content).unwrap())
+    };
+
+    utils::segul(tmp.path())
+        .args(["--checksum", "all", "sequence", "id", "-i"])
+        .arg(&pipe)
+        .arg("-o")
+        .arg(&out)
+        .timeout(std::time::Duration::from_secs(30))
+        .assert()
+        .success();
+    writer.join().unwrap();
+
+    let report = RunReport::from_path(&out.join("report.json")).unwrap();
+    assert!(report.inputs.primary[0].sha256.is_none());
+    assert!(report.outputs.files[0].sha256.is_some());
 }

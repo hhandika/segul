@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import shutil
 import subprocess
 from dataclasses import dataclass, field
@@ -68,8 +69,12 @@ def timer_binary() -> Path:
 
 
 def measure(timer: Path, args: list[str], cwd: Path, stderr_path: Path) -> Replicate:
+    # Earlier versions have no checksums, so turn them off.
+    env = {**os.environ, "SEGUL_CHECKSUM": "none"}
     with open(stderr_path, "wb") as stderr:
-        proc = subprocess.run([str(timer), *args], cwd=cwd, stdout=subprocess.PIPE, stderr=stderr)
+        proc = subprocess.run(
+            [str(timer), *args], cwd=cwd, env=env, stdout=subprocess.PIPE, stderr=stderr
+        )
     if proc.returncode != 0:
         raise SystemExit(f"segul-bench-timer failed to run {args[0]}, see {stderr_path}")
     usage = json.loads(proc.stdout)

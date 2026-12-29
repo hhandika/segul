@@ -51,7 +51,7 @@ pub(crate) struct Cli {
     #[arg(
         long = "checksum",
         value_name = "MODE",
-        help = "Compute SHA-256 checksums for recorded files [env: SEGUL_CHECKSUM]",
+        help = "Compute SHA-256 checksums for recorded files [default: all] [env: SEGUL_CHECKSUM]",
         value_parser = builder::PossibleValuesParser::new(["none", "outputs", "inputs", "all"])
             .map(|x| x.parse::<ChecksumMode>().expect("Invalid checksum mode")),
         global = true
