@@ -12,7 +12,7 @@ use super::paths::{resolve_base_dir, resolve_portable_path};
 use super::spec::{TaskKind, TaskParameters};
 use super::verify::{VerifyScope, verify_report};
 use super::workflow::{WorkflowInputSource, WorkflowRecipe, WorkflowStep};
-use super::{FrontendInfo, ReportContext, RunReport, SourceMode};
+use super::{FrontendInfo, HistoryStore, ReportContext, RunReport, SourceMode};
 
 /// Options controlling how a `report.json` or `segul-workflow.json` is rerun.
 #[derive(Debug, Clone, Default)]
@@ -32,6 +32,8 @@ pub struct RerunOptions {
     pub input_overrides: HashMap<String, Vec<PathBuf>>,
     /// Replace auxiliary files of workflow steps, keyed by step id, then role.
     pub aux_overrides: HashMap<String, HashMap<String, PathBuf>>,
+    /// Where completed runs are recorded. `None` records nothing.
+    pub history: Option<HistoryStore>,
 }
 
 /// Rerun a single `report.json`, returning the newly written [`RunReport`].
@@ -81,6 +83,7 @@ pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport
         checksum_mode,
         source_mode: SourceMode::Files,
         input_dir: None,
+        history: opts.history.clone(),
     };
 
     execute_task(
@@ -442,6 +445,7 @@ pub fn execute_task(
         }
         #[cfg(feature = "align")]
         (TaskKind::PartitionConvert, TaskParameters::PartitionConvert(p)) => {
+            use super::{RunReportBuilder, report_path};
             use crate::core::align::partition::PartitionConverter;
             use crate::helper::partition::construct_partition_path;
             use crate::helper::types::{DataType, PartitionFmt};
@@ -454,6 +458,10 @@ pub fn execute_task(
                 .output_partition_format
                 .parse()
                 .map_err(anyhow::Error::msg)?;
+            // Created first, so the report times the conversion.
+            let builder = RunReportBuilder::new(TaskKind::PartitionConvert, ctx)
+                .primary_inputs(primary)
+                .parameters(p)?;
             fs::create_dir_all(output_dir)?;
             let mut outputs = Vec::new();
             for input in primary {
@@ -472,18 +480,10 @@ pub fn execute_task(
                 items_processed: Some(outputs.len()),
                 items_skipped: None,
             };
-            let (_, report) = super::write_task_report(
-                ctx,
-                TaskKind::PartitionConvert,
-                primary,
-                Vec::new(),
-                p,
-                output_dir,
-                outputs,
-                Some(&counts),
-                None,
-            )?;
-            Ok(report)
+            builder
+                .outputs(output_dir, outputs)
+                .statistics(&counts)?
+                .write_to(&report_path(output_dir, None))
         }
         #[cfg(feature = "contig")]
         (TaskKind::ContigSummary, TaskParameters::ContigSummary(p)) => {
@@ -1031,6 +1031,7 @@ fn workflow_context(opts: &RerunOptions) -> ReportContext {
         checksum_mode: ChecksumMode::resolve(opts.checksum_mode),
         source_mode: SourceMode::Files,
         input_dir: None,
+        history: opts.history.clone(),
     }
 }
 

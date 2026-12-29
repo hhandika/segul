@@ -57,6 +57,12 @@ pub(crate) struct Cli {
         global = true
     )]
     pub(crate) checksum: Option<ChecksumMode>,
+    #[arg(
+        long = "no-history",
+        help = "Do not record this run in the history [env: SEGUL_HISTORY=off]",
+        global = true
+    )]
+    pub(crate) no_history: bool,
 }
 
 #[derive(Subcommand)]
@@ -97,6 +103,8 @@ pub(crate) enum MainSubcommand {
         name = "report"
     )]
     Report(ReportSubcommand),
+    #[command(subcommand, about = "List or clear past runs", name = "history")]
+    History(HistorySubcommand),
     #[command(
         subcommand,
         about = "Interactive viewers in the terminal",
@@ -168,6 +176,40 @@ pub(crate) enum ReportSubcommand {
     Methods(ReportMethodsArgs),
     #[command(about = "Export a segul-workflow.json recipe from chained or ordered reports")]
     Workflow(ReportWorkflowArgs),
+}
+
+#[derive(Subcommand)]
+pub(crate) enum HistorySubcommand {
+    #[command(about = "List past runs, newest first")]
+    List(HistoryListArgs),
+    #[command(about = "Clear past runs, keeping their reports and outputs")]
+    Clear(HistoryClearArgs),
+}
+
+#[derive(Args)]
+pub(crate) struct HistoryListArgs {
+    #[arg(
+        short,
+        long,
+        value_name = "NUMBER",
+        default_value_t = 20,
+        help = "Most runs to list"
+    )]
+    pub(crate) limit: usize,
+    #[arg(long, help = "Print runs as JSON")]
+    pub(crate) json: bool,
+}
+
+#[derive(Args)]
+pub(crate) struct HistoryClearArgs {
+    #[arg(
+        long = "older-than",
+        value_name = "DAYS",
+        help = "Clear only runs older than this many days"
+    )]
+    pub(crate) older_than: Option<u32>,
+    #[arg(short, long, help = "Clear without asking")]
+    pub(crate) yes: bool,
 }
 
 #[derive(Args)]

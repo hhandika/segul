@@ -59,6 +59,9 @@ pub(crate) fn match_cli_subcommand(subcommand: &MainSubcommand, ctx: &ReportCont
             super::args::ReportSubcommand::Methods(args) => ReportCliParser::methods(args),
             super::args::ReportSubcommand::Workflow(args) => ReportCliParser::workflow(args),
         },
+        MainSubcommand::History(_) => {
+            unreachable!("History subcommands are dispatched before CLI logger setup")
+        }
         MainSubcommand::View(subcommand) => match_view_subcommand(subcommand),
         #[cfg(feature = "mcp")]
         MainSubcommand::Mcp(_) | MainSubcommand::McpWorker(_) => {

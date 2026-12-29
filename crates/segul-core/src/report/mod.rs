@@ -5,6 +5,7 @@ pub mod batch;
 pub mod checksum;
 pub mod compat;
 mod format;
+pub mod history;
 pub mod lineage;
 pub mod methods;
 pub mod paths;
@@ -19,7 +20,7 @@ use std::fs::{self, File};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use anyhow::{Context, Result};
 use chrono::{SecondsFormat, Utc};
@@ -32,8 +33,10 @@ use crate::compute::ComputeDeviceInfo;
 use crate::helper::utils;
 
 use format::ReportFormatter;
+use history::HistoryRecord;
 
 pub use checksum::ChecksumMode;
+pub use history::HistoryStore;
 pub use lineage::ParentReportRef;
 pub use spec::{TaskKind, TaskParameters};
 pub use stats::ReportStatistics;
@@ -218,6 +221,8 @@ pub struct ReportContext {
     pub checksum_mode: ChecksumMode,
     pub source_mode: SourceMode,
     pub input_dir: Option<PathBuf>,
+    /// Where completed runs are recorded. `None` records nothing.
+    pub history: Option<HistoryStore>,
 }
 
 impl Default for ReportContext {
@@ -227,6 +232,7 @@ impl Default for ReportContext {
             checksum_mode: ChecksumMode::from_env(),
             source_mode: SourceMode::Files,
             input_dir: None,
+            history: None,
         }
     }
 }
@@ -238,6 +244,7 @@ impl ReportContext {
             checksum_mode,
             source_mode: SourceMode::Files,
             input_dir: None,
+            history: None,
         }
     }
 
@@ -246,6 +253,12 @@ impl ReportContext {
             self.source_mode = SourceMode::Dir;
             self.input_dir = Some(d);
         }
+        self
+    }
+
+    /// Record completed runs in `history`.
+    pub fn with_history(mut self, history: Option<HistoryStore>) -> Self {
+        self.history = history;
         self
     }
 }
@@ -670,8 +683,11 @@ impl RunReportBuilder {
 
     /// Build the report and write it to `report_path`.
     pub fn write_to(self, report_path: &Path) -> Result<RunReport> {
+        let history = self.ctx.history.clone();
+        let started_at = self.started_at;
         let report = self.build()?;
         report.write(report_path)?;
+        record_history(history, &report, report_path, started_at.elapsed());
         Ok(report)
     }
 
@@ -684,7 +700,12 @@ impl RunReportBuilder {
         report_path: &Path,
         statistics: &T,
     ) -> Result<()> {
-        self.build()?.content(Some(statistics)).write(report_path)
+        let history = self.ctx.history.clone();
+        let started_at = self.started_at;
+        let report = self.build()?;
+        report.content(Some(statistics)).write(report_path)?;
+        record_history(history, &report, report_path, started_at.elapsed());
+        Ok(())
     }
 
     /// Build the report, write it to `report_path`, and return both.
@@ -694,6 +715,21 @@ impl RunReportBuilder {
             path: report_path.to_path_buf(),
             report,
         })
+    }
+}
+
+/// Add a run to `history`, if any. The run is done, so a failure only warns.
+fn record_history(
+    history: Option<HistoryStore>,
+    report: &RunReport,
+    report_path: &Path,
+    total: Duration,
+) {
+    let Some(history) = history else { return };
+    if let Err(err) = HistoryRecord::from_report(report, report_path, total)
+        .and_then(|record| history.append(&record))
+    {
+        log::warn!("Failed saving run history: {err:#}");
     }
 }
 

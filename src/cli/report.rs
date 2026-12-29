@@ -37,6 +37,7 @@ impl<'a> RunCliParser<'a> {
             verify_inputs: self.args.verify_inputs,
             checksum_mode: Some(ctx.checksum_mode),
             frontend: FrontendInfo::cli(clap::crate_version!()),
+            history: ctx.history.clone(),
             ..Default::default()
         };
         let is_report = RunReport::is_run_report_file(&self.args.file);

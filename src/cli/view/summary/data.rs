@@ -5,6 +5,7 @@ use std::path::Path;
 
 use anyhow::{Context, Result, bail};
 
+use crate::cli::format_runtime;
 use crate::cli::view::thousands;
 use crate::stats::align_report::{AlignReport, LocusLength, SiteTypeSummary};
 use crate::stats::contig_report::ContigReport;
@@ -159,7 +160,7 @@ impl SummaryData {
             ),
             (String::from("SEGUL core"), info.segul_core_version.clone()),
             (String::from("Timestamp"), info.timestamp_utc.clone()),
-            (String::from("Runtime"), runtime(info.elapsed_ms)),
+            (String::from("Runtime"), format_runtime(info.elapsed_ms)),
             (
                 String::from("Platform"),
                 format!(
@@ -1157,15 +1158,6 @@ fn yes_no(value: bool) -> String {
     String::from(if value { "Yes" } else { "No" })
 }
 
-/// Run time in milliseconds, seconds, or minutes.
-fn runtime(ms: u64) -> String {
-    match ms {
-        0..1_000 => format!("{ms} ms"),
-        1_000..60_000 => format!("{:.1} s", ms as f64 / 1_000.0),
-        _ => format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1_000),
-    }
-}
-
 /// Last component of a recorded path.
 fn file_name(path: &str) -> String {
     Path::new(path)
@@ -1299,9 +1291,9 @@ mod test {
 
     #[test]
     fn test_runtime() {
-        assert_eq!(runtime(12), "12 ms");
-        assert_eq!(runtime(1_500), "1.5 s");
-        assert_eq!(runtime(125_000), "2 min 5 s");
+        assert_eq!(format_runtime(12), "12 ms");
+        assert_eq!(format_runtime(1_500), "1.5 s");
+        assert_eq!(format_runtime(125_000), "2 min 5 s");
         assert_eq!(short_number(0.050), "0.05");
         assert_eq!(short_number(2.0), "2");
     }

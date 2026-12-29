@@ -12,6 +12,8 @@ New Features:
 - Shortest, longest, mean, and median locus length of each taxon in alignment summaries, without gaps and missing data.
 - Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
 - Reports for every task that record how to rerun it, with SHA-256 checksums of input and output files, reruns from a report, batch runs, and ready-to-use Methods text.
+- History of past runs with `segul history list`, cleared with `segul history clear`. It keeps the path to each report and its run time, never the report itself. Turn it off with `--no-history` or `SEGUL_HISTORY=off`, or move it with `SEGUL_HISTORY_DIR`.
+- Estimate run times from past runs in the library.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
 - Custom adapter and contaminant lists in read summaries.
 - Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.
@@ -53,6 +55,7 @@ Breaking Changes:
 - `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, `TaxonReport`, and `TaxonRecords` have new fields; struct literals need them.
 - Keep codon ranges and subset names as written when reading partitions.
 - Library tasks that write a report now also return where the report was saved.
+- `ReportContext` and `RerunOptions` have a new `history` field; struct literals need it or `..Default::default()`.
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
 - `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
 - `PageSize` of composed figures has a new `Fit` variant; exhaustive matches need it.
@@ -68,6 +71,7 @@ Bug Fixes:
 - Fix read summary quality score rounding, compressed FASTQ sample naming, and counts of bases other than A, C, G, T, and N.
 - Fix contig summaries of empty files, the length standard deviation of single contigs, and chart labels.
 - Fix automatic reading frame detection for sequences ending in a stop codon.
+- Record the full run time of partition conversions in `report.json`, which was close to zero.
 - Fix alignment splitting order and range checks for merged and strided partitions.
 - Stop with an error naming the file, instead of crashing, when an output file already exists, such as when rerunning into the same folder and prefix.
 - Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.

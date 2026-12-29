@@ -228,6 +228,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
                 checksum_mode,
                 source_mode: SourceMode::Files,
                 input_dir: None,
+                history: None,
             };
             let report = execute_task(kind, &params, &primary, &auxiliary, &output_dir, &ctx)?;
             let rpath = find_written_report_path(&output_dir, prefix.as_deref());

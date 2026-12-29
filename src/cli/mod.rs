@@ -4,6 +4,7 @@ mod args;
 mod commands;
 mod contig;
 mod download;
+mod history;
 mod maf;
 #[cfg(feature = "mcp")]
 mod mcp;
@@ -54,6 +55,10 @@ pub fn parse_cli() {
         mcp::McpCliParser::run_worker(worker_args);
         return;
     }
+    if let MainSubcommand::History(subcommand) = &args.subcommand {
+        history::HistoryCliParser::run(subcommand);
+        return;
+    }
     if let MainSubcommand::Report(subcommand) = &args.subcommand {
         match subcommand {
             ReportSubcommand::Verify(v) => {
@@ -70,7 +75,8 @@ pub fn parse_cli() {
     let report_ctx = ReportContext::new(
         FrontendInfo::cli(clap::crate_version!()),
         ChecksumMode::resolve(args.checksum),
-    );
+    )
+    .with_history(history::active_store(args.no_history));
     logger::init_logger(&args.log).expect("Failed setting up a log file.");
     utils::print_welcome_text(clap::crate_version!());
     commands::match_cli_subcommand(&args.subcommand, &report_ctx);
@@ -78,6 +84,15 @@ pub fn parse_cli() {
     let duration = time.elapsed();
     println!();
     utils::print_execution_time(duration);
+}
+
+/// Run time in milliseconds, seconds, or minutes.
+pub(in crate::cli) fn format_runtime(ms: u64) -> String {
+    match ms {
+        0..1_000 => format!("{ms} ms"),
+        1_000..60_000 => format!("{:.1} s", ms as f64 / 1_000.0),
+        _ => format!("{} min {} s", ms / 60_000, (ms % 60_000) / 1_000),
+    }
 }
 
 macro_rules! check_output_path {

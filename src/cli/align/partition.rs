@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 
 use segul_core::report::spec::{PartitionConvertParams, canonical};
 use segul_core::report::stats::TaskCounts;
-use segul_core::report::{ReportContext, TaskKind, write_task_report};
+use segul_core::report::{ReportContext, RunReportBuilder, TaskKind, report_path};
 
 use crate::core::align::partition::PartitionConverter;
 use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
@@ -36,6 +36,9 @@ impl<'a> PartParser<'a> {
         let datatype = self.parse_datatype(&self.args.in_fmt.datatype);
         let out_part_fmt = self.parse_partition_fmt(&self.args.out_part, self.args.codon);
 
+        // Created first, so the report times the conversion.
+        let builder =
+            RunReportBuilder::new(TaskKind::PartitionConvert, ctx).primary_inputs(&inputs);
         let mut converted_outputs: Vec<(&str, PathBuf)> = Vec::with_capacity(input_counts);
         let mut first_in_fmt = None;
         inputs.iter().for_each(|input| {
@@ -87,18 +90,12 @@ impl<'a> PartParser<'a> {
                 items_processed: Some(converted_outputs.len()),
                 items_skipped: None,
             };
-            write_task_report(
-                ctx,
-                TaskKind::PartitionConvert,
-                &inputs,
-                Vec::new(),
-                &params,
-                &report_dir,
-                converted_outputs,
-                Some(&counts),
-                None,
-            )
-            .unwrap_or_else(|err| panic!("{err}"));
+            builder
+                .outputs(&report_dir, converted_outputs)
+                .parameters(&params)
+                .and_then(|b| b.statistics(&counts))
+                .and_then(|b| b.write_to(&report_path(&report_dir, None)))
+                .unwrap_or_else(|err| panic!("{err}"));
         }
     }
 }

@@ -39,7 +39,8 @@ macro_rules! test_results {
 
 pub fn segul(dir: &Path) -> Command {
     let mut cmd = cargo::cargo_bin_cmd!("segul");
-    cmd.current_dir(dir);
+    // Keep test runs out of the user's history.
+    cmd.current_dir(dir).env("SEGUL_HISTORY", "off");
     cmd
 }
 pub fn create_tmp_dir() -> Result<TempDir> {

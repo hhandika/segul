@@ -11,7 +11,7 @@ use crate::parser::partition::PartitionParser;
 use crate::report::spec::PartitionConvertParams;
 use crate::report::spec::canonical;
 use crate::report::stats::TaskCounts;
-use crate::report::{ReportContext, TaskKind, WrittenReport, write_task_report};
+use crate::report::{ReportContext, RunReportBuilder, TaskKind, WrittenReport, report_path};
 use crate::writer::partition::PartWriter;
 
 impl PartitionPrint for PartitionConverter<'_> {}
@@ -103,7 +103,6 @@ impl<'a> PartitionConverter<'a> {
         datatype: &DataType,
         is_uncheck: bool,
     ) -> Result<WrittenReport> {
-        self.try_convert(datatype, is_uncheck)?;
         let output_dir = self
             .output
             .parent()
@@ -116,29 +115,52 @@ impl<'a> PartitionConverter<'a> {
                 .to_string(),
             skip_checking: is_uncheck,
         };
+        let builder = RunReportBuilder::new(TaskKind::PartitionConvert, &self.report_ctx)
+            .primary_inputs(&[self.input.to_path_buf()])
+            .parameters(&params)?;
+        self.try_convert(datatype, is_uncheck)?;
         let counts = TaskCounts {
             files_read: 1,
             files_written: 1,
             items_processed: Some(1),
             items_skipped: None,
         };
-        let inputs = [self.input.to_path_buf()];
-        let written = write_task_report(
-            &self.report_ctx,
-            TaskKind::PartitionConvert,
-            &inputs,
-            Vec::new(),
-            &params,
-            output_dir,
-            vec![("partition", self.output.to_path_buf())],
-            Some(&counts),
-            None,
-        )?;
-        Ok(written.into())
+        builder
+            .outputs(output_dir, [("partition", self.output.to_path_buf())])
+            .statistics(&counts)?
+            .write_report(&report_path(output_dir, None))
     }
 
     fn print_output_info(&self) {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output path", self.output.display());
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use std::fmt::Write;
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn test_report_times_the_conversion() {
+        let dir = TempDir::new().unwrap();
+        let input = dir.path().join("input.txt");
+        let mut text = String::new();
+        for i in 0..20_000 {
+            writeln!(text, "DNA, locus_{i} = {}-{}", i * 10 + 1, (i + 1) * 10).unwrap();
+        }
+        fs::write(&input, text).unwrap();
+        let output = dir.path().join("output.nex");
+        let written =
+            PartitionConverter::new(&input, &PartitionFmt::Raxml, &output, &PartitionFmt::Nexus)
+                .try_convert_with_report(&DataType::Dna, false)
+                .unwrap();
+        assert!(output.is_file());
+        assert!(written.report.run.elapsed_ms > 0);
     }
 }
