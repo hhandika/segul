@@ -13,19 +13,9 @@ use anyhow::{Context, Result};
 use flate2::read::MultiGzDecoder;
 use noodles::bgzf;
 
-/// Target size of a block of records for a file read by many threads.
-pub(crate) const CHUNK_SIZE: usize = 8 * 1024 * 1024;
-/// Target size of a block when many files are read at once, each by
-/// fewer threads. Small enough that blocks in flight for every file stay
-/// within a few hundred megabytes.
-pub(crate) const MIN_CHUNK_SIZE: usize = 1024 * 1024;
-// Threads per file that get the largest blocks.
-const FULL_CHUNK_THREADS: usize = 8;
-
-/// Block size for a file read by `threads` threads.
-pub(crate) fn chunk_size_for(threads: usize) -> usize {
-    (CHUNK_SIZE / FULL_CHUNK_THREADS * threads).clamp(MIN_CHUNK_SIZE, CHUNK_SIZE)
-}
+/// Target size of a block of records. Larger blocks use more memory for every
+/// file read at once, without reading files faster.
+pub(crate) const CHUNK_SIZE: usize = 256 * 1024;
 
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 // Header length needed to find the BGZF extra field.
@@ -136,7 +126,7 @@ impl<R: Read> ChunkReader<R> {
             if let Some(cut) = record_boundary(&buffer) {
                 return Ok(Some(self.take(buffer, Some(cut))));
             }
-            target = buffer.len() + self.chunk_size;
+            target = buffer.len() * 2;
         }
     }
 
@@ -251,6 +241,23 @@ mod test {
         assert!(chunks.iter().all(|c| c.data.starts_with(b"@")));
         let firsts: Vec<u64> = chunks.iter().map(|c| c.first_read).collect();
         assert_eq!(firsts, vec![0, 1, 2]);
+    }
+
+    #[test]
+    fn test_record_longer_than_many_chunks() {
+        let read = "A".repeat(5_000);
+        let long = format!("@r1\n{read}\n+\n{}\n", "I".repeat(5_000));
+        let records = format!("{long}@r2\nAC\n+\nII\n{long}");
+        let mut reader = ChunkReader::new(records.as_bytes(), 64);
+        let mut joined = Vec::new();
+        let mut reads = 0;
+        while let Some(chunk) = reader.next_chunk(Vec::new()).unwrap() {
+            assert_eq!(chunk.first_read, reads);
+            reads += count_records(&chunk.data);
+            joined.extend_from_slice(&chunk.data);
+        }
+        assert_eq!(joined, records.as_bytes());
+        assert_eq!(reads, 3);
     }
 
     #[test]

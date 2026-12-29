@@ -32,7 +32,7 @@ use crate::stats::read::{ReadRecord, ReadSummary};
 
 use accumulate::{ReadAccumulator, detect_offset};
 use adapters::ReadReferences;
-use chunk::{ChunkReader, chunk_size_for, open_fastq, recycle};
+use chunk::{CHUNK_SIZE, ChunkReader, open_fastq, recycle};
 use report::{ReadMetrics, SampleReadReport};
 pub use sketch::DEFAULT_DUP_SKETCH_SIZE;
 use sketch::DuplicationSketch;
@@ -67,7 +67,7 @@ impl<'a> FastqAnalyzer<'a> {
             threads,
             dup_sketch_size: DEFAULT_DUP_SKETCH_SIZE,
             references: ReadReferences::builtin(),
-            chunk_size: chunk_size_for(threads),
+            chunk_size: CHUNK_SIZE,
             progress: None,
         }
     }
@@ -184,7 +184,7 @@ pub(crate) fn count_reads_with_progress(
     reporter: Option<&dyn ProgressReporter>,
 ) -> Result<usize> {
     let mut reader = open_fastq(path, decode_threads)?;
-    let mut buffer = vec![0u8; chunk_size_for(decode_threads)];
+    let mut buffer = vec![0u8; CHUNK_SIZE];
     let mut lines = 0;
     let mut last = None;
     loop {

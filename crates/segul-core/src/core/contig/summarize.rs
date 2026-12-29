@@ -98,8 +98,7 @@ impl<'a> ContigSummaryHandler<'a> {
         let contig_report = ContigReport::new(&contig_summary);
         builder
             .outputs(self.output, [("summary", summary.clone())])
-            .statistics(&contig_report)?
-            .write_to(&report)?;
+            .write_with_statistics(&report, &contig_report)?;
         spin.finish_with_message("Finished processing contig files\n");
         self.print_output_info(&report);
         Ok(ContigSummaryFiles { summary, report })

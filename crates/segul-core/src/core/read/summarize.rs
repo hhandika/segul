@@ -219,8 +219,7 @@ impl<'a> GenomicReadSummary<'a> {
                 let report_out = report_path(self.output, self.prefix);
                 builder
                     .outputs(self.output, [("summary", summary.clone())])
-                    .statistics(&report)?
-                    .write_to(&report_out)?;
+                    .write_with_statistics(&report_out, &report)?;
                 ReadSummaryFiles {
                     summary,
                     mode: *self.mode,
@@ -239,8 +238,7 @@ impl<'a> GenomicReadSummary<'a> {
                 let report_out = report_path(self.output, self.prefix);
                 builder
                     .outputs(self.output, [("summary", summary.clone())])
-                    .statistics(&report)?
-                    .write_to(&report_out)?;
+                    .write_with_statistics(&report_out, &report)?;
                 ReadSummaryFiles {
                     summary,
                     mode: *self.mode,
@@ -400,8 +398,7 @@ impl<'a> GenomicReadSummary<'a> {
                     ("distributions", distributions.clone()),
                 ],
             )
-            .statistics(&report)?
-            .write_to(&report_out)?;
+            .write_with_statistics(&report_out, &report)?;
         Ok(ReadSummaryFiles {
             summary,
             mode: *self.mode,

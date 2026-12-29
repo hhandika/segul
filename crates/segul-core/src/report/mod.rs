@@ -375,28 +375,24 @@ impl RunReport {
 
     /// Write formatted JSON to `path`, creating parent directories if needed.
     pub fn write(&self, path: &Path) -> Result<()> {
-        if let Some(parent) = path.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Failed creating {}", parent.display()))?;
-        }
-        self.write_file(path)
-            .with_context(|| format!("Failed writing {}", path.display()))
-    }
-
-    fn write_file(&self, path: &Path) -> Result<()> {
-        let mut file = BufWriter::new(File::create(path)?);
-        self.write_json(&mut file)?;
-        file.flush()?;
-        Ok(())
+        self.content(self.statistics.as_ref()).write(path)
     }
 
     fn write_json<W: Write>(&self, writer: W) -> Result<()> {
-        let mut serializer =
-            serde_json::Serializer::with_formatter(writer, ReportFormatter::default());
-        self.serialize(&mut serializer)?;
-        Ok(())
+        self.content(self.statistics.as_ref()).write_json(writer)
+    }
+
+    /// The report with `statistics` in place of its own.
+    fn content<'a, S: Serialize>(&'a self, statistics: Option<&'a S>) -> ReportContent<'a, S> {
+        ReportContent {
+            schema_version: self.schema_version,
+            kind: self.kind,
+            run: &self.run,
+            inputs: &self.inputs,
+            parameters: &self.parameters,
+            outputs: &self.outputs,
+            statistics,
+        }
     }
 
     /// Parse `parameters` into a strongly typed [`TaskParameters`] variant.
@@ -441,6 +437,47 @@ impl RunReport {
     /// Check whether `path` is a `RunReport` JSON file (schema v2 or later).
     pub fn is_run_report_file(path: &Path) -> bool {
         Self::from_path(path).is_ok()
+    }
+}
+
+/// The fields of a [`RunReport`], with statistics of any type. Large ones are
+/// written from here, without a copy as a JSON [`Value`].
+#[derive(Serialize)]
+struct ReportContent<'a, S: Serialize> {
+    schema_version: u32,
+    kind: TaskKind,
+    run: &'a RunMetadata,
+    inputs: &'a InputManifest,
+    parameters: &'a Value,
+    outputs: &'a OutputManifest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    statistics: Option<&'a S>,
+}
+
+impl<S: Serialize> ReportContent<'_, S> {
+    fn write(&self, path: &Path) -> Result<()> {
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed creating {}", parent.display()))?;
+        }
+        self.write_file(path)
+            .with_context(|| format!("Failed writing {}", path.display()))
+    }
+
+    fn write_file(&self, path: &Path) -> Result<()> {
+        let mut file = BufWriter::new(File::create(path)?);
+        self.write_json(&mut file)?;
+        file.flush()?;
+        Ok(())
+    }
+
+    fn write_json<W: Write>(&self, writer: W) -> Result<()> {
+        let mut serializer =
+            serde_json::Serializer::with_formatter(writer, ReportFormatter::default());
+        self.serialize(&mut serializer)?;
+        Ok(())
     }
 }
 
@@ -636,6 +673,18 @@ impl RunReportBuilder {
         let report = self.build()?;
         report.write(report_path)?;
         Ok(report)
+    }
+
+    /// Build the report and write it to `report_path` with `statistics`.
+    ///
+    /// Uses less memory than [`Self::statistics`] with [`Self::write_to`] for
+    /// large statistics, but does not return the report.
+    pub fn write_with_statistics<T: Serialize>(
+        self,
+        report_path: &Path,
+        statistics: &T,
+    ) -> Result<()> {
+        self.build()?.content(Some(statistics)).write(report_path)
     }
 
     /// Build the report, write it to `report_path`, and return both.
@@ -862,6 +911,60 @@ mod test {
         assert_eq!(report.schema_version, SCHEMA_VERSION);
         assert_eq!(SCHEMA_VERSION, 3);
         assert_eq!(report.run.platform.gpu_backend.as_deref(), Some("cuda"));
+    }
+
+    #[test]
+    fn test_write_with_statistics_matches_copy() {
+        #[derive(Serialize)]
+        struct Locus {
+            name: &'static str,
+            chars: BTreeMap<char, usize>,
+            gc: Option<f64>,
+        }
+        let locus = |name, gc| Locus {
+            name,
+            chars: BTreeMap::from([('T', 2), ('A', 1)]),
+            gc,
+        };
+        // JSON has no NaN, so both ways should write null.
+        let statistics = [
+            locus("b", Some(0.1)),
+            locus("a", None),
+            locus("c", Some(f64::NAN)),
+        ];
+        let dir = tempfile::TempDir::new().unwrap();
+        let direct_path = dir.path().join("new").join("direct.json");
+        let copied_path = dir.path().join("copied.json");
+        let builder = || RunReportBuilder::new(TaskKind::AlignSummary, &ReportContext::default());
+        builder()
+            .write_with_statistics(&direct_path, &statistics)
+            .unwrap();
+        let returned = builder()
+            .statistics(&statistics)
+            .unwrap()
+            .write_to(&copied_path)
+            .unwrap();
+
+        let direct = RunReport::from_path(&direct_path).unwrap();
+        let copied = RunReport::from_path(&copied_path).unwrap();
+        assert_eq!(copied, returned);
+        assert_eq!(direct.statistics, copied.statistics);
+        assert_eq!(direct.kind, copied.kind);
+        assert_eq!(direct.outputs, copied.outputs);
+        assert_eq!(direct.schema_version, SCHEMA_VERSION);
+    }
+
+    #[test]
+    fn test_written_fields_match_run_report() {
+        // `ReportContent` repeats the fields of `RunReport`.
+        for stats in [None, Some(serde_json::json!({ "loci": [1, 2] }))] {
+            let mut report = RunReportBuilder::new(TaskKind::TreeInfer, &ReportContext::default())
+                .build()
+                .unwrap();
+            report.statistics = stats;
+            let pretty: Value = serde_json::from_str(&report.to_json_pretty().unwrap()).unwrap();
+            assert_eq!(pretty, serde_json::to_value(&report).unwrap());
+        }
     }
 
     #[test]

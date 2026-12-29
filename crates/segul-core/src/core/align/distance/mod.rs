@@ -351,8 +351,7 @@ impl<'a> AlignmentDistance<'a> {
         report_builder
             .compute_device(&self.compute.used_device_info())
             .outputs(self.output_dir, report_outputs)
-            .statistics(&dist_report)?
-            .write_to(&report_path)?;
+            .write_with_statistics(&report_path, &dist_report)?;
         outputs.push(("Report", report_path.clone()));
         spin.finish_with_message("Finished computing pairwise distances!\n");
         self.log_unassigned(&results);

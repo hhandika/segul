@@ -193,8 +193,7 @@ impl<'a> AlignmentSummary<'a> {
         let report = report_path(self.output, prefix);
         builder
             .outputs(self.output, outputs)
-            .statistics(&align_report)?
-            .write_to(&report)?;
+            .write_with_statistics(&report, &align_report)?;
         log::info!("{:18}: {}", "Report", report.display());
         Ok(AlignSummaryFiles {
             locus,

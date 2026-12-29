@@ -77,12 +77,16 @@ trait FileWriter {
 /// the exception: they are rewritten in place.
 pub fn create_new_file(path: &Path) -> Result<File> {
     create_parent_directory(path)?;
-    ensure_new_file(path)?;
+    // Only look for an existing file after a failure. Looking up every file
+    // first makes threads that write to the same folder wait for each other.
     OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(path)
-        .with_context(|| format!("Failed writing to {}", path.display()))
+        .or_else(|error| {
+            ensure_new_file(path)?;
+            Err(error).with_context(|| format!("Failed writing to {}", path.display()))
+        })
 }
 
 /// Return an error when `path` already exists. Use it before writing an
@@ -107,4 +111,46 @@ fn create_parent_directory(path: &Path) -> Result<()> {
     fs::create_dir_all(dir_name)
         .with_context(|| format!("Failed creating an output directory for {}", path.display()))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod test {
+    use std::io::Write;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn test_create_new_file_with_folder() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("sub").join("locus.fas");
+        let mut file = create_new_file(&path).unwrap();
+        file.write_all(b">a").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b">a");
+    }
+
+    #[test]
+    fn test_create_new_file_keeps_existing() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("locus.fas");
+        fs::write(&path, "old").unwrap();
+        let error = create_new_file(&path).unwrap_err().to_string();
+        assert!(error.contains("Output file already exists"), "{error}");
+        assert!(error.contains("locus.fas"), "{error}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), "old");
+        // A folder with the same name gives the same error.
+        let error = create_new_file(dir.path()).unwrap_err().to_string();
+        assert!(error.contains("Output file already exists"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn test_create_new_file_reports_other_errors() {
+        let dir = TempDir::new().unwrap();
+        // Longer than file names can be.
+        let path = dir.path().join("a".repeat(300));
+        let error = create_new_file(&path).unwrap_err().to_string();
+        assert!(error.contains("Failed writing to"), "{error}");
+    }
 }
