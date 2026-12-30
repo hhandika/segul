@@ -12,8 +12,8 @@ use crate::color::ui::ChartTokens;
 use crate::color::{Rgb, best_text_on};
 use crate::layout::{
     AXIS_TITLE_SIZE, BAR_RADIUS, CHAR_WIDTH, COLORBAR_SPACE, COLORBAR_WIDTH, MAX_ANNOTATED_CELLS,
-    MAX_LABEL_CHARS, PX_TO_PT, X_LABEL_AREA, Y_LABEL_AREA, format_tick, padded_range,
-    truncate_label, x_label_area, y_axis_range,
+    MAX_LABEL_CHARS, MIN_LABEL_PT, PX_TO_PT, X_LABEL_AREA, Y_LABEL_AREA, fit_labels, format_tick,
+    padded_range, truncate_label, x_label_area, y_axis_range,
 };
 use crate::spec::{ChartKind, LegendPosition, PlotSpec};
 use crate::typst::markup::{
@@ -523,8 +523,16 @@ pub(super) fn emit_heatmap(
 
     emit_x_categories(out, &layout, &heatmap.cols, px_w, tokens);
     let label_box_w = (layout.plot_left - 8.0 * layout.scale).max(20.0);
-    let label_box_h = layout.label_pt * 1.6;
-    for (row, label) in heatmap.rows.iter().enumerate() {
+    let row_room = (layout.plot_left - 5.0 * layout.scale - layout.axis_title_pt * 2.0).max(20.0);
+    let fit = fit_labels(
+        &heatmap.rows,
+        layout.label_pt,
+        MIN_LABEL_PT * layout.scale,
+        cell_h,
+        row_room,
+    );
+    let label_box_h = fit.size * 1.6;
+    for (row, label) in heatmap.rows.iter().enumerate().step_by(fit.step) {
         let cy = layout.plot_top + (row as f64 + 0.5) * cell_h;
         emit_right_text(
             out,
@@ -533,7 +541,7 @@ pub(super) fn emit_heatmap(
             label_box_w,
             label_box_h,
             &truncate_label(label),
-            layout.label_pt,
+            fit.size,
             tokens.text,
         );
     }

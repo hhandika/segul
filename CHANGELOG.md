@@ -28,6 +28,8 @@ New Features:
 - PDF and Typst charts with `--plot-format`, PNG resolution with `--plot-dpi`, and archival PDF with `--plot-archival`.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Pages of composed figures that fit their panels.
+- Separate top, bottom, left, and right margins in composed figures.
+- Long axis labels of charts stay on one line and shrink to fit. Labels that are still too close are skipped.
 - Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
 - Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
 - Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
@@ -64,6 +66,7 @@ Breaking Changes:
 - `PageSize` of composed figures has a new `Fit` variant; exhaustive matches need it.
 - Charts look different, as Typst now draws them all, like figures in SEGUI. PNG charts are 300 dpi, and SVG charts need a font.
 - Remove `PlotRenderer`, `PlotBackend`, and the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`. The `plot` feature of `segul-core` now writes every format.
+- `margin_mm` of `CompositionLayout` and `PageStyle` is now a `PageMargins`, with a value for each side. Convert a number with `.into()`.
 - `TaskKind` and `TaskParameters` have a new `FigureCompose` variant; exhaustive matches need it.
 - `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
 

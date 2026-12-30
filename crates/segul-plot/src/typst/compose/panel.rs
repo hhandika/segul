@@ -227,7 +227,7 @@ pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Ve
         let col_gap = layout.column_gutter_mm.max(0.0) * PT_PER_MM;
         let row_gap = layout.row_gutter_mm.max(0.0) * PT_PER_MM;
         let margin = style.margin_pt(&layout);
-        let usable_w = page_w - 2.0 * margin;
+        let usable_w = page_w - margin.left - margin.right;
         if grid.columns == 0 {
             bail!("Page {} needs at least one column", page + 1);
         }
@@ -244,7 +244,7 @@ pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Ve
             .unwrap_or(0)
             .max(grid.rows)
             .max(1);
-        let usable_h = page_h - 2.0 * margin - title_h;
+        let usable_h = page_h - margin.top - margin.bottom - title_h;
         let cols = grid.columns as f64;
         let col_w = (usable_w - col_gap * (cols - 1.0)) / cols;
         let row_h = (usable_h - row_gap * (rows as f64 - 1.0)) / rows as f64 - ROUNDING_PT;
@@ -286,8 +286,8 @@ pub fn panel_boxes(layout: &CompositionLayout, pages: &[PageSlots]) -> Result<Ve
                 row: cell.row,
                 col_span: cell.col_span,
                 row_span: cell.row_span,
-                x_pt: margin + cell.column as f64 * (col_w + col_gap) + inset,
-                y_pt: margin
+                x_pt: margin.left + cell.column as f64 * (col_w + col_gap) + inset,
+                y_pt: margin.top
                     + title_h
                     + cell.row as f64 * (row_h + row_gap)
                     + inset

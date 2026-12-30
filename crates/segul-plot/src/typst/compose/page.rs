@@ -123,13 +123,110 @@ pub enum PanelTitlePlacement {
     Label,
 }
 
+/// Space around the panels of a page, in millimeters. Written as one number
+/// when every side is the same.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(from = "MarginsForm", into = "MarginsForm")]
+pub struct PageMargins {
+    pub top: f64,
+    pub right: f64,
+    pub bottom: f64,
+    pub left: f64,
+}
+
+impl PageMargins {
+    /// The same margin on every side.
+    pub const fn all(mm: f64) -> Self {
+        Self {
+            top: mm,
+            right: mm,
+            bottom: mm,
+            left: mm,
+        }
+    }
+
+    /// Whether every side is the same.
+    pub fn is_uniform(&self) -> bool {
+        *self == Self::all(self.top)
+    }
+
+    // The margins in points, none below 0.
+    pub(super) fn to_pt(self) -> Self {
+        let pt = |mm: f64| mm.max(0.0) * PT_PER_MM;
+        Self {
+            top: pt(self.top),
+            right: pt(self.right),
+            bottom: pt(self.bottom),
+            left: pt(self.left),
+        }
+    }
+}
+
+impl Default for PageMargins {
+    fn default() -> Self {
+        Self::all(12.0)
+    }
+}
+
+impl From<f64> for PageMargins {
+    fn from(mm: f64) -> Self {
+        Self::all(mm)
+    }
+}
+
+// How margins are stored in recipes.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum MarginsForm {
+    All(f64),
+    Sides {
+        top: f64,
+        right: f64,
+        bottom: f64,
+        left: f64,
+    },
+}
+
+impl From<MarginsForm> for PageMargins {
+    fn from(form: MarginsForm) -> Self {
+        match form {
+            MarginsForm::All(mm) => Self::all(mm),
+            MarginsForm::Sides {
+                top,
+                right,
+                bottom,
+                left,
+            } => Self {
+                top,
+                right,
+                bottom,
+                left,
+            },
+        }
+    }
+}
+
+impl From<PageMargins> for MarginsForm {
+    fn from(margins: PageMargins) -> Self {
+        if margins.is_uniform() {
+            return Self::All(margins.top);
+        }
+        Self::Sides {
+            top: margins.top,
+            right: margins.right,
+            bottom: margins.bottom,
+            left: margins.left,
+        }
+    }
+}
+
 /// Page settings shared by every page of a composition.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CompositionLayout {
     pub page: PageSize,
     pub landscape: bool,
-    pub margin_mm: f64,
+    pub margin_mm: PageMargins,
     pub column_gutter_mm: f64,
     pub row_gutter_mm: f64,
     /// Title above the panels of the first page.
@@ -153,7 +250,7 @@ impl Default for CompositionLayout {
         Self {
             page: PageSize::A4,
             landscape: false,
-            margin_mm: 12.0,
+            margin_mm: PageMargins::default(),
             column_gutter_mm: 4.0,
             row_gutter_mm: 6.0,
             title: None,
@@ -257,9 +354,9 @@ pub struct PageStyle {
     /// Turns the paper sideways.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub landscape: Option<bool>,
-    /// Margin of this page.
+    /// Margins of this page.
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub margin_mm: Option<f64>,
+    pub margin_mm: Option<PageMargins>,
     /// Gap between columns.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub column_gutter_mm: Option<f64>,
@@ -290,9 +387,9 @@ pub struct PageStyle {
 }
 
 impl PageStyle {
-    /// Margin of the page in points.
-    pub fn margin_pt(&self, layout: &CompositionLayout) -> f64 {
-        self.margin_mm.unwrap_or(layout.margin_mm).max(0.0) * PT_PER_MM
+    /// Margins of the page in points.
+    pub fn margin_pt(&self, layout: &CompositionLayout) -> PageMargins {
+        self.margin_mm.unwrap_or(layout.margin_mm).to_pt()
     }
 
     /// Background of the page, or none for the theme's.

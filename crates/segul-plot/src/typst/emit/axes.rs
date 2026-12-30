@@ -6,7 +6,9 @@ use std::ops::Range;
 use super::LayoutBox;
 use crate::color::Rgb;
 use crate::color::ui::ChartTokens;
-use crate::layout::{format_tick, nice_ticks, rotate_labels, truncate_label};
+use crate::layout::{
+    MIN_LABEL_PT, fit_labels, format_tick, nice_ticks, rotate_labels, text_width_em, truncate_label,
+};
 use crate::spec::{LegendPosition, PlotSpec};
 use crate::typst::markup::{
     hline as emit_hline, num as fmt, rgb as typst_rgb, rgba as typst_rgba, string as typst_str,
@@ -176,23 +178,32 @@ pub(super) fn emit_x_categories(
     }
     let rotate = rotate_labels(categories, px_w);
     let x_range = -0.5..(categories.len() as f64 - 0.5);
-    let slot_w = (layout.plot_w() / categories.len() as f64).max(16.0);
-    let label_h = layout.label_pt * 1.6;
-    let rotated_h = (layout.height_pt - layout.plot_bottom - layout.axis_title_pt * 1.8).max(20.0);
+    let slot_w = layout.plot_w() / categories.len() as f64;
+    let min_pt = MIN_LABEL_PT * layout.scale;
+    let top = layout.plot_bottom + 4.0 * layout.scale;
+    let rotated_h = (layout.height_pt - top - layout.axis_title_pt * 1.8).max(20.0);
+    let fit = if rotate {
+        fit_labels(categories, layout.label_pt, min_pt, slot_w, rotated_h)
+    } else {
+        fit_labels(categories, layout.label_pt, min_pt, f64::INFINITY, slot_w)
+    };
+    let label_h = fit.size * 1.6;
 
-    for (i, label) in categories.iter().enumerate() {
+    for (i, label) in categories.iter().enumerate().step_by(fit.step) {
         let px = layout.map_x(i as f64, &x_range);
         let short = truncate_label(label);
         if rotate {
-            let box_w = slot_w.max(label_h);
+            // A box at least as long as the label keeps it on one line.
+            let length = rotated_h.max(text_width_em(&short) * fit.size);
             let _ = writeln!(
                 out,
-                "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt, align(center + top, rotate(-90deg, reflow: true, text(size: {}pt, fill: {}, {})))))",
-                fmt(px - box_w * 0.5),
-                fmt(layout.plot_bottom + 4.0 * layout.scale),
-                fmt(box_w),
-                fmt(rotated_h),
-                fmt(layout.label_pt),
+                "#place(top + left, dx: {}pt, dy: {}pt, box(width: {}pt, height: {}pt, align(center + top, rotate(-90deg, reflow: true, box(width: {}pt, align(right, text(size: {}pt, fill: {}, {})))))))",
+                fmt(px - label_h * 0.5),
+                fmt(top),
+                fmt(label_h),
+                fmt(length),
+                fmt(length),
+                fmt(fit.size),
                 typst_rgb(tokens.text),
                 typst_str(&short)
             );
@@ -200,11 +211,11 @@ pub(super) fn emit_x_categories(
             emit_centered_text(
                 out,
                 px,
-                layout.plot_bottom + 4.0 * layout.scale + label_h * 0.5,
-                slot_w,
+                layout.plot_bottom + 4.0 * layout.scale + layout.label_pt * 0.8,
+                slot_w.max(16.0),
                 label_h,
                 &short,
-                layout.label_pt,
+                fit.size,
                 tokens.text,
                 false,
             );

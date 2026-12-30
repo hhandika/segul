@@ -67,7 +67,7 @@ fn panels_size(
 ) -> (f64, f64) {
     let col_gap = layout.column_gutter_mm.max(0.0) * PT_PER_MM;
     let row_gap = layout.row_gutter_mm.max(0.0) * PT_PER_MM;
-    let margin = layout.margin_mm.max(0.0) * PT_PER_MM;
+    let margin = layout.margin_mm.to_pt();
     let cells = place_cells(grid, slots);
     let mut col_w = MIN_PANEL_PT;
     let mut row_h = MIN_PANEL_PT;
@@ -91,16 +91,19 @@ fn panels_size(
     let (cols, rows) = (grid.columns.max(1) as f64, rows as f64);
     let title_h = if has_title { TITLE_HEIGHT_PT } else { 0.0 };
     // Room for rounding on both sides keeps panels at full size.
-    let width = cols * col_w + (cols - 1.0) * col_gap + 2.0 * margin + ROUNDING_PT;
-    let height =
-        rows * (row_h + 2.0 * ROUNDING_PT) + (rows - 1.0) * row_gap + 2.0 * margin + title_h;
+    let width = cols * col_w + (cols - 1.0) * col_gap + margin.left + margin.right + ROUNDING_PT;
+    let height = rows * (row_h + 2.0 * ROUNDING_PT)
+        + (rows - 1.0) * row_gap
+        + margin.top
+        + margin.bottom
+        + title_h;
     (width, height)
 }
 
 #[cfg(test)]
 mod test {
     use super::*;
-    use crate::typst::compose::{PageStyle, PanelBorder, panel_boxes};
+    use crate::typst::compose::{PageMargins, PageStyle, PanelBorder, panel_boxes};
     use crate::typst::items::{LineItem, ShapeItem};
 
     fn fit(
@@ -125,6 +128,12 @@ mod test {
     fn test_panels_keep_their_size() {
         let layout = CompositionLayout {
             title: Some("Figure".into()),
+            margin_mm: PageMargins {
+                top: 5.0,
+                right: 10.0,
+                bottom: 20.0,
+                left: 30.0,
+            },
             ..CompositionLayout::default()
         };
         let slots = [

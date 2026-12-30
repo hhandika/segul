@@ -20,6 +20,8 @@ pub(crate) const TITLE_AREA: u32 = 40;
 // Approximate label character width in pixels at LABEL_SIZE.
 pub(crate) const CHAR_WIDTH: u32 = 8;
 pub(crate) const MAX_LABEL_CHARS: usize = 24;
+// Smallest axis label in points; closer labels are skipped.
+pub(crate) const MIN_LABEL_PT: f64 = 4.5;
 pub(crate) const COLORBAR_SPACE: u32 = 110;
 pub(crate) const COLORBAR_WIDTH: i32 = 20;
 // Heatmaps with more cells than this skip value annotations.
@@ -121,6 +123,49 @@ pub(crate) fn label_width(labels: &[String]) -> u32 {
     chars as u32 * CHAR_WIDTH
 }
 
+/// Text size and spacing of axis labels: every `step`th label is drawn.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct LabelFit {
+    pub(crate) size: f64,
+    pub(crate) step: usize,
+}
+
+/// Fits single-line labels of up to `size` into `length`, with a label every
+/// `slot`. Labels shrink to `min_size`, then some are skipped.
+pub(crate) fn fit_labels(
+    labels: &[String],
+    size: f64,
+    min_size: f64,
+    slot: f64,
+    length: f64,
+) -> LabelFit {
+    let widest = labels
+        .iter()
+        .map(|l| text_width_em(&truncate_label(l)))
+        .fold(0.0, f64::max);
+    let size = if widest > 0.0 {
+        size.min(length / widest)
+    } else {
+        size
+    };
+    let size = size.min(slot).max(min_size);
+    let step = (size / slot.max(f64::EPSILON)).ceil().max(1.0) as usize;
+    LabelFit { size, step }
+}
+
+/// Approximate width of `text` in ems, on the wide side for common fonts.
+pub(crate) fn text_width_em(text: &str) -> f64 {
+    text.chars()
+        .map(|c| match c {
+            'M' | 'W' | 'm' | 'w' | '…' | '%' | '@' => 1.0,
+            'i' | 'j' | 'l' | 't' | 'f' | 'r' | 'I' | '.' | ',' | ':' | '|' | ' ' | '-' => 0.42,
+            c if c.is_uppercase() => 0.76,
+            c if c.is_ascii() => 0.64,
+            _ => 1.0,
+        })
+        .sum()
+}
+
 pub(crate) fn rotate_labels(categories: &[String], width: u32) -> bool {
     if categories.is_empty() {
         return false;
@@ -200,6 +245,25 @@ fn collect_ticks(min: f64, max: f64, step: f64) -> Vec<f64> {
 #[cfg(test)]
 mod test {
     use super::*;
+
+    #[test]
+    fn test_fit_labels() {
+        let labels = vec!["GENUS_SPECIES_KU165320".to_string(); 3];
+        let wide = text_width_em(&labels[0]);
+        let fit = |slot, length| fit_labels(&labels, 10.0, 4.0, slot, length);
+        // Enough room keeps the size.
+        let roomy = LabelFit {
+            size: 10.0,
+            step: 1,
+        };
+        assert_eq!(fit(12.0, 500.0), roomy);
+        // Short and narrow spaces shrink labels.
+        assert!((fit(12.0, 100.0).size * wide - 100.0).abs() < 1e-9);
+        assert_eq!(fit(6.0, 500.0).size, 6.0);
+        // Labels at the smallest size are skipped instead.
+        assert_eq!(fit(1.5, 500.0), LabelFit { size: 4.0, step: 3 });
+        assert_eq!(fit_labels(&[], 10.0, 4.0, 5.0, 0.0).step, 1);
+    }
 
     #[test]
     fn test_truncate_label() {

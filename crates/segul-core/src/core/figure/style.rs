@@ -197,13 +197,13 @@ mod test {
         let mut donor = fixture();
         donor.layout.title = Some("Theirs".to_string());
         donor.layout.theme = Theme::Dark;
-        donor.layout.margin_mm = 3.0;
+        donor.layout.margin_mm = 3.0.into();
         donor.pages.truncate(1);
         donor.pages[0].style.label_size_pt = Some(21.0);
         let styled = import_styles(&target, &donor);
         assert_eq!(styled.layout.title.as_deref(), Some("Mine"));
         assert_eq!(styled.layout.theme, Theme::Dark);
-        assert_eq!(styled.layout.margin_mm, 3.0);
+        assert_eq!(styled.layout.margin_mm, 3.0.into());
         assert_eq!(styled.pages.len(), target.pages.len());
         for (page, before) in styled.pages.iter().zip(&target.pages) {
             assert_eq!(page.style.label_size_pt, Some(21.0));

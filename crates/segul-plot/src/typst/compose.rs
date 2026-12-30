@@ -47,7 +47,7 @@ mod panel;
 pub use fit::MAX_FIT_PAGE_MM;
 pub(crate) use fit::fit_page_size;
 pub use page::{
-    ComposedPage, CompositionLayout, PageGrid, PageSize, PageStyle, PanelLabels,
+    ComposedPage, CompositionLayout, PageGrid, PageMargins, PageSize, PageStyle, PanelLabels,
     PanelTitlePlacement,
 };
 use panel::emit_panel;
@@ -327,8 +327,8 @@ impl Composition {
                     out,
                     "#place(top + left, dx: {}pt, dy: {}pt, text(size: 16pt, weight: \"bold\", \
                      {}))",
-                    num(margin),
-                    num(margin),
+                    num(margin.left),
+                    num(margin.top),
                     string(title)
                 );
             }
@@ -649,7 +649,7 @@ mod test {
             rows: 1,
         };
         let own = PageStyle {
-            margin_mm: Some(2.0),
+            margin_mm: Some(2.0.into()),
             background: Some(Rgb::new(0, 0, 0)),
             ..PageStyle::default()
         };
@@ -674,6 +674,55 @@ mod test {
         // Pages without a style keep the layout's background.
         let json = serde_json::to_string(&composition.pages[0]).unwrap();
         assert!(!json.contains("margin_mm"));
+    }
+
+    #[test]
+    fn test_margins_of_each_side() {
+        let margins = PageMargins {
+            top: 5.0,
+            right: 10.0,
+            bottom: 20.0,
+            left: 30.0,
+        };
+        let layout = CompositionLayout {
+            margin_mm: margins,
+            title: Some("Figure".into()),
+            ..CompositionLayout::default()
+        };
+        let grid = PageGrid {
+            columns: 1,
+            rows: 1,
+        };
+        let pages = [
+            (grid, PageStyle::default(), vec![slot(1, 1)]),
+            (grid, PageStyle::default(), vec![slot(1, 1)]),
+        ];
+        let boxes = panel_boxes(&layout, &pages).unwrap();
+        let mm = |pt: f64| pt / PT_PER_MM;
+        let b = &boxes[1][0];
+        assert!((mm(b.x_pt) - 30.0).abs() < 1e-9);
+        assert!((mm(b.y_pt) - 5.0).abs() < 1e-9);
+        assert!((mm(595.28 - b.x_pt - b.width_pt) - 10.0).abs() < 1e-6);
+        assert!((mm(841.89 - b.y_pt - b.height_pt) - 20.0).abs() < 0.05);
+        let mut composition =
+            Composition::new(vec![ComposedPage::new(1, 1, vec![Panel::new(block())])]);
+        composition.layout = layout.clone();
+        let title = format!(
+            "#place(top + left, dx: {}pt, dy: {}pt, text(size: 16pt",
+            num(30.0 * PT_PER_MM),
+            num(5.0 * PT_PER_MM)
+        );
+        assert!(composition.to_typst().unwrap().contains(&title));
+
+        // Recipes keep one number unless the sides differ.
+        let json = serde_json::to_value(&layout).unwrap();
+        assert_eq!(json["margin_mm"]["left"], 30.0);
+        let read: CompositionLayout = serde_json::from_value(json).unwrap();
+        assert_eq!(read, layout);
+        let json = serde_json::to_value(CompositionLayout::default()).unwrap();
+        assert_eq!(json["margin_mm"], 12.0);
+        let read: CompositionLayout = serde_json::from_str(r#"{"margin_mm": 3}"#).unwrap();
+        assert_eq!(read.margin_mm, PageMargins::all(3.0));
     }
 
     #[test]
@@ -969,7 +1018,7 @@ mod test {
                 vec![Panel::new(PanelContent::Chart(Box::new(chart())))],
             ),
             ComposedPage::new(1, 1, vec![Panel::new(block())]).with_style(PageStyle {
-                margin_mm: Some(4.0),
+                margin_mm: Some(4.0.into()),
                 background: Some(Rgb::new(20, 20, 40)),
                 landscape: Some(true),
                 ..PageStyle::default()
