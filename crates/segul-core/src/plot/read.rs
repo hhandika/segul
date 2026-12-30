@@ -788,7 +788,7 @@ mod test {
         let dir = tempfile::TempDir::with_prefix("plot").unwrap();
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Typst, &style, &fonts);
         let files = ReadSummaryFiles {
             summary: PathBuf::from(SUMMARY),
             mode,
@@ -806,22 +806,22 @@ mod test {
     fn test_plot_read_summary_minimal() {
         assert_eq!(
             plot_files(SummaryMode::Minimal, None),
-            vec!["read-count.svg"]
+            vec!["read-count.typ"]
         );
     }
 
     #[test]
     fn test_plot_read_summary_complete() {
         let names = plot_files(SummaryMode::Complete, Some(POSITIONS));
-        assert!(names.contains(&"base-composition.svg".to_string()));
-        assert!(names.contains(&"pos-qscore.svg".to_string()));
-        assert!(names.contains(&"pos-qscore_read_1.svg".to_string()));
-        assert!(names.contains(&"pos-composition_read_2.svg".to_string()));
+        assert!(names.contains(&"base-composition.typ".to_string()));
+        assert!(names.contains(&"pos-qscore.typ".to_string()));
+        assert!(names.contains(&"pos-qscore_read_1.typ".to_string()));
+        assert!(names.contains(&"pos-composition_read_2.typ".to_string()));
         // Empty samples get no per-position charts.
         assert!(!names.iter().any(|n| n.contains("read2_1")));
-        assert!(names.contains(&"length-dist.svg".to_string()));
-        assert!(names.contains(&"pos-qscore-box_read_1.svg".to_string()));
-        assert!(names.contains(&"duplication_read_2.svg".to_string()));
+        assert!(names.contains(&"length-dist.typ".to_string()));
+        assert!(names.contains(&"pos-qscore-box_read_1.typ".to_string()));
+        assert!(names.contains(&"duplication_read_2.typ".to_string()));
     }
 
     #[test]

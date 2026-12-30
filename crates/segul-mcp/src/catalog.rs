@@ -36,7 +36,8 @@ pub struct TaskDescription {
     pub cli_subcommand: &'static str,
 }
 
-/// All 27 canonical SEGUL tasks in deterministic display order.
+/// The 27 SEGUL tasks assistants can start, in display order. Figures come
+/// from the SEGUI composer, so they are only rerun from reports.
 pub const ALL_TASKS: &[TaskKind] = &[
     TaskKind::AlignSummary,
     TaskKind::AlignDistance,
@@ -160,6 +161,7 @@ fn summary_of(kind: TaskKind) -> &'static str {
         TaskKind::ReadSummary => {
             "Compute FASTQ read QC statistics, length/GC/Q-score distributions"
         }
+        TaskKind::FigureCompose => "Draw a composed figure again from its report",
         TaskKind::MafSummary => "Summarize whole-genome MAF alignments across files and species",
         TaskKind::MafConvert => "Extract and filter MAF blocks or BED loci into alignments",
         TaskKind::SequenceAdd => "Add sequences from source files into destination files",
@@ -196,6 +198,7 @@ fn cli_subcommand_of(kind: TaskKind) -> &'static str {
         TaskKind::PartitionConvert => "partition convert",
         TaskKind::ContigSummary => "contig summary",
         TaskKind::ReadSummary => "read summary",
+        TaskKind::FigureCompose => "run",
         TaskKind::MafSummary => "maf summary",
         TaskKind::MafConvert => "maf convert",
         TaskKind::SequenceAdd => "sequence add",
@@ -405,6 +408,7 @@ fn schema_of(kind: TaskKind) -> Value {
                 "prefix": opt_str()
             }
         }),
+        TaskKind::FigureCompose => json!({ "type": "object" }),
         TaskKind::MafSummary => json!({
             "type": "object",
             "required": ["naming"],
@@ -725,6 +729,7 @@ pub fn example_of(kind: TaskKind) -> Value {
             "qc_profile": "auto",
             "prefix": null
         }),
+        TaskKind::FigureCompose => json!({}),
         TaskKind::MafSummary => json!({
             "naming": "assembly_prefix",
             "ref_species": null,

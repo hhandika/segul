@@ -12,9 +12,7 @@ keywords = ["plotting", "charts", "color", "svg", "typst"]
 categories = ["visualization", "graphics"]
 
 [features]
-default = ["render"]
-render = ["dep:plotters", "dep:resvg", "dep:usvg", "dep:fontdb", "dep:log"]
-pdf = ["render", "dep:svg2pdf"]
+default = ["typst"]
 typst = [
     "dep:typst",
     "dep:typst-layout",
@@ -31,10 +29,6 @@ colorous.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 log = { workspace = true, optional = true }
-plotters = { workspace = true, optional = true }
-resvg = { workspace = true, optional = true }
-usvg = { workspace = true, optional = true }
-svg2pdf = { workspace = true, optional = true }
 fontdb = { workspace = true, optional = true }
 typst = { workspace = true, optional = true }
 typst-layout = { workspace = true, optional = true }

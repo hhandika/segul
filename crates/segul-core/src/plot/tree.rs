@@ -292,7 +292,7 @@ mod test {
         let plots_dir = dir.path().join("plots");
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let writer = PlotWriter::new(&plots_dir, None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(&plots_dir, None, &PlotFormat::Typst, &style, &fonts);
 
         let mat_files = TreeDistanceFiles {
             summary: dir.path().join("tree_distance_summary.csv"),
@@ -303,8 +303,8 @@ mod test {
         };
         let written_mat = plot_tree_distance(&mat_files, &writer);
         assert_eq!(written_mat.len(), 2);
-        assert!(plots_dir.join("dist-hist_rf.svg").is_file());
-        assert!(plots_dir.join("matrix_rf.svg").is_file());
+        assert!(plots_dir.join("dist-hist_rf.typ").is_file());
+        assert!(plots_dir.join("matrix_rf.typ").is_file());
 
         let tgt_files = TreeDistanceFiles {
             summary: dir.path().join("tree_distance_summary.csv"),
@@ -315,8 +315,8 @@ mod test {
         };
         let written_tgt = plot_tree_distance(&tgt_files, &writer);
         assert_eq!(written_tgt.len(), 4);
-        assert!(plots_dir.join("target-dist_rf.svg").is_file());
-        assert!(plots_dir.join("target-dist_nrf.svg").is_file());
+        assert!(plots_dir.join("target-dist_rf.typ").is_file());
+        assert!(plots_dir.join("target-dist_nrf.typ").is_file());
     }
 
     #[test]

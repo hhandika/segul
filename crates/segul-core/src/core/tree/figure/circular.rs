@@ -1080,7 +1080,7 @@ mod test {
         }
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render() {
         use segul_plot::fonts::PlotFonts;

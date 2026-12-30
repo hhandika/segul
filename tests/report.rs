@@ -4,6 +4,9 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+use segul_core::core::figure::export::{FigureExport, read_figure};
+use segul_core::plot::fonts::PlotFonts;
+use segul_core::plot::typst::recipe::RecipeFormat;
 use segul_core::report::checksum::ENV_CHECKSUM_MODE;
 use segul_core::report::verify::VerifyReport;
 use segul_core::report::{ChecksumMode, RunReport};
@@ -324,4 +327,39 @@ fn test_cli_skips_checksum_of_piped_input() {
     let report = RunReport::from_path(&out.join("report.json")).unwrap();
     assert!(report.inputs.primary[0].sha256.is_none());
     assert!(report.outputs.files[0].sha256.is_some());
+}
+
+#[test]
+fn test_cli_draws_figure_from_report() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let recipe_path = fixture_dir("figure").join("figure.segul-figure.json");
+    let mut recipe = read_figure(&recipe_path).unwrap();
+    recipe.export.format = RecipeFormat::Typst;
+    let first = FigureExport::new(&recipe, &PlotFonts::system())
+        .write(&tmp.path().join("first").join("figure.typ"))
+        .unwrap();
+    assert!(first.report.path.ends_with("figure_report.json"));
+
+    // Draws the same figure in a new folder.
+    let out = tmp.path().join("second");
+    utils::segul(tmp.path())
+        .arg("run")
+        .arg(&first.report.path)
+        .arg("-o")
+        .arg(&out)
+        .assert()
+        .success();
+    assert_eq!(
+        fs::read(&first.files[0]).unwrap(),
+        fs::read(out.join("figure.typ")).unwrap()
+    );
+    let report = out.join("figure_report.json");
+    for (command, expected) in [("verify", ""), ("methods", "SEGUL")] {
+        utils::segul(tmp.path())
+            .args(["report", command])
+            .arg(&report)
+            .assert()
+            .success()
+            .stdout(predicates::str::contains(expected));
+    }
 }

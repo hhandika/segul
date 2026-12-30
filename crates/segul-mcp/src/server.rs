@@ -922,13 +922,13 @@ impl McpHandler for SegulMcpServer {
             },
             ToolDefinition {
                 name: "segul_plot",
-                description: "Render summary charts (SVG or PNG) locally into a run's output mount. Image bytes are never returned to the agent.",
+                description: "Render summary charts (SVG, PNG, PDF, or Typst source) locally into a run's output mount. Image bytes are never returned to the agent.",
                 input_schema: json!({
                     "type": "object",
                     "required": ["run_id"],
                     "properties": {
                         "run_id": { "type": "string" },
-                        "format": { "type": "string", "enum": ["svg", "png"], "default": "svg" },
+                        "format": { "type": "string", "enum": ["svg", "png", "pdf", "typst"], "default": "svg" },
                         "prefix": { "type": "string" }
                     }
                 }),

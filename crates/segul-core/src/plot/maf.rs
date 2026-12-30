@@ -195,10 +195,10 @@ mod test {
         let dir = tempfile::TempDir::with_prefix("plot").unwrap();
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Typst, &style, &fonts);
         let written = plot_maf_summary(Path::new(FILES), Path::new(SPECIES), &writer);
         assert_eq!(written.len(), MafPlot::all().len());
-        assert!(dir.path().join("file-coverage.svg").is_file());
+        assert!(dir.path().join("file-coverage.typ").is_file());
     }
 
     #[test]

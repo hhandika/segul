@@ -1,9 +1,12 @@
 //! Canonical task kinds and strongly typed parameter specifications shared
 //! across SEGUL CLI, SEGUI, and PySEGUL.
 
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
+use segul_plot::typst::recipe::FigureRecipe;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -32,6 +35,8 @@ pub enum TaskKind {
     ContigSummary,
     #[serde(rename = "read.summary")]
     ReadSummary,
+    #[serde(rename = "figure.compose")]
+    FigureCompose,
     #[serde(rename = "maf.summary")]
     MafSummary,
     #[serde(rename = "maf.convert")]
@@ -81,6 +86,7 @@ impl TaskKind {
             Self::PartitionConvert => "partition.convert",
             Self::ContigSummary => "contig.summary",
             Self::ReadSummary => "read.summary",
+            Self::FigureCompose => "figure.compose",
             Self::MafSummary => "maf.summary",
             Self::MafConvert => "maf.convert",
             Self::SequenceAdd => "sequence.add",
@@ -114,6 +120,7 @@ impl TaskKind {
             Self::PartitionConvert => "Partition conversion",
             Self::ContigSummary => "Contig summary",
             Self::ReadSummary => "Read summary",
+            Self::FigureCompose => "Figure composition",
             Self::MafSummary => "MAF summary",
             Self::MafConvert => "MAF conversion",
             Self::SequenceAdd => "Sequence addition",
@@ -164,6 +171,7 @@ impl FromStr for TaskKind {
             "partition.convert" => Ok(Self::PartitionConvert),
             "contig.summary" => Ok(Self::ContigSummary),
             "read.summary" => Ok(Self::ReadSummary),
+            "figure.compose" => Ok(Self::FigureCompose),
             "maf.summary" => Ok(Self::MafSummary),
             "maf.convert" => Ok(Self::MafConvert),
             "sequence.add" => Ok(Self::SequenceAdd),
@@ -185,7 +193,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 27 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all 28 SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),
@@ -199,6 +207,7 @@ pub enum TaskParameters {
     PartitionConvert(PartitionConvertParams),
     ContigSummary(ContigSummaryParams),
     ReadSummary(ReadSummaryParams),
+    FigureCompose(Box<FigureComposeParams>),
     MafSummary(MafSummaryParams),
     MafConvert(MafConvertParams),
     SequenceAdd(SequenceAddParams),
@@ -233,6 +242,7 @@ impl TaskParameters {
             TaskKind::PartitionConvert => Self::PartitionConvert(serde_json::from_value(v)?),
             TaskKind::ContigSummary => Self::ContigSummary(serde_json::from_value(v)?),
             TaskKind::ReadSummary => Self::ReadSummary(serde_json::from_value(v)?),
+            TaskKind::FigureCompose => Self::FigureCompose(serde_json::from_value(v)?),
             TaskKind::MafSummary => Self::MafSummary(serde_json::from_value(v)?),
             TaskKind::MafConvert => Self::MafConvert(serde_json::from_value(v)?),
             TaskKind::SequenceAdd => Self::SequenceAdd(serde_json::from_value(v)?),
@@ -267,6 +277,7 @@ impl TaskParameters {
             Self::PartitionConvert(p) => serde_json::to_value(p),
             Self::ContigSummary(p) => serde_json::to_value(p),
             Self::ReadSummary(p) => serde_json::to_value(p),
+            Self::FigureCompose(p) => serde_json::to_value(p),
             Self::MafSummary(p) => serde_json::to_value(p),
             Self::MafConvert(p) => serde_json::to_value(p),
             Self::SequenceAdd(p) => serde_json::to_value(p),
@@ -285,6 +296,55 @@ impl TaskParameters {
             Self::TreeSummary(p) => serde_json::to_value(p),
         };
         v.context("Failed serializing task parameters")
+    }
+}
+
+/// A composed figure and everything that draws it again.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct FigureComposeParams {
+    /// Name of the figure file. Pages of SVG and PNG add a number to it.
+    pub file_name: String,
+    /// Font the text was drawn with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    /// Primary inputs each source reads, by source id.
+    #[serde(default)]
+    pub sources: BTreeMap<String, FigureSourceInputs>,
+    pub figure: FigureRecipe,
+}
+
+/// Primary inputs of one figure source, by index.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FigureSourceInputs {
+    pub file: usize,
+    /// The right tree of a tanglegram.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub right: Option<usize>,
+}
+
+impl FigureComposeParams {
+    /// The figure with its sources read from `inputs`, in report order.
+    pub fn recipe(&self, inputs: &[PathBuf]) -> Result<FigureRecipe> {
+        let input = |index: usize| -> Result<&Path> {
+            inputs
+                .get(index)
+                .map(PathBuf::as_path)
+                .with_context(|| format!("The figure needs input file {}", index + 1))
+        };
+        let mut recipe = self.figure.clone();
+        for (id, source) in &mut recipe.sources {
+            let Some(files) = self.sources.get(id) else {
+                continue;
+            };
+            source.path = input(files.file)?.to_path_buf();
+            if let (Some(right), Some(settings)) = (files.right, source.settings.as_object_mut()) {
+                settings.insert(
+                    "right_path".to_string(),
+                    serde_json::to_value(input(right)?)?,
+                );
+            }
+        }
+        Ok(recipe)
     }
 }
 

@@ -1017,6 +1017,10 @@ pub fn execute_task(
                 .compute_with_report(primary, output_dir, p.prefix.as_deref())?;
             Ok(report)
         }
+        #[cfg(feature = "figure")]
+        (TaskKind::FigureCompose, TaskParameters::FigureCompose(p)) => {
+            crate::core::figure::export::redraw(p, primary, output_dir, ctx)
+        }
         _ => bail!("Task '{}' is not enabled in this build of segul-core", kind),
     }
 }

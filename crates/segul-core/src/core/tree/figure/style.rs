@@ -1,13 +1,14 @@
 //! How a tree figure looks: axis, legend, sizes, and colors.
 
 use segul_plot::color::{Colormap, Rgb, Theme};
+use serde::{Deserialize, Serialize};
 
 use crate::timescale::band::{AgeScale, Band, RankSelection, bands};
 use crate::timescale::theme::ChartColors;
 use crate::timescale::{Chart, Rank};
 
 /// Axis drawn below the tree.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TreeAxisKind {
     None,
     /// A short bar of a round length.
@@ -18,7 +19,7 @@ pub enum TreeAxisKind {
 }
 
 /// Where the scale bar sits across the tree drawing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TreeScaleBarAlign {
     #[default]
     Left,
@@ -27,7 +28,7 @@ pub enum TreeScaleBarAlign {
 }
 
 /// Corner of the tree drawing that holds the legend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TreeLegendCorner {
     #[default]
     BottomLeft,
@@ -37,7 +38,7 @@ pub enum TreeLegendCorner {
 }
 
 /// What the legend sits on: a filled card, an outline, or nothing.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum TreeLegendBackground {
     #[default]
     Card,
@@ -58,7 +59,7 @@ pub enum TreeLegendNames {
 
 /// A row of a [`TreeLegend`]: a name, such as the support value, and its
 /// key.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum TreeLegendEntry {
     /// Support symbols: filled for `strong`, open for `weak` unless it is
     /// empty, named by the support value.

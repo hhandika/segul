@@ -217,7 +217,7 @@ mod test {
         let plots = dir.path().join("plots");
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let writer = PlotWriter::new(&plots, None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(&plots, None, &PlotFormat::Typst, &style, &fonts);
         let files = DistanceFiles {
             summary: PathBuf::from("../../tests/files/plot/distance_summary.csv"),
             per_locus_dir: per_locus,
@@ -229,9 +229,9 @@ mod test {
         };
         let written = plot_distance(&files, &writer);
         assert_eq!(written.len(), 5);
-        assert!(plots.join("matrix_gene_2.svg").is_file());
-        assert!(!plots.join("matrix_gene_1.svg").exists());
-        assert!(plots.join("locus-box.svg").is_file());
+        assert!(plots.join("matrix_gene_2.typ").is_file());
+        assert!(!plots.join("matrix_gene_1.typ").exists());
+        assert!(plots.join("locus-box.typ").is_file());
     }
 
     fn build(input: &str, preset: DistancePlot) -> PlotSpec {

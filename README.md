@@ -110,7 +110,7 @@ Learn more about using SEGUL API in the [documentation](https://segul.app/docs/a
 
 - `segul view align`: an interactive terminal alignment viewer for one or many alignments, with light and colorblind-safe themes. It detects DNA or amino acids and opens large FASTA files quickly. Tested on the concatenated Esselstyn et al. (2021) dataset (102 taxa, 5.4 million sites).
 - `segul view summary`: browse alignment, distance, and read summary reports in the terminal with sortable tables, bar charts, histograms, and heatmaps.
-- Summary commands write PNG or SVG charts with `--plot`, using colorblind-safe palettes.
+- Summary commands write PNG, SVG, PDF, or Typst charts with `--plot`, using colorblind-safe palettes.
 - `segul align summary` and `segul align distance` also write JSON reports with every statistic of the run.
 - Improved `segul read summary`:
   - Adds read length median, SD, and N50, Q20 and Q30 bases, and per-read mean quality.

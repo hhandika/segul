@@ -5,6 +5,8 @@ pub mod align;
 pub mod contig;
 #[cfg(feature = "download")]
 pub mod download;
+#[cfg(feature = "figure")]
+pub mod figure;
 #[cfg(feature = "maf")]
 pub mod maf;
 #[cfg(feature = "read")]

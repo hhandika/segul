@@ -9,9 +9,8 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::fonts::PlotFonts;
-use crate::render::PlotRenderer;
-use crate::spec::{PlotBackend, PlotFormat, PlotSpec, PlotStyle};
-use crate::typst::TypstOptions;
+use crate::spec::{PlotFormat, PlotSpec, PlotStyle};
+use crate::typst::{TypstExporter, TypstOptions};
 
 /// Renders charts to `<output_dir>/<prefix>_<name>.<ext>`.
 pub struct PlotWriter<'a> {
@@ -20,8 +19,7 @@ pub struct PlotWriter<'a> {
     format: &'a PlotFormat,
     style: &'a PlotStyle,
     fonts: &'a PlotFonts,
-    backend: PlotBackend,
-    typst_options: Option<TypstOptions>,
+    typst_options: TypstOptions,
 }
 
 impl<'a> PlotWriter<'a> {
@@ -38,26 +36,14 @@ impl<'a> PlotWriter<'a> {
             format,
             style,
             fonts,
-            backend: PlotBackend::default(),
-            typst_options: None,
+            typst_options: TypstOptions::default(),
         }
     }
 
-    /// Select the rendering backend (`Plotters` or `Typst`).
-    pub fn with_backend(mut self, backend: PlotBackend) -> Self {
-        self.backend = backend;
-        self
-    }
-
-    /// Customize options passed to the Typst exporter/compiler.
+    /// Sets the size, colors, and PDF standard of the charts.
     pub fn with_typst_options(mut self, options: TypstOptions) -> Self {
-        self.typst_options = Some(options);
+        self.typst_options = options;
         self
-    }
-
-    /// Active rendering backend.
-    pub fn backend(&self) -> PlotBackend {
-        self.backend
     }
 
     pub fn style(&self) -> &'a PlotStyle {
@@ -68,12 +54,14 @@ impl<'a> PlotWriter<'a> {
     /// cannot be built or written.
     pub fn write(&self, name: &str, spec: Result<PlotSpec>) -> Option<PathBuf> {
         let output = self.output_path(name);
+        let mut options = self.typst_options.clone();
+        if options.font_family.is_none() {
+            options.font_family = self.fonts.family().map(str::to_string);
+        }
         let result = spec.and_then(|spec| {
-            let mut renderer = PlotRenderer::new(&spec, self.fonts).with_backend(self.backend);
-            if let Some(options) = &self.typst_options {
-                renderer = renderer.with_typst_options(options.clone());
-            }
-            renderer.render(&output, self.format)
+            TypstExporter::new(&spec)
+                .with_options(options)
+                .render(&output, self.format, self.fonts)
         });
         match result {
             Ok(()) => Some(output),
@@ -104,11 +92,7 @@ mod test {
         let output_dir = dir.path().join("plots");
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let format = if cfg!(feature = "render") {
-            PlotFormat::Svg
-        } else {
-            PlotFormat::Typst
-        };
+        let format = PlotFormat::Typst;
         let writer = PlotWriter::new(&output_dir, Some("run"), &format, &style, &fonts);
         let mut spec = PlotSpec::new("t", ChartKind::Scatter, "x", "y");
         spec.series.push(Series::xy("s", vec![1.0], vec![1.0]));
@@ -148,9 +132,8 @@ mod test {
         );
     }
 
-    #[cfg(feature = "typst")]
     #[test]
-    fn test_write_with_typst_backend() {
+    fn test_write_pdf() {
         let fonts = PlotFonts::system();
         if fonts.is_empty() {
             return;
@@ -158,8 +141,7 @@ mod test {
         let dir = tempfile::TempDir::with_prefix("plot_typ_pdf").unwrap();
         let output_dir = dir.path().join("plots");
         let style = PlotStyle::default();
-        let writer = PlotWriter::new(&output_dir, Some("t"), &PlotFormat::Pdf, &style, &fonts)
-            .with_backend(PlotBackend::Typst);
+        let writer = PlotWriter::new(&output_dir, Some("t"), &PlotFormat::Pdf, &style, &fonts);
         let mut spec = PlotSpec::new("t", ChartKind::Scatter, "x", "y");
         spec.series.push(Series::xy("s", vec![1.0], vec![1.0]));
         let path = writer.write("scatter", Ok(spec)).unwrap();

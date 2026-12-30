@@ -24,7 +24,7 @@ use segul_core::plot::distance::plot_distance;
 use segul_core::plot::fonts::PlotFonts;
 use segul_core::plot::maf::plot_maf_summary;
 use segul_core::plot::read::plot_read_summary;
-use segul_core::plot::spec::{PlotFormat, PlotStyle};
+use segul_core::plot::spec::{DEFAULT_DPI, PlotFormat, PlotStyle};
 use segul_core::plot::tree::plot_tree_distance;
 use segul_core::report::rerun::{RerunOptions, execute_task, rerun_workflow};
 use segul_core::report::workflow::WorkflowRecipe;
@@ -280,17 +280,17 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
         } => {
             let mut report = RunReport::from_path(&rpath)?;
             let plot_fmt = parse_plot_format(&format)?;
-            let fonts = if plot_fmt == PlotFormat::Svg {
+            let fonts = if plot_fmt == PlotFormat::Typst {
                 PlotFonts::new()
             } else {
                 let sys = PlotFonts::system();
                 if sys.is_empty() {
-                    bail!("No system fonts available for PNG/PDF charts; use format 'svg'");
+                    bail!("No system fonts available for charts; use format 'typst'");
                 }
                 sys
             };
             let plot_dir = output_dir.join("plots");
-            let style = PlotStyle::default();
+            let style = PlotStyle::default().with_dpi(DEFAULT_DPI);
             let writer = PlotWriter::new(&plot_dir, prefix.as_deref(), &plot_fmt, &style, &fonts);
             let written = render_plots_for_report(&report, &output_dir, &rpath, &writer)?;
             if !written.is_empty() {
@@ -311,7 +311,12 @@ fn parse_plot_format(raw: &str) -> Result<PlotFormat> {
     match raw.trim().to_ascii_lowercase().as_str() {
         "svg" => Ok(PlotFormat::Svg),
         "png" => Ok(PlotFormat::Png),
-        _ => bail!("Unsupported plot format '{}'. Valid options: svg, png", raw),
+        "pdf" => Ok(PlotFormat::Pdf),
+        "typst" => Ok(PlotFormat::Typst),
+        _ => bail!(
+            "Unsupported plot format '{}'. Valid options: svg, png, pdf, typst",
+            raw
+        ),
     }
 }
 

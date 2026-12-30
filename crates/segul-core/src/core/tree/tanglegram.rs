@@ -36,7 +36,7 @@ use segul_plot::color::ui::ChartTokens;
 use segul_plot::color::{Rgb, blend};
 use segul_plot::typst::compose::PanelContent;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
-#[cfg(feature = "typst")]
+#[cfg(feature = "plot")]
 use segul_plot::{
     fonts::PlotFonts,
     spec::PlotFormat,
@@ -173,7 +173,7 @@ impl<'a> TanglegramFigure<'a> {
     }
 
     /// Compile the figure to `format` with the embedded Typst compiler.
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     pub fn render_bytes(
         &self,
         format: &PlotFormat,
@@ -223,7 +223,7 @@ impl<'a> TanglegramFigure<'a> {
     }
 
     /// Compile the figure to `output` in `format`.
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     pub fn render(
         &self,
         output: &Path,
@@ -519,7 +519,7 @@ mod test {
         );
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render_pdf_svg() {
         let scene = scene();

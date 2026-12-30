@@ -35,7 +35,7 @@ use segul_plot::color::Rgb;
 use segul_plot::color::ui::ChartTokens;
 use segul_plot::typst::compose::PanelContent;
 use segul_plot::typst::markup::{self, TextAlign, TextStyle};
-#[cfg(feature = "typst")]
+#[cfg(feature = "plot")]
 use segul_plot::{
     fonts::PlotFonts,
     spec::PlotFormat,
@@ -185,7 +185,7 @@ impl<'a> TreeFigure<'a> {
     }
 
     /// Compile the figure to `format` with the embedded Typst compiler.
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     pub fn render_bytes(
         &self,
         format: &PlotFormat,
@@ -236,7 +236,7 @@ impl<'a> TreeFigure<'a> {
     }
 
     /// Compile the figure to `output` in `format`.
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     pub fn render(
         &self,
         output: &Path,
@@ -1547,7 +1547,7 @@ mod test {
         assert!(source.contains("0.400"));
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render_clade_marks() {
         let scene = marked(&[
@@ -1577,7 +1577,7 @@ mod test {
         }
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render_legend() {
         let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
@@ -1619,7 +1619,7 @@ mod test {
         }
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render_pdf_svg() {
         let scene = scene("((A:1,B:2)95:1,C:3);", TreeScale::Length);
@@ -1644,7 +1644,7 @@ mod test {
         assert!(png.starts_with(&[0x89, b'P', b'N', b'G']));
     }
 
-    #[cfg(feature = "typst")]
+    #[cfg(feature = "plot")]
     #[test]
     fn test_render_png_too_large_fails_before_compiling() {
         let tips: Vec<String> = (0..3000).map(|i| format!("t{i}:1")).collect();

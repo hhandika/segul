@@ -310,7 +310,7 @@ mod test {
         let dir = tempfile::TempDir::with_prefix("plot").unwrap();
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
-        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(dir.path(), None, &PlotFormat::Typst, &style, &fonts);
         let files = AlignSummaryFiles {
             locus: PathBuf::from(LOCUS),
             taxon: PathBuf::from(TAXON),
@@ -320,8 +320,8 @@ mod test {
         };
         let written = plot_alignment_summary(&files, &writer);
         assert_eq!(written.len(), AlignPlot::all().len());
-        assert!(dir.path().join("completeness.svg").is_file());
-        assert!(dir.path().join("taxon-gc.svg").is_file());
+        assert!(dir.path().join("completeness.typ").is_file());
+        assert!(dir.path().join("taxon-gc.typ").is_file());
     }
 
     #[test]
@@ -339,7 +339,7 @@ mod test {
         let style = PlotStyle::default();
         let fonts = PlotFonts::new();
         let plots = dir.path().join("plots");
-        let writer = PlotWriter::new(&plots, None, &PlotFormat::Svg, &style, &fonts);
+        let writer = PlotWriter::new(&plots, None, &PlotFormat::Typst, &style, &fonts);
         let charts = plot_alignment_summary(&written, &writer);
         assert_eq!(charts.len(), AlignPlot::all().len());
     }

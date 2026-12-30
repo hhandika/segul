@@ -249,10 +249,13 @@ impl FigureRecipe {
         }
     }
 
-    /// Makes relative source paths absolute against `dir`.
+    /// Makes relative source paths absolute against `dir`. Sources without
+    /// a file, such as charts, keep none.
     pub fn absolutize_paths(&mut self, dir: &Path) {
         for source in self.sources.values_mut() {
-            source.path = resolve(&source.path, Some(dir));
+            if !source.path.as_os_str().is_empty() {
+                source.path = resolve(&source.path, Some(dir));
+            }
         }
     }
 

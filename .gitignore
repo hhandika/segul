@@ -26,3 +26,5 @@ bench/.venv/
 __pycache__/
 *.py[cod]
 .antigravitycli
+# Test inputs
+!tests/files/**/*.svg

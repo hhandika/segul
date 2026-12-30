@@ -10,7 +10,7 @@ pub mod partition;
 pub mod phylip;
 #[cfg(feature = "read")]
 pub mod qscores;
-#[cfg(any(feature = "plot", feature = "typst"))]
+#[cfg(feature = "plot")]
 pub mod summary_csv;
 #[cfg(feature = "tree")]
 pub mod tree;

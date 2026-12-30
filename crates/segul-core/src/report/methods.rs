@@ -256,6 +256,16 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
             "format={}, mode={}, phred={}, qc_profile={}, dup_sketch_size={}",
             p.input_format, p.mode, p.phred, p.qc_profile, p.dup_sketch_size
         ),
+        TaskParameters::FigureCompose(p) => format!(
+            "pages={}, panels={}, file={}",
+            p.figure.pages.len(),
+            p.figure
+                .pages
+                .iter()
+                .map(|page| page.panels.len())
+                .sum::<usize>(),
+            p.file_name
+        ),
         TaskParameters::MafSummary(p) => format!(
             "naming={}, ref_species={}",
             p.naming,

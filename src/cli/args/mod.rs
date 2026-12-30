@@ -12,7 +12,7 @@ use genomics::ContigSubcommand;
 use genomics::MafSubcommand;
 use genomics::SeqReadSubcommand;
 use segul_core::color::{Colormap, CvdKind, Palette};
-use segul_core::plot::spec::PlotFormat;
+use segul_core::plot::spec::{DEFAULT_DPI, PlotFormat};
 use segul_core::report::ChecksumMode;
 use segul_core::report::batch::SampleLayout;
 use segul_core::report::methods::MethodsFormat;
@@ -367,15 +367,30 @@ pub(crate) struct PlotFlags {
         help = "Chart file format",
         requires = "plot",
         default_value_t = PlotFormat::Png,
-        value_parser = builder::PossibleValuesParser::new(["png", "svg"])
+        value_parser = builder::PossibleValuesParser::new(["png", "svg", "pdf", "typst"])
             .map(|x| x.parse::<PlotFormat>().expect("Invalid plot format")),
     )]
     pub(crate) plot_format: PlotFormat,
     #[arg(
+        long = "plot-dpi",
+        value_name = "DPI",
+        help = "Resolution of PNG charts",
+        requires = "plot",
+        default_value_t = DEFAULT_DPI,
+        value_parser = builder::RangedU64ValueParser::<u32>::new().range(72..=1200),
+    )]
+    pub(crate) plot_dpi: u32,
+    #[arg(
+        long = "plot-archival",
+        help = "Write PDF charts as PDF/A for archiving",
+        requires = "plot"
+    )]
+    pub(crate) plot_archival: bool,
+    #[arg(
         long,
         value_name = "FILE",
         requires = "plot",
-        help = "TrueType or OpenType font for PNG text [default: system fonts]"
+        help = "TrueType or OpenType font for chart text [default: system fonts]"
     )]
     pub(crate) font: Option<PathBuf>,
     #[arg(

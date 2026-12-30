@@ -23,6 +23,9 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Download reads, genome assemblies, and sequences from GenBank and ENA by accession with `segul download`.
 - Search GenBank and ENA, look up accessions, and suggest organism names.
+- Reports for figures exported from the SEGUI composer. `segul run` draws the figure again, and `segul report verify` checks its files.
+- Give a composed figure the look of another one, from its report or recipe, in the library.
+- PDF and Typst charts with `--plot-format`, PNG resolution with `--plot-dpi`, and archival PDF with `--plot-archival`.
 - Text, lines, shapes, images, and panel borders in composed figures.
 - Pages of composed figures that fit their panels.
 - Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
@@ -59,6 +62,9 @@ Breaking Changes:
 - `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
 - `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
 - `PageSize` of composed figures has a new `Fit` variant; exhaustive matches need it.
+- Charts look different, as Typst now draws them all, like figures in SEGUI. PNG charts are 300 dpi, and SVG charts need a font.
+- Remove `PlotRenderer`, `PlotBackend`, and the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`. The `plot` feature of `segul-core` now writes every format.
+- `TaskKind` and `TaskParameters` have a new `FigureCompose` variant; exhaustive matches need it.
 - `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
 
 Bug Fixes:

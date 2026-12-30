@@ -3,12 +3,12 @@
 //! Plots are built in two steps:
 //! 1. A preset reads a summary CSV written by segul and returns a
 //!    [`PlotSpec`](spec::PlotSpec), a renderer-agnostic description of the chart.
-//! 2. [`PlotRenderer`](render::PlotRenderer) draws the spec as SVG, PNG, or
-//!    PDF (`pdf` feature). PNG and PDF use the fonts in
+//! 2. [`TypstExporter`](typst::TypstExporter) writes the spec as PDF, SVG,
+//!    PNG, or Typst source. Text uses the fonts in
 //!    [`PlotFonts`](fonts::PlotFonts), such as a font bundled with an app.
 //!
 //! Front ends that draw their own interactive charts (such as the segui app)
-//! can use the spec directly and call the renderer only for export.
+//! can use the spec directly and call the exporter only to write files.
 //! Series default to ColorBrewer Dark2 and heatmaps to viridis. Okabe-Ito
 //! and the Paul Tol palettes stay distinct with color vision deficiencies,
 //! and [`color::simulate_cvd`] previews a plot as seen with one.
@@ -20,8 +20,8 @@
 //! use segul_core::plot::PlotPreset;
 //! use segul_core::plot::align::{AlignPlot, AlignmentPlot};
 //! use segul_core::plot::fonts::PlotFonts;
-//! use segul_core::plot::render::PlotRenderer;
 //! use segul_core::plot::spec::{PlotFormat, PlotStyle};
+//! use segul_core::plot::typst::TypstExporter;
 //!
 //! let input = Path::new("../../tests/files/plot/locus_summary.csv");
 //! let style = PlotStyle::default();
@@ -29,13 +29,14 @@
 //!     .build(&AlignPlot::PisVsLength)
 //!     .unwrap();
 //! let fonts = PlotFonts::new();
-//! let svg = PlotRenderer::new(&spec, &fonts)
-//!     .render_bytes(&PlotFormat::Svg)
+//! // PDF, SVG, and PNG also need a font.
+//! let source = TypstExporter::new(&spec)
+//!     .render_bytes(&PlotFormat::Typst, &fonts)
 //!     .unwrap();
-//! assert!(!svg.is_empty());
+//! assert!(!source.is_empty());
 //! assert!(AlignPlot::all().contains(&"completeness".parse().unwrap()));
 //! ```
-pub use segul_plot::{batch, fonts, render, spec, typst};
+pub use segul_plot::{batch, fonts, spec, typst};
 
 /// Moved to [`crate::color`]. Kept so `plot::color` paths keep working.
 pub use crate::color;

@@ -37,9 +37,8 @@
 //! | `contig`   | Contiguous sequence summary statistics                    |
 //! | `maf`      | Multiple alignment format (MAF) conversion                |
 //! | `tree`     | Phylogenetic tree parsing, writing, conversion, and estimation (opt-in) |
-//! | `plot`     | Charts from summary statistics (SVG, PNG)                 |
-//! | `pdf`      | PDF output for charts (adds `plot`)                       |
-//! | `typst`    | Charts and tree figures compiled with Typst (PDF, SVG, PNG) |
+//! | `plot`     | Charts and tree figures (PDF, SVG, PNG, Typst)            |
+//! | `figure`   | Figures composed in SEGUI, redrawn from reports (adds `tree`, `plot`) |
 //! | `download` | Concurrent GenBank and ENA archive downloader             |
 //! | `timescale-update` | Download the latest geologic timescale chart (adds `tree`, `download`) |
 //!
@@ -78,7 +77,7 @@ pub mod compute;
 pub mod core;
 pub mod helper;
 pub mod parser;
-#[cfg(any(feature = "plot", feature = "typst"))]
+#[cfg(feature = "plot")]
 pub mod plot;
 pub mod report;
 pub mod stats;

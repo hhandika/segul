@@ -2,8 +2,8 @@
 //!
 //! A [`PlotSpec`] holds everything needed to draw a chart: the chart kind,
 //! axis titles, precomputed series, and the color style. The same spec is
-//! rendered to SVG, PNG, or PDF by `PlotRenderer` (when the `render` feature
-//! is enabled) and can be passed as-is to other front ends (for example,
+//! drawn by [`TypstExporter`](crate::typst::TypstExporter) and can be passed
+//! as-is to other front ends (for example,
 //! Flutter through flutter_rust_bridge) so they draw exactly the same values.
 use std::ops::Range;
 use std::path::Path;
@@ -20,6 +20,10 @@ pub const DEFAULT_WIDTH: u32 = 960;
 pub const DEFAULT_HEIGHT: u32 = 600;
 /// Default PNG scale factor (2x for sharp output on high-density screens).
 pub const DEFAULT_PNG_SCALE: f32 = 2.0;
+/// PNG resolution of exported charts and figures, in dots per inch.
+pub const DEFAULT_DPI: u32 = 300;
+// Chart sizes are CSS pixels, of which an inch has 96.
+const PX_PER_INCH: f32 = 96.0;
 
 /// Where a chart with several series draws its legend.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -99,9 +103,9 @@ impl PlotFormat {
         }
     }
 
-    /// Whether the default rendering backend needs loaded fonts for this format.
+    /// Whether writing this format needs loaded fonts.
     pub fn needs_fonts(&self) -> bool {
-        PlotBackend::default().needs_fonts(self)
+        *self != Self::Typst
     }
 }
 
@@ -121,47 +125,6 @@ impl std::str::FromStr for PlotFormat {
             "pdf" => Ok(Self::Pdf),
             "typ" | "typst" => Ok(Self::Typst),
             _ => bail!("Unsupported plot format '{}'. Use svg, png, pdf, or typ", s),
-        }
-    }
-}
-
-/// Rendering engine used to produce chart outputs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
-#[serde(rename_all = "kebab-case")]
-pub enum PlotBackend {
-    #[cfg_attr(any(feature = "render", not(feature = "typst")), default)]
-    Plotters,
-    #[cfg_attr(all(not(feature = "render"), feature = "typst"), default)]
-    Typst,
-}
-
-impl PlotBackend {
-    /// Whether this backend requires loaded fonts when rendering `format`.
-    pub fn needs_fonts(&self, format: &PlotFormat) -> bool {
-        !matches!(
-            (self, format),
-            (_, PlotFormat::Typst) | (Self::Plotters, PlotFormat::Svg)
-        )
-    }
-}
-
-impl std::fmt::Display for PlotBackend {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        match self {
-            Self::Plotters => write!(f, "plotters"),
-            Self::Typst => write!(f, "typst"),
-        }
-    }
-}
-
-impl std::str::FromStr for PlotBackend {
-    type Err = anyhow::Error;
-
-    fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s {
-            "plotters" => Ok(Self::Plotters),
-            "typst" => Ok(Self::Typst),
-            _ => bail!("Unsupported plot backend '{}'. Use plotters or typst", s),
         }
     }
 }
@@ -392,6 +355,12 @@ impl Default for PlotStyle {
 }
 
 impl PlotStyle {
+    /// Draws PNGs with `dpi` dots per inch.
+    pub fn with_dpi(mut self, dpi: u32) -> Self {
+        self.png_scale = dpi as f32 / PX_PER_INCH;
+        self
+    }
+
     /// Series colors after applying the color vision deficiency simulation.
     pub fn series_colors(&self, n: usize) -> Vec<Rgb> {
         self.palette
@@ -718,21 +687,9 @@ mod test {
     }
 
     #[test]
-    fn test_plot_backend() {
-        assert_eq!(
-            "plotters".parse::<PlotBackend>().unwrap(),
-            PlotBackend::Plotters
-        );
-        assert_eq!("typst".parse::<PlotBackend>().unwrap(), PlotBackend::Typst);
-        assert!("unknown".parse::<PlotBackend>().is_err());
-        assert!(!PlotBackend::Plotters.needs_fonts(&PlotFormat::Svg));
-        assert!(!PlotBackend::Plotters.needs_fonts(&PlotFormat::Typst));
-        assert!(PlotBackend::Plotters.needs_fonts(&PlotFormat::Png));
-        assert!(PlotBackend::Plotters.needs_fonts(&PlotFormat::Pdf));
-        assert!(!PlotBackend::Typst.needs_fonts(&PlotFormat::Typst));
-        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Svg));
-        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Png));
-        assert!(PlotBackend::Typst.needs_fonts(&PlotFormat::Pdf));
+    fn test_style_with_dpi() {
+        assert_eq!(PlotStyle::default().with_dpi(96).png_scale, 1.0);
+        assert_eq!(PlotStyle::default().with_dpi(300).png_scale, 3.125);
     }
 
     #[test]
