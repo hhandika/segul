@@ -80,7 +80,8 @@ impl<'a> FastqAnalyzer<'a> {
 
     /// Keep this many distinct sequences to estimate duplication, or zero
     /// to count every distinct sequence. Each kept sequence uses about
-    /// 30 bytes, shared by every thread reading the file.
+    /// 30 bytes, shared by every thread reading the file. Unless all are
+    /// kept, counting distinct sequences uses another 8 MB per file.
     pub fn with_dup_sketch_size(mut self, size: usize) -> Self {
         self.dup_sketch_size = size;
         self

@@ -15,6 +15,7 @@ New Features:
 - History of past runs with `segul history list`, cleared with `segul history clear`. It keeps the path to each report and its run time, never the report itself. Turn it off with `--no-history` or `SEGUL_HISTORY=off`, or move it with `SEGUL_HISTORY_DIR`.
 - Estimate run times from past runs in the library.
 - Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
+- More accurate duplicate read percentages in read summaries, estimated from every read.
 - Custom adapter and contaminant lists in read summaries.
 - Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.
 - Contig summary JSON reports and expanded CSV statistics.

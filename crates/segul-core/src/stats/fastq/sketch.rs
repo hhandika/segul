@@ -24,6 +24,61 @@ const KEY_PREFIX: usize = 50;
 const MIN_SHARD_CAPACITY: usize = 1_024;
 const MAX_SHARDS: usize = 64;
 
+// Bits of the distinct-sequence bitmap as a power of two: 8 MB per file.
+const DISTINCT_BITS: u32 = 26;
+
+/// Linear counter of distinct sequences, shared by every worker of a file.
+///
+/// Every read sets the bit its hash points to, and the share of bits still
+/// empty estimates the distinct sequences. All reads count, so the error is
+/// far below that of the sketch until the bitmap fills up, at roughly half a
+/// billion distinct sequences.
+#[derive(Debug)]
+struct DistinctBitmap {
+    words: Vec<AtomicU64>,
+}
+
+impl DistinctBitmap {
+    fn new() -> Self {
+        Self {
+            words: (0..1usize << (DISTINCT_BITS - 6))
+                .map(|_| AtomicU64::new(0))
+                .collect(),
+        }
+    }
+
+    fn add_hash(&self, hash: u64) {
+        // The lowest bits, as the sketch samples on the highest ones.
+        let index = hash & ((1 << DISTINCT_BITS) - 1);
+        let word = &self.words[(index >> 6) as usize];
+        let bit = 1u64 << (index & 63);
+        // Reading first avoids writing shared lines for repeated sequences.
+        if word.load(Ordering::Relaxed) & bit == 0 {
+            word.fetch_or(bit, Ordering::Relaxed);
+        }
+    }
+
+    /// Estimated distinct sequences and their expected relative error.
+    /// Missing when no bit is empty or none is set.
+    fn estimate(&self) -> Option<(f64, f64)> {
+        let bits = (self.words.len() * 64) as f64;
+        let set: u64 = self
+            .words
+            .iter()
+            .map(|w| u64::from(w.load(Ordering::Relaxed).count_ones()))
+            .sum();
+        let empty = bits - set as f64;
+        if set == 0 || empty < 1.0 {
+            return None;
+        }
+        let load = (bits / empty).ln();
+        let distinct = bits * load;
+        // Standard error of linear counting (Whang et al. 1990).
+        let error = (bits * (load.exp() - load - 1.0)).sqrt() / distinct;
+        Some((distinct, error))
+    }
+}
+
 /// Bottom-k sketch shared by every worker of a file: the `k` distinct
 /// sequences with the smallest hashes, each with its count over every read.
 ///
@@ -42,6 +97,9 @@ pub(crate) struct DuplicationSketch {
     shard_capacity: usize,
     shards: Vec<Mutex<Shard>>,
     gates: Vec<ShardGate>,
+    /// Counts distinct sequences beyond the capacity. Missing when every
+    /// sequence is kept.
+    bitmap: Option<DistinctBitmap>,
 }
 
 /// Lock-free state of a shard, read for every read. Each sits on its own
@@ -104,6 +162,7 @@ impl DuplicationSketch {
                 .map(|_| Mutex::new(Shard::with_capacity(shard_capacity)))
                 .collect(),
             gates: (0..shard_count).map(|_| ShardGate::new()).collect(),
+            bitmap: (capacity > 0).then(DistinctBitmap::new),
         }
     }
 
@@ -112,6 +171,9 @@ impl DuplicationSketch {
     }
 
     fn add_hash(&self, hash: u64) {
+        if let Some(bitmap) = &self.bitmap {
+            bitmap.add_hash(hash);
+        }
         let index = self.shard_of(hash);
         let gate = &self.gates[index];
         // A stale threshold is only ever larger, so this never skips a
@@ -158,9 +220,36 @@ impl DuplicationSketch {
     }
 
     /// Distinct sequences in the file: exact unless the sketch was full,
-    /// then estimated from the largest kept hash of each shard, with
-    /// about 1/√k error.
+    /// then estimated from the bitmap, or from the sketch when the bitmap is
+    /// too full to be more accurate.
     pub(crate) fn distinct(&self) -> f64 {
+        if self.is_exact() {
+            return self.distinct_in_sketch();
+        }
+        let sketch_error = 1.0 / (self.capacity as f64).sqrt();
+        self.bitmap
+            .as_ref()
+            .and_then(DistinctBitmap::estimate)
+            .filter(|(_, error)| *error < sketch_error)
+            .map_or_else(|| self.distinct_in_sketch(), |(distinct, _)| distinct)
+    }
+
+    /// Copies of each kept sequence.
+    pub(crate) fn copies(&self) -> Vec<u64> {
+        (0..self.shards.len())
+            .flat_map(|i| {
+                self.lock(i)
+                    .counts
+                    .values()
+                    .map(|c| u64::from(*c))
+                    .collect::<Vec<u64>>()
+            })
+            .collect()
+    }
+
+    /// Distinct sequences from the largest kept hash of each full shard,
+    /// with about 1/√k error.
+    fn distinct_in_sketch(&self) -> f64 {
         let width = 2f64.powi(64) / self.shards.len() as f64;
         (0..self.shards.len())
             .map(|i| {
@@ -175,19 +264,6 @@ impl DuplicationSketch {
                 }
             })
             .sum()
-    }
-
-    /// Copies of each kept sequence.
-    pub(crate) fn copies(&self) -> Vec<u64> {
-        (0..self.shards.len())
-            .flat_map(|i| {
-                self.lock(i)
-                    .counts
-                    .values()
-                    .map(|c| u64::from(*c))
-                    .collect::<Vec<u64>>()
-            })
-            .collect()
     }
 
     fn shard_of(&self, hash: u64) -> usize {
@@ -365,9 +441,28 @@ mod test {
         // Nine shards of 1,112 round the capacity up slightly.
         assert_eq!(sketch.copies().len(), 9 * 1_112);
         let distinct = sketch.distinct();
-        assert!((distinct / 500_000.0 - 1.0).abs() < 0.03, "{}", distinct);
+        assert!((distinct / 500_000.0 - 1.0).abs() < 0.001, "{}", distinct);
+        let in_sketch = sketch.distinct_in_sketch();
+        assert!((in_sketch / 500_000.0 - 1.0).abs() < 0.03, "{}", in_sketch);
         // Kept sequences have exact counts.
         assert!(sketch.copies().iter().all(|c| *c == 2));
+    }
+
+    #[test]
+    fn test_full_bitmap_falls_back_to_sketch() {
+        let sketch = DuplicationSketch::new(2_048);
+        hashes(50_000, 5).for_each(|h| sketch.add_hash(h));
+        assert_ne!(sketch.distinct(), sketch.distinct_in_sketch());
+        let words = &sketch.bitmap.as_ref().unwrap().words;
+        // One empty bit left: an estimate exists, but it is a poor one.
+        words
+            .iter()
+            .for_each(|w| w.store(u64::MAX, Ordering::Relaxed));
+        words[0].store(u64::MAX - 1, Ordering::Relaxed);
+        assert_eq!(sketch.distinct(), sketch.distinct_in_sketch());
+        // No empty bit left.
+        words[0].store(u64::MAX, Ordering::Relaxed);
+        assert_eq!(sketch.distinct(), sketch.distinct_in_sketch());
     }
 
     #[test]

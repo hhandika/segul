@@ -417,9 +417,10 @@ pub struct HeaderSummary {
 /// Duplication across every read of a file.
 ///
 /// Counted exactly when the file has at most `sketch_size` distinct
-/// sequences, or when `sketch_size` is zero. Otherwise it is estimated from
-/// a uniform sample of `sketch_size` distinct sequences, with their copies
-/// counted over the whole file.
+/// sequences, or when `sketch_size` is zero. Otherwise distinct sequences
+/// are estimated from every read, and levels from a uniform sample of
+/// `sketch_size` distinct sequences, with their copies counted over the
+/// whole file.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct DuplicationSummary {
     /// Reads counted, which is every read with bases.

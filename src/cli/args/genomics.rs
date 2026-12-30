@@ -62,8 +62,8 @@ pub(crate) struct SeqReadSummaryArgs {
     pub(crate) phred: PhredOffset,
     #[arg(
         long = "dup-size",
-        help = "Distinct sequences kept to estimate duplication in complete mode. \
-            Larger is more accurate and uses about 30 bytes per sequence per thread. \
+        help = "Distinct sequences kept to estimate duplication levels in complete mode. \
+            Larger is more accurate and uses about 30 bytes per sequence per file. \
             0 counts every sequence exactly",
         default_value_t = DEFAULT_DUP_SKETCH_SIZE
     )]
