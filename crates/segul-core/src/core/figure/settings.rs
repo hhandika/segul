@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use segul_plot::color::Rgb;
+use segul_plot::color::{Rgb, argb};
 use segul_plot::spec::LegendPosition;
 use segul_plot::typst::recipe::RecipeSource;
 use serde::{Deserialize, Serialize};
@@ -223,7 +223,9 @@ pub struct FigureBand {
     pub young_ma: f64,
     pub old_ma: f64,
     /// Fill and label colors as `0xAARRGGBB`.
+    #[serde(with = "argb")]
     pub fill: u32,
+    #[serde(with = "argb")]
     pub text: u32,
 }
 
@@ -288,6 +290,7 @@ pub struct TreeFigureSettings {
     /// Colormap of colored branches, such as `viridis`.
     pub colormap: Option<String>,
     /// Node bar color as `0xAARRGGBB`.
+    #[serde(default, with = "argb::option")]
     pub bar_color: Option<u32>,
     pub bar_opacity: f64,
     /// Node bar height as a share of the row.
@@ -410,6 +413,7 @@ pub struct FigureSeries {
     pub lower: Option<Vec<f64>>,
     pub upper: Option<Vec<f64>>,
     /// Color as `0xAARRGGBB`.
+    #[serde(with = "argb")]
     pub color: u32,
     pub dashed: bool,
 }
@@ -421,6 +425,7 @@ pub struct FigureZone {
     pub from: f64,
     pub to: f64,
     /// Color as `0xAARRGGBB`.
+    #[serde(with = "argb")]
     pub color: u32,
 }
 
@@ -449,6 +454,10 @@ pub struct ChartSourceSettings {
     /// Sample or file the chart shows, when the report has several.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sample: Option<String>,
+    /// Color palette of the series, such as `dark2`; none when unknown or
+    /// when no series uses one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub palette: Option<String>,
     pub data: FigureChart,
 }
 

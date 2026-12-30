@@ -10,6 +10,7 @@ use segul_plot::spec::PlotFormat;
 use segul_plot::typst::TypstPdfStandard;
 use segul_plot::typst::recipe::{FigureRecipe, RecipeFormat, RecipeSource};
 
+use super::colors::with_hex_colors;
 use super::render::FigureRenderer;
 use super::settings::{TANGLEGRAM_SOURCE, TanglegramSourceSettings};
 use crate::report::paths::{resolve_base_dir, resolve_portable_path};
@@ -118,7 +119,7 @@ impl<'a> FigureExport<'a> {
                 .font_family
                 .or_else(|| self.fonts.family().map(str::to_string)),
             sources,
-            figure: self.recipe.clone(),
+            figure: with_hex_colors(self.recipe),
         };
         let counts = TaskCounts {
             files_read: inputs.len(),
@@ -330,6 +331,29 @@ mod test {
         assert_eq!(report.inputs.primary.len(), 6);
         assert!(report.inputs.primary.iter().all(|f| f.sha256.is_some()));
         assert_eq!(report.outputs.files.len(), 2);
+    }
+
+    // The fixture keeps colors as numbers and channels, as figures did.
+    #[test]
+    fn test_report_colors_are_hex() {
+        let dir = TempDir::new().unwrap();
+        let recipe = copied(dir.path());
+        let written = write(&recipe, &dir.path().join("out").join("figure.typ"));
+        let read = read_figure(&written.report.path).unwrap();
+        let at = |id: &str, pointer: &str| read.sources[id].settings.pointer(pointer).cloned();
+        for (id, pointer, hex) in [
+            ("chart-1", "/data/series/0/color", "#1B9E77"),
+            ("chart-1", "/data/zones/0/color", "#E7298A40"),
+            ("tree-1", "/marks/0/color", "#D95F02"),
+            ("tree-4", "/figure/timescale/bands/0/fill", "#FEEBD2"),
+            ("tanglegram-1", "/links/0/color", "#D95F02"),
+            ("tanglegram-1", "/right/figure/bar_color", "#D95F02"),
+        ] {
+            assert_eq!(at(id, pointer), Some(hex.into()), "{id}{pointer}");
+        }
+        let again = dir.path().join("again").join("figure.typ");
+        write(&read, &again);
+        assert_eq!(fs::read_to_string(&again).unwrap(), expected());
     }
 
     #[test]

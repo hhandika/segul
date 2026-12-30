@@ -9,6 +9,7 @@
 //! [`FigureRecipe`]: segul_plot::typst::recipe::FigureRecipe
 
 pub mod chart;
+mod colors;
 pub mod export;
 pub mod render;
 pub mod settings;

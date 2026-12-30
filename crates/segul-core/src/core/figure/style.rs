@@ -3,6 +3,7 @@
 //! Pages match by position and panels by source kind and position. Extra
 //! ones take the last match. Data, titles, captions, and grids stay.
 
+use segul_plot::color::argb;
 use segul_plot::typst::compose::{CompositionLayout, PanelBorder};
 use segul_plot::typst::recipe::{FigureRecipe, RecipeSource};
 use serde_json::{Map, Value};
@@ -116,6 +117,12 @@ fn import_chart(target: &mut RecipeSource, donor: &RecipeSource) {
     let Ok(look) = ChartSourceSettings::of(donor) else {
         return;
     };
+    if let Some(settings) = target.settings.as_object_mut() {
+        match look.palette {
+            Some(palette) => settings.insert("palette".to_string(), palette.into()),
+            None => settings.remove("palette"),
+        };
+    }
     let Some(series) = target
         .settings
         .pointer_mut("/data/series")
@@ -126,7 +133,7 @@ fn import_chart(target: &mut RecipeSource, donor: &RecipeSource) {
     // Extra series keep their colors, so they stay distinct.
     for (series, look) in series.iter_mut().zip(look.data.series) {
         if let Some(map) = series.as_object_mut() {
-            map.insert("color".to_string(), look.color.into());
+            map.insert("color".to_string(), argb::to_hex(look.color).into());
             map.insert("dashed".to_string(), look.dashed.into());
         }
     }
@@ -162,6 +169,7 @@ mod test {
     use serde_json::json;
 
     use super::*;
+    use crate::core::figure::colors::with_hex_colors;
 
     fn fixture() -> FigureRecipe {
         let path = Path::new("..")
@@ -186,7 +194,7 @@ mod test {
 
     #[test]
     fn test_own_styles_change_nothing() {
-        let recipe = fixture();
+        let recipe = with_hex_colors(&fixture());
         assert_eq!(import_styles(&recipe, &recipe), recipe);
     }
 
@@ -213,7 +221,7 @@ mod test {
 
     #[test]
     fn test_tree_styles_keep_data() {
-        let target = fixture();
+        let target = with_hex_colors(&fixture());
         let mut donor = fixture();
         let trees = ids(&donor, TREE_SOURCE);
         let first = donor.sources.get_mut(&trees[0]).unwrap();
@@ -243,6 +251,7 @@ mod test {
         let charts = ids(&donor, CHART_SOURCE);
         let source = donor.sources.get_mut(&charts[0]).unwrap();
         source.settings["data"]["series"][0]["color"] = json!(0xFF00_0000_u32);
+        source.settings["palette"] = json!("okabe-ito");
         source.settings["data"]["series"][0]["y"] = json!([]);
         source.settings["overrides"] = json!({ "legend": "hidden", "title": "Theirs" });
         let styled = import_styles(&target, &donor);
@@ -250,7 +259,8 @@ mod test {
             &styled.sources[&charts[0]].settings,
             &target.sources[&charts[0]].settings,
         );
-        assert_eq!(new["data"]["series"][0]["color"], json!(0xFF00_0000_u32));
+        assert_eq!(new["data"]["series"][0]["color"], json!("#000000"));
+        assert_eq!(new["palette"], json!("okabe-ito"));
         assert_eq!(new["data"]["series"][0]["y"], old["data"]["series"][0]["y"]);
         assert_eq!(new["overrides"]["legend"], json!("hidden"));
         assert_eq!(

@@ -24,6 +24,7 @@ New Features:
 - Download reads, genome assemblies, and sequences from GenBank and ENA by accession with `segul download`.
 - Search GenBank and ENA, look up accessions, and suggest organism names.
 - Reports for figures exported from the SEGUI composer. `segul run` draws the figure again, and `segul report verify` checks its files.
+- Colors in figure recipes and reports are hex codes.
 - Give a composed figure the look of another one, from its report or recipe, in the library.
 - PDF and Typst charts with `--plot-format`, PNG resolution with `--plot-dpi`, and archival PDF with `--plot-archival`.
 - Text, lines, shapes, images, and panel borders in composed figures.
@@ -67,6 +68,7 @@ Breaking Changes:
 - Charts look different, as Typst now draws them all, like figures in SEGUI. PNG charts are 300 dpi, and SVG charts need a font.
 - Remove `PlotRenderer`, `PlotBackend`, and the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`. The `plot` feature of `segul-core` now writes every format.
 - `margin_mm` of `CompositionLayout` and `PageStyle` is now a `PageMargins`, with a value for each side. Convert a number with `.into()`.
+- `Rgb` is hex text in JSON instead of `r`, `g`, and `b`. Reading accepts both.
 - `TaskKind` and `TaskParameters` have a new `FigureCompose` variant; exhaustive matches need it.
 - `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
 

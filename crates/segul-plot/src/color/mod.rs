@@ -56,8 +56,9 @@
 //! assert!(contrast_ratio(line, white) >= NON_TEXT);
 //! ```
 use anyhow::bail;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Serialize, Serializer};
 
+pub mod argb;
 mod colormap;
 mod contrast;
 mod cvd;
@@ -79,8 +80,10 @@ pub use swatch::{HUE_LABELS, SHADE_LABELS, Swatch, SwatchGroup, grays, hues, swa
 // Rec. 709 luminance weights for linear RGB, as used by WCAG.
 const LUMINANCE: [f64; 3] = [0.2126, 0.7152, 0.0722];
 
-/// An sRGB color.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// An sRGB color. JSON has it as `#RRGGBB`, and also reads the older
+/// `{"r": 0, "g": 0, "b": 0}`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(try_from = "StoredRgb")]
 pub struct Rgb {
     pub r: u8,
     pub g: u8,
@@ -103,7 +106,7 @@ impl Rgb {
     /// Parse a `#RRGGBB` hex string.
     pub fn from_hex(hex: &str) -> anyhow::Result<Self> {
         let hex = hex.trim_start_matches('#');
-        if hex.len() != 6 {
+        if hex.len() != 6 || !hex.is_ascii() {
             bail!("Invalid hex color: {}", hex);
         }
         let channel = |i: usize| u8::from_str_radix(&hex[i..i + 2], 16);
@@ -174,6 +177,30 @@ impl Theme {
     }
 }
 
+impl Serialize for Rgb {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_hex())
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum StoredRgb {
+    Hex(String),
+    Channels { r: u8, g: u8, b: u8 },
+}
+
+impl TryFrom<StoredRgb> for Rgb {
+    type Error = anyhow::Error;
+
+    fn try_from(stored: StoredRgb) -> anyhow::Result<Self> {
+        match stored {
+            StoredRgb::Hex(hex) => Self::from_hex(&hex),
+            StoredRgb::Channels { r, g, b } => Ok(Self::new(r, g, b)),
+        }
+    }
+}
+
 impl std::fmt::Display for Theme {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
         match self {
@@ -228,6 +255,17 @@ mod test {
         assert_eq!(color, Rgb::new(86, 180, 233));
         assert_eq!(color.to_hex(), "#56B4E9");
         assert!(Rgb::from_hex("#FFF").is_err());
+        assert!(Rgb::from_hex("ééé").is_err());
+    }
+
+    #[test]
+    fn test_json() {
+        let color = Rgb::new(217, 95, 2);
+        assert_eq!(serde_json::to_string(&color).unwrap(), r##""#D95F02""##);
+        for json in [r##""#D95F02""##, r#"{"r":217,"g":95,"b":2}"#] {
+            assert_eq!(serde_json::from_str::<Rgb>(json).unwrap(), color);
+        }
+        assert!(serde_json::from_str::<Rgb>(r#""red""#).is_err());
     }
 
     #[test]
