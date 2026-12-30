@@ -257,7 +257,7 @@ pub(crate) struct TreeInferArgs {
         help = "Tree estimation method",
         default_value = "nj",
         value_parser = builder::PossibleValuesParser::new([
-            "nj", "bionj", "upgma", "mp", "parsimony",
+            "nj", "bionj", "mp", "parsimony",
         ])
         .map(|x| x.parse::<TreeMethod>().expect("Invalid tree method")),
     )]
@@ -265,7 +265,7 @@ pub(crate) struct TreeInferArgs {
     #[arg(
         long = "model",
         value_name = "MODEL",
-        help = "Distance model for NJ, BIONJ, and UPGMA",
+        help = "Distance model for NJ and BIONJ",
         default_value = "jc69",
         value_parser = builder::PossibleValuesParser::new(["p", "jc69", "k2p", "tn93", "poisson"])
             .map(|x| x.parse::<DistanceModel>().expect("Invalid distance model")),

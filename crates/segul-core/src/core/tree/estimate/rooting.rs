@@ -8,7 +8,7 @@ use crate::parser::tree::{AnnotationTarget, NodeId, Rootedness, Tree};
 /// Rooting strategy applied after tree estimation.
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub enum RootingMethod {
-    /// Leave rooting as produced by the estimator (unrooted for NJ/BIONJ/MP, rooted for UPGMA).
+    /// Leave the tree unrooted, as produced by the estimator.
     #[default]
     None,
     /// Root at the midpoint of the longest tip-to-tip path.

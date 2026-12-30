@@ -13,7 +13,7 @@ fn test_tree_estimate_distance_methods_and_formats() {
         .unwrap()
         .join("tests/files/tree_estimate/dna_6taxa.fas");
 
-    for method in ["nj", "bionj", "upgma"] {
+    for method in ["nj", "bionj"] {
         let out_dir = tmp.path().join(format!("out_{method}"));
         let mut cmd = utils::segul(tmp.path());
         cmd.args(["tree", "infer", "-i"])
@@ -237,7 +237,7 @@ fn test_tree_estimate_batch_single_file_verify_rerun_and_methods() {
     utils::segul(tmp.path())
         .args(["tree", "infer", "-d"])
         .arg(&dna_dir)
-        .args(["-m", "upgma", "--single-file", "-F", "nexus", "-o"])
+        .args(["-m", "bionj", "--single-file", "-F", "nexus", "-o"])
         .arg(&batch_out)
         .assert()
         .success();
@@ -261,6 +261,16 @@ fn test_tree_estimate_error_cases() {
         .arg(tmp.path().join("err1"))
         .assert()
         .failure();
+
+    // Unsupported method
+    utils::segul(tmp.path())
+        .args(["tree", "infer", "-i"])
+        .arg(&dna_input)
+        .args(["-m", "upgma", "-o"])
+        .arg(tmp.path().join("err_method"))
+        .assert()
+        .failure()
+        .stderr(predicates::str::contains("invalid value 'upgma'"));
 
     // Unknown outgroup taxon
     utils::segul(tmp.path())

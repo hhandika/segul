@@ -10,7 +10,7 @@ use crate::helper::types::{DataType, SeqMatrix};
 use crate::parser::tree::Tree;
 use crate::stats::distance;
 
-use super::distance::{estimate_bionj, estimate_nj, estimate_upgma};
+use super::distance::{estimate_bionj, estimate_nj};
 use super::matrix::DistanceMatrix;
 use super::parsimony::{CompressedAlignment, ParsimonyOptions, estimate_parsimony_from_compressed};
 use super::rng::SeededRng;
@@ -44,7 +44,7 @@ pub(crate) fn run_bootstrap(
     }
 
     let replicate_splits: Vec<AHashSet<Vec<u64>>> = match options.method {
-        TreeMethod::Nj | TreeMethod::BioNj | TreeMethod::Upgma => {
+        TreeMethod::Nj | TreeMethod::BioNj => {
             let encoded: Vec<Vec<u8>> = matrix
                 .values()
                 .map(|seq| distance::encode_bytes(seq, datatype))
@@ -69,7 +69,6 @@ pub(crate) fn run_bootstrap(
                     let rep_tree = match options.method {
                         TreeMethod::Nj => estimate_nj(&dm)?,
                         TreeMethod::BioNj => estimate_bionj(&dm)?,
-                        TreeMethod::Upgma => estimate_upgma(&dm)?,
                         TreeMethod::Parsimony => unreachable!(),
                     };
                     Ok(extract_split_set(&rep_tree, &taxon_index))

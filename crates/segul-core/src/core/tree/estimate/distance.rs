@@ -1,4 +1,4 @@
-//! Distance-based phylogenetic tree estimation: NJ, BIONJ, and UPGMA.
+//! Distance-based phylogenetic tree estimation: NJ and BIONJ.
 
 use anyhow::{Result, bail};
 
@@ -14,93 +14,6 @@ pub fn estimate_nj(dm: &DistanceMatrix) -> Result<Tree> {
 /// Estimate an unrooted tree using Gascuel (1997) variance-weighted BIONJ.
 pub fn estimate_bionj(dm: &DistanceMatrix) -> Result<Tree> {
     estimate_nj_inner(dm, true)
-}
-
-/// Estimate a rooted ultrametric tree using Sokal & Michener (1958) UPGMA.
-pub fn estimate_upgma(dm: &DistanceMatrix) -> Result<Tree> {
-    let n = dm.n;
-    if n < 3 {
-        bail!("At least 3 taxa are required for UPGMA (found {})", n);
-    }
-
-    let max_clusters = 2 * n - 1;
-    let mut d = vec![0.0f64; max_clusters * max_clusters];
-    for i in 0..n {
-        for j in 0..n {
-            d[i * max_clusters + j] = dm.get(i, j);
-        }
-    }
-
-    let label_cap = dm.taxa.iter().map(String::len).sum::<usize>();
-    let mut tree = Tree::with_capacity(max_clusters, label_cap);
-    let mut cluster_nodes: Vec<Option<NodeId>> = vec![None; max_clusters];
-    let mut sizes = vec![0usize; max_clusters];
-    let mut heights = vec![0.0f64; max_clusters];
-    let mut active: Vec<usize> = Vec::with_capacity(n);
-
-    for (i, taxon) in dm.taxa.iter().enumerate() {
-        let node = tree.add_node();
-        tree.set_label(node, taxon, false);
-        cluster_nodes[i] = Some(node);
-        sizes[i] = 1;
-        active.push(i);
-    }
-
-    let mut next_cluster = n;
-    while active.len() > 1 {
-        let mut best_ai = 0usize;
-        let mut best_aj = 1usize;
-        let mut best_dist = f64::INFINITY;
-
-        for (ai, &ci) in active.iter().enumerate() {
-            for (aj, &cj) in active.iter().enumerate().skip(ai + 1) {
-                let dij = d[ci * max_clusters + cj];
-                if dij < best_dist {
-                    best_dist = dij;
-                    best_ai = ai;
-                    best_aj = aj;
-                }
-            }
-        }
-
-        let ci = active[best_ai];
-        let cj = active[best_aj];
-        let h_u = (0.5 * best_dist).max(heights[ci]).max(heights[cj]);
-        let vi = (h_u - heights[ci]).max(0.0);
-        let vj = (h_u - heights[cj]).max(0.0);
-
-        let node_i = cluster_nodes[ci].expect("Missing UPGMA cluster node");
-        let node_j = cluster_nodes[cj].expect("Missing UPGMA cluster node");
-        let node_u = tree.add_node();
-        tree.set_branch_length(node_i, vi);
-        tree.set_branch_length(node_j, vj);
-        tree.attach_child(node_u, node_i, None);
-        tree.attach_child(node_u, node_j, Some(node_i));
-
-        let cu = next_cluster;
-        next_cluster += 1;
-        cluster_nodes[cu] = Some(node_u);
-        sizes[cu] = sizes[ci] + sizes[cj];
-        heights[cu] = h_u;
-
-        active.remove(best_aj);
-        active.remove(best_ai);
-
-        let si = sizes[ci] as f64;
-        let sj = sizes[cj] as f64;
-        let su = (sizes[ci] + sizes[cj]) as f64;
-        for &ck in &active {
-            let duk = (si * d[ci * max_clusters + ck] + sj * d[cj * max_clusters + ck]) / su;
-            d[cu * max_clusters + ck] = duk;
-            d[ck * max_clusters + cu] = duk;
-        }
-        active.push(cu);
-    }
-
-    let root = cluster_nodes[active[0]].expect("Missing UPGMA root node");
-    tree.set_root(root);
-    tree.metadata.rootedness = Rootedness::Rooted;
-    Ok(tree)
 }
 
 fn estimate_nj_inner(dm: &DistanceMatrix, bionj: bool) -> Result<Tree> {
@@ -344,50 +257,6 @@ mod tests {
                     assert_approx_eq!(actual, dm.get(i, j), 1e-9);
                 }
             }
-        }
-    }
-
-    #[test]
-    fn test_upgma_ultrametric_recovery() {
-        // Ultrametric tree: (((A:1,B:1):1,C:2):2,(D:3,E:3):1) -> heights 1, 2, 3, 4
-        let taxa = ["A", "B", "C", "D", "E"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect::<Vec<_>>();
-        let vals = vec![
-            0.0, 2.0, 4.0, 8.0, 8.0, // A
-            2.0, 0.0, 4.0, 8.0, 8.0, // B
-            4.0, 4.0, 0.0, 8.0, 8.0, // C
-            8.0, 8.0, 8.0, 0.0, 6.0, // D
-            8.0, 8.0, 8.0, 6.0, 0.0, // E
-        ];
-        let dm = DistanceMatrix {
-            taxa,
-            n: 5,
-            values: vals,
-            undefined_pairs: 0,
-        };
-        let tree = estimate_upgma(&dm).unwrap();
-        assert_eq!(tree.tip_count(), 5);
-        assert_eq!(tree.metadata.rootedness, Rootedness::Rooted);
-
-        let recovered = tip_to_tip_distances(&tree);
-        for i in 0..dm.n {
-            for j in 0..dm.n {
-                let actual = recovered[&(dm.taxa[i].clone(), dm.taxa[j].clone())];
-                assert_approx_eq!(actual, dm.get(i, j), 1e-9);
-            }
-        }
-
-        // Verify equal root-to-tip distance (height = 4.0) for every leaf
-        for leaf in tree.leaves() {
-            let mut height = 0.0f64;
-            let mut cur = leaf;
-            while let Some(p) = tree.parent(cur) {
-                height += tree.branch_length(cur).unwrap();
-                cur = p;
-            }
-            assert_approx_eq!(height, 4.0, 1e-9);
         }
     }
 }

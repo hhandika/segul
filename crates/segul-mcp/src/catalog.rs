@@ -179,7 +179,7 @@ fn summary_of(kind: TaskKind) -> &'static str {
             "Convert phylogenetic trees between Newick, NEXUS, PhyloXML, NeXML"
         }
         TaskKind::TreeDistance => "Compute RF, weighted RF, or KF distances between trees",
-        TaskKind::TreeInfer => "Infer NJ, BioNJ, UPGMA, or maximum-parsimony trees from alignments",
+        TaskKind::TreeInfer => "Infer NJ, BioNJ, or maximum-parsimony trees from alignments",
         TaskKind::TreeRename => "Rename phylogenetic tree tip labels via map, string, or regex",
         TaskKind::TreeSummary => "Summarize posterior/bootstrap tree sets (majority-rule or MCC)",
     }
@@ -581,7 +581,7 @@ fn schema_of(kind: TaskKind) -> Value {
             "properties": {
                 "input_format": input_fmt_schema(),
                 "datatype": datatype_schema(),
-                "method": enum_str(&["nj", "bionj", "upgma", "mp"]),
+                "method": enum_str(&["nj", "bionj", "mp"]),
                 "model": opt_str(),
                 "parsimony_search": opt_str(),
                 "swap": opt_str(),

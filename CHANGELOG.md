@@ -43,7 +43,7 @@ Performance:
 
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
 - Faster sequence ID mapping.
-- Faster neighbor joining, BIONJ, and UPGMA trees from DNA alignments, using less memory.
+- Faster neighbor joining and BIONJ trees from DNA alignments, using less memory.
 - Faster pairwise distances from DNA alignments.
 - Faster tasks with many input or output files, by writing `report.json` sooner.
 - Faster writing of many output files to one folder.

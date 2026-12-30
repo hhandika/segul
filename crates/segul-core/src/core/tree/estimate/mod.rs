@@ -1,4 +1,4 @@
-//! Phylogenetic tree estimation using distance-based (NJ, BIONJ, UPGMA)
+//! Phylogenetic tree estimation using distance-based (NJ, BIONJ)
 //! and Maximum Parsimony methods.
 
 pub mod bootstrap;
@@ -46,8 +46,6 @@ pub enum TreeMethod {
     Nj,
     /// Variance-weighted Neighbor-Joining (Gascuel 1997).
     BioNj,
-    /// Unweighted Pair Group Method with Arithmetic Mean.
-    Upgma,
     /// Maximum Parsimony (Fitch).
     Parsimony,
 }
@@ -58,14 +56,13 @@ impl TreeMethod {
         match self {
             Self::Nj => "nj",
             Self::BioNj => "bionj",
-            Self::Upgma => "upgma",
             Self::Parsimony => "parsimony",
         }
     }
 
-    /// Return true for distance-based methods (`Nj`, `BioNj`, `Upgma`).
+    /// Return true for distance-based methods (`Nj`, `BioNj`).
     pub fn is_distance(self) -> bool {
-        matches!(self, Self::Nj | Self::BioNj | Self::Upgma)
+        matches!(self, Self::Nj | Self::BioNj)
     }
 }
 
@@ -74,7 +71,6 @@ impl std::fmt::Display for TreeMethod {
         match self {
             Self::Nj => write!(f, "NJ"),
             Self::BioNj => write!(f, "BIONJ"),
-            Self::Upgma => write!(f, "UPGMA"),
             Self::Parsimony => write!(f, "Maximum Parsimony"),
         }
     }
@@ -87,7 +83,6 @@ impl std::str::FromStr for TreeMethod {
         match s.trim().to_ascii_lowercase().as_str() {
             "nj" => Ok(Self::Nj),
             "bionj" => Ok(Self::BioNj),
-            "upgma" => Ok(Self::Upgma),
             "mp" | "parsimony" => Ok(Self::Parsimony),
             _ => Err(format!("{} is not a valid tree estimation method", s)),
         }
@@ -194,7 +189,7 @@ pub fn estimate_matrix_with_compute(
     let nchar = matrix.values().next().map(<[u8]>::len).unwrap_or(0);
 
     let (mut tree, parsimony_score, ci, ri, undefined_pairs) = match options.method {
-        TreeMethod::Nj | TreeMethod::BioNj | TreeMethod::Upgma => {
+        TreeMethod::Nj | TreeMethod::BioNj => {
             let dm = DistanceMatrix::from_seq_matrix_with_compute(
                 matrix,
                 datatype,
@@ -210,7 +205,6 @@ pub fn estimate_matrix_with_compute(
             let t = match options.method {
                 TreeMethod::Nj => distance::estimate_nj(&dm)?,
                 TreeMethod::BioNj => distance::estimate_bionj(&dm)?,
-                TreeMethod::Upgma => distance::estimate_upgma(&dm)?,
                 TreeMethod::Parsimony => unreachable!(),
             };
             (t, None, None, None, dm.undefined_pairs)
