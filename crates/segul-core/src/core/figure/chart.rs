@@ -74,3 +74,37 @@ impl PanelOverrides {
 fn alpha(argb: u32) -> f64 {
     f64::from(argb >> 24) / 255.0
 }
+
+#[cfg(test)]
+mod test {
+    use std::path::Path;
+
+    use serde_json::json;
+
+    use super::*;
+    use crate::core::figure::settings::CHART_SOURCE;
+
+    // JSON has the missing values of a shaded range as null.
+    #[test]
+    fn test_missing_values() {
+        let mut source = RecipeSource::new(CHART_SOURCE, Path::new(""));
+        source.settings = json!({
+            "report": "read-summary",
+            "chart": "quality",
+            "data": {
+                "kind": "Line", "title": "Quality", "x_label": "Position", "y_label": "Q",
+                "categories": [], "y_min": null, "y_max": null, "zones": [],
+                "series": [{
+                    "name": "Q1–Q3", "x": [1.0, 2.0], "y": [null, null],
+                    "lower": [30.0, 31.0], "upper": [35.0, null],
+                    "color": "#1B9E77", "dashed": false,
+                }],
+            },
+        });
+        let PanelContent::Chart(spec) = chart_panel(&source).unwrap() else {
+            panic!("Not a chart");
+        };
+        assert!(spec.series[0].y.iter().all(|y| y.is_nan()));
+        assert_eq!(spec.series[0].lower, Some(vec![30.0, 31.0]));
+    }
+}

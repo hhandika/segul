@@ -74,6 +74,7 @@ Breaking Changes:
 
 Bug Fixes:
 
+- Draw charts with shaded ranges, such as read quality by position, in composed figures.
 - End the axis of tree figures at the tips when node bars reach past them.
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.
 - Keep dots in locus names and prefixes when naming alignment summary and distance files. Loci such as `uce.1` and `uce.2`, or a prefix such as `v1.0`, no longer point to the same file.

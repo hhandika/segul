@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use segul_plot::color::{Rgb, argb};
 use segul_plot::spec::LegendPosition;
 use segul_plot::typst::recipe::RecipeSource;
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::core::tree::figure::{
     TreeAxisKind, TreeLegendBackground, TreeLegendCorner, TreeLegendEntry, TreeScaleBarAlign,
@@ -407,15 +407,36 @@ pub enum FigureChartKind {
 pub struct FigureSeries {
     pub name: String,
     /// Numeric x values of a line; empty for bars.
+    #[serde(deserialize_with = "values")]
     pub x: Vec<f64>,
+    /// NaN where a value is missing, which JSON has as null.
+    #[serde(deserialize_with = "values")]
     pub y: Vec<f64>,
     /// Edges of a shaded band around a line.
+    #[serde(default, deserialize_with = "optional_values")]
     pub lower: Option<Vec<f64>>,
+    #[serde(default, deserialize_with = "optional_values")]
     pub upper: Option<Vec<f64>>,
     /// Color as `0xAARRGGBB`.
     #[serde(with = "argb")]
     pub color: u32,
     pub dashed: bool,
+}
+
+fn values<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Vec<f64>, D::Error> {
+    let values = Vec::<Option<f64>>::deserialize(deserializer)?;
+    Ok(or_nan(values))
+}
+
+fn optional_values<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Vec<f64>>, D::Error> {
+    let values = Option::<Vec<Option<f64>>>::deserialize(deserializer)?;
+    Ok(values.map(or_nan))
+}
+
+fn or_nan(values: Vec<Option<f64>>) -> Vec<f64> {
+    values.into_iter().map(|v| v.unwrap_or(f64::NAN)).collect()
 }
 
 /// Band behind a chart between two y values. The color's alpha sets its
