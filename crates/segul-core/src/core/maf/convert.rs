@@ -21,11 +21,12 @@ use colored::Colorize;
 use rayon::prelude::*;
 
 use super::{
-    block::{self, RefBlock, SampleNaming, SpeciesResolver},
+    block::{self, BlockReader, RefBlock, SampleNaming, SpeciesResolver},
     clip::clip_columns,
     filter::BlockFilter,
     locus::{LocusPiece, LocusStats, build_locus},
-    region::{RegionIndex, sanitize_name},
+    open::{OpenLoci, RegionClaims},
+    region::{Region, RegionIndex, sanitize_name},
 };
 use crate::{
     core::OutputPrint,
@@ -35,10 +36,7 @@ use crate::{
         types::{DnaStrand, Header, OutputFmt, SeqMatrix},
         utils,
     },
-    parser::{
-        bed::BedParser,
-        maf::{MafParagraph, MafReader},
-    },
+    parser::bed::BedParser,
     report::{
         DirSnapshot, ReportContext, RunReportBuilder, WrittenReport, report_path,
         spec::{MafConvertParams, TaskKind, canonical},
@@ -121,13 +119,34 @@ impl MafConvertReport {
     }
 }
 
-// Pieces, counts, unmatched count, and unmatched blocks from one file.
-type FileRegions<K> = (
-    HashMap<K, Vec<LocusPiece>>,
-    BlockCounts,
-    usize,
-    Vec<(usize, usize, RefBlock)>,
-);
+/// A block that matches no BED region.
+struct UnmatchedBlock {
+    file_idx: usize,
+    block_idx: usize,
+    name: String,
+    matrix: SeqMatrix,
+}
+
+/// What a file adds to a conversion with a BED file.
+#[derive(Default)]
+struct FileRegions {
+    counts: BlockCounts,
+    unmatched_count: usize,
+    unmatched: Vec<UnmatchedBlock>,
+    loci: Vec<FinishedLocus>,
+}
+
+struct FinishedLocus {
+    id: usize,
+    stats: LocusStats,
+    is_written: bool,
+}
+
+/// Inputs shared by all files.
+struct BlockSource<'a> {
+    resolver: &'a SpeciesResolver,
+    ref_sample: &'a str,
+}
 
 /// Convert MAF files to FASTA, NEXUS, or PHYLIP alignments.
 ///
@@ -269,14 +288,14 @@ impl<'a> MafConverter<'a> {
         let spin = utils::set_spinner();
         spin.set_message("Converting MAF files...");
         progress::report_start(self.progress, input_files.len());
+        let source = BlockSource {
+            resolver: &resolver,
+            ref_sample: &ref_sample,
+        };
         let mut report = match (self.bed, self.grouping) {
-            (Some(bed), _) => self.convert_regions(bed, &input_files, &resolver, &ref_sample)?,
-            (None, MafGrouping::Block) => {
-                self.convert_blocks(&input_files, &resolver, &ref_sample)?
-            }
-            (None, MafGrouping::Chrom) => {
-                self.convert_chroms(&input_files, &resolver, &ref_sample)?
-            }
+            (Some(bed), _) => self.convert_regions(bed, &input_files, &source)?,
+            (None, MafGrouping::Block) => self.convert_blocks(&input_files, &source)?,
+            (None, MafGrouping::Chrom) => self.convert_chroms(&input_files, &source)?,
         };
         report.files = input_files.len();
         spin.finish_with_message("Finished converting MAF files!\n");
@@ -350,134 +369,229 @@ impl<'a> MafConverter<'a> {
             .write_report(&report_file)
     }
 
+    /// Loci are written as soon as a file has passed them, so only a few are kept in
+    /// memory. This is not possible for loci with blocks in several files, or blocks
+    /// that are out of order. A second read collects those.
     fn convert_regions(
         &self,
         bed: &Path,
         input_files: &[PathBuf],
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
+        source: &BlockSource,
     ) -> Result<MafConvertReport> {
         let index = RegionIndex::from_bed(&BedParser::new(bed).parse()?);
+        let claims = RegionClaims::new(index.regions().len());
         let results = input_files
             .par_iter()
             .enumerate()
             .map(|(file_idx, file)| {
-                self.collect_region_pieces(file_idx, file, &index, resolver, ref_sample)
+                progress::track(self.progress, file, || {
+                    self.convert_file_regions(file_idx, file, &index, &claims, source)
+                })
             })
-            .collect::<Result<Vec<FileRegions<usize>>>>()?;
+            .collect::<Result<Vec<FileRegions>>>()?;
+        self.start_writing()?;
         let mut report = MafConvertReport::default();
-        let mut by_region: BTreeMap<usize, Vec<LocusPiece>> = BTreeMap::new();
+        let mut loci = vec![(LocusStats::default(), false); index.regions().len()];
         let mut unmatched = Vec::new();
-        for (pieces, counts, unmatched_count, blocks) in results {
-            report.add_counts(&counts);
-            report.blocks_unmatched += unmatched_count;
-            unmatched.extend(blocks);
-            for (id, region_pieces) in pieces {
-                by_region.entry(id).or_default().extend(region_pieces);
+        for result in results {
+            report.add_counts(&result.counts);
+            report.blocks_unmatched += result.unmatched_count;
+            unmatched.extend(result.unmatched);
+            for locus in result.loci {
+                loci[locus.id] = (locus.stats, locus.is_written);
             }
         }
-        self.start_writing()?;
-        let regions = index.regions();
-        let written = by_region
-            .into_par_iter()
-            .map(|(id, pieces)| {
-                let region = &regions[id];
-                let reverse = self.strand_aware && region.strand == DnaStrand::Reverse;
-                let (matrix, stats) = build_locus(pieces, ref_sample, reverse);
-                let is_written = match matrix {
-                    Some(matrix) => {
-                        self.write_matrix(self.output_dir, &region.label, &matrix)?;
-                        true
-                    }
-                    None => false,
-                };
-                Ok((id, (stats, is_written)))
-            })
-            .collect::<Result<HashMap<usize, (LocusStats, bool)>>>()?;
-        report.overlapping_pieces = written.values().map(|(s, _)| s.overlapping).sum();
-        report.loci_written = written.values().filter(|(_, w)| *w).count();
-        report.loci_empty = regions.len() - report.loci_written;
-        self.write_report(&index, &written)?;
+        if claims.has_repeats() {
+            for (id, (_, is_written)) in loci.iter().enumerate() {
+                if *is_written && claims.is_repeated(id) {
+                    let output = self.output_path(self.output_dir, &index.regions()[id].label);
+                    fs::remove_file(&output)
+                        .with_context(|| format!("Failed replacing {}", output.display()))?;
+                }
+            }
+            for locus in self.convert_repeated(input_files, &index, &claims, source)? {
+                loci[locus.id] = (locus.stats, locus.is_written);
+            }
+        }
+        report.overlapping_pieces = loci.iter().map(|(s, _)| s.overlapping).sum();
+        report.loci_written = loci.iter().filter(|(_, w)| *w).count();
+        report.loci_empty = loci.len() - report.loci_written;
+        self.write_report(&index, &loci)?;
         if self.write_unmatched && !unmatched.is_empty() {
-            unmatched.sort_by_key(|(file_idx, block_idx, _)| (*file_idx, *block_idx));
-            let blocks: Vec<RefBlock> = unmatched.into_iter().map(|(_, _, b)| b).collect();
-            self.write_named_blocks(&self.output_dir.join(UNMATCHED_DIR), blocks)?;
+            unmatched.sort_by_key(|block| (block.file_idx, block.block_idx));
+            let mut names: HashMap<String, usize> = HashMap::new();
+            let mut batch = unmatched
+                .into_iter()
+                .map(|block| (unique_name(&mut names, block.name), block.matrix))
+                .collect();
+            self.write_batch(&self.output_dir.join(UNMATCHED_DIR), &mut batch)?;
         }
         Ok(report)
     }
 
-    fn collect_region_pieces(
+    /// Assign the blocks of a file to regions, and write each locus once the file
+    /// has passed it.
+    fn convert_file_regions(
         &self,
         file_idx: usize,
         file: &Path,
         index: &RegionIndex,
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
-    ) -> Result<FileRegions<usize>> {
-        let mut pieces: HashMap<usize, Vec<LocusPiece>> = HashMap::new();
-        let mut unmatched_count = 0;
-        let mut unmatched = Vec::new();
-        let counts = self.read_blocks(file, resolver, ref_sample, |block_idx, block| {
-            let hits = index.overlapping(&block.chrom, &block.source, block.start, block.end);
+        claims: &RegionClaims,
+        source: &BlockSource,
+    ) -> Result<FileRegions> {
+        let mut result = FileRegions::default();
+        let mut open = OpenLoci::default();
+        result.counts = self.stream_blocks(file, source, |block_idx, block| {
+            open.close_before(block.chrom, block.start);
+            if open.is_batch_ready() {
+                result
+                    .loci
+                    .extend(self.write_loci(open.take_closed(), index, claims, source)?);
+            }
+            let hits = index.overlapping(block.chrom, block.source, block.start, block.end);
             if hits.is_empty() {
-                unmatched_count += 1;
+                result.unmatched_count += 1;
                 if self.write_unmatched {
-                    unmatched.push((file_idx, block_idx, block));
+                    result.unmatched.push(UnmatchedBlock {
+                        file_idx,
+                        block_idx,
+                        name: block_name(block),
+                        matrix: block.to_matrix(),
+                    });
                 }
-                return Ok(());
             }
             for id in hits {
                 let region = &index.regions()[id];
-                let piece = if self.clip {
-                    let Some(range) =
-                        clip_columns(&block.ref_text, block.start, region.start, region.end)
-                    else {
-                        continue;
-                    };
-                    LocusPiece {
-                        ref_start: block.start.max(region.start),
-                        ref_end: block.end.min(region.end),
-                        file_idx,
-                        block_idx,
-                        width: range.len(),
-                        rows: block
-                            .rows
-                            .iter()
-                            .map(|(sample, row)| (sample.clone(), row[range.clone()].to_vec()))
-                            .collect(),
-                    }
-                } else {
-                    Self::whole_piece(&block, file_idx, block_idx)
+                let Some(piece) = self.region_piece(block, region, file_idx, block_idx) else {
+                    continue;
                 };
-                pieces.entry(id).or_default().push(piece);
+                if claims.claim(id, file_idx) && !open.add(id, region.end, piece) {
+                    claims.repeat(id);
+                }
             }
             Ok(())
         })?;
-        Ok((pieces, counts, unmatched_count, unmatched))
+        open.close_all();
+        result
+            .loci
+            .extend(self.write_loci(open.take_closed(), index, claims, source)?);
+        Ok(result)
+    }
+
+    /// Read the files again for the loci that could not be written the first time.
+    fn convert_repeated(
+        &self,
+        input_files: &[PathBuf],
+        index: &RegionIndex,
+        claims: &RegionClaims,
+        source: &BlockSource,
+    ) -> Result<Vec<FinishedLocus>> {
+        let results = input_files
+            .par_iter()
+            .enumerate()
+            .map(|(file_idx, file)| {
+                let mut pieces: Vec<(usize, LocusPiece)> = Vec::new();
+                self.stream_blocks(file, source, |block_idx, block| {
+                    let hits = index.overlapping(block.chrom, block.source, block.start, block.end);
+                    for id in hits.into_iter().filter(|&id| claims.is_repeated(id)) {
+                        let region = &index.regions()[id];
+                        let piece = self.region_piece(block, region, file_idx, block_idx);
+                        pieces.extend(piece.map(|piece| (id, piece)));
+                    }
+                    Ok(())
+                })?;
+                Ok(pieces)
+            })
+            .collect::<Result<Vec<Vec<(usize, LocusPiece)>>>>()?;
+        let mut by_region: BTreeMap<usize, Vec<LocusPiece>> = BTreeMap::new();
+        for (id, piece) in results.into_iter().flatten() {
+            by_region.entry(id).or_default().push(piece);
+        }
+        by_region
+            .into_par_iter()
+            .map(|(id, pieces)| self.write_locus(id, pieces, index, source))
+            .collect()
+    }
+
+    /// Part of a block that belongs to a region.
+    fn region_piece(
+        &self,
+        block: &RefBlock,
+        region: &Region,
+        file_idx: usize,
+        block_idx: usize,
+    ) -> Option<LocusPiece> {
+        if !self.clip {
+            return Some(Self::whole_piece(block, file_idx, block_idx));
+        }
+        let columns = clip_columns(block.ref_text, block.start, region.start, region.end)?;
+        let ref_range = block.start.max(region.start)..block.end.min(region.end);
+        Some(LocusPiece::new(
+            block, columns, ref_range, file_idx, block_idx,
+        ))
+    }
+
+    fn write_loci(
+        &self,
+        loci: Vec<(usize, Vec<LocusPiece>)>,
+        index: &RegionIndex,
+        claims: &RegionClaims,
+        source: &BlockSource,
+    ) -> Result<Vec<FinishedLocus>> {
+        loci.into_par_iter()
+            .filter(|(id, _)| !claims.is_repeated(*id))
+            .map(|(id, pieces)| self.write_locus(id, pieces, index, source))
+            .collect()
+    }
+
+    fn write_locus(
+        &self,
+        id: usize,
+        pieces: Vec<LocusPiece>,
+        index: &RegionIndex,
+        source: &BlockSource,
+    ) -> Result<FinishedLocus> {
+        let region = &index.regions()[id];
+        let reverse = self.strand_aware && region.strand == DnaStrand::Reverse;
+        let (matrix, stats) = build_locus(pieces, source.ref_sample, reverse);
+        if let Some(matrix) = &matrix {
+            self.write_matrix(self.output_dir, &region.label, matrix)?;
+        }
+        Ok(FinishedLocus {
+            id,
+            stats,
+            is_written: matrix.is_some(),
+        })
     }
 
     fn convert_chroms(
         &self,
         input_files: &[PathBuf],
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
+        source: &BlockSource,
     ) -> Result<MafConvertReport> {
         let results = input_files
             .par_iter()
             .enumerate()
             .map(|(file_idx, file)| {
                 let mut pieces: HashMap<String, Vec<LocusPiece>> = HashMap::new();
-                let counts = self.read_blocks(file, resolver, ref_sample, |block_idx, block| {
-                    let piece = Self::whole_piece(&block, file_idx, block_idx);
-                    pieces.entry(block.chrom).or_default().push(piece);
-                    Ok(())
+                let counts = progress::track(self.progress, file, || {
+                    self.stream_blocks(file, source, |block_idx, block| {
+                        let piece = Self::whole_piece(block, file_idx, block_idx);
+                        match pieces.get_mut(block.chrom) {
+                            Some(chrom) => chrom.push(piece),
+                            None => {
+                                pieces.insert(block.chrom.to_string(), vec![piece]);
+                            }
+                        }
+                        Ok(())
+                    })
                 })?;
-                Ok((pieces, counts, 0, Vec::new()))
+                Ok((pieces, counts))
             })
-            .collect::<Result<Vec<FileRegions<String>>>>()?;
+            .collect::<Result<Vec<(HashMap<String, Vec<LocusPiece>>, BlockCounts)>>>()?;
         let mut report = MafConvertReport::default();
         let mut by_chrom: BTreeMap<String, Vec<LocusPiece>> = BTreeMap::new();
-        for (pieces, counts, _, _) in results {
+        for (pieces, counts) in results {
             report.add_counts(&counts);
             for (chrom, chrom_pieces) in pieces {
                 by_chrom.entry(chrom).or_default().extend(chrom_pieces);
@@ -487,7 +601,7 @@ impl<'a> MafConverter<'a> {
         let stats = by_chrom
             .into_par_iter()
             .map(|(chrom, pieces)| {
-                let (matrix, stats) = build_locus(pieces, ref_sample, false);
+                let (matrix, stats) = build_locus(pieces, source.ref_sample, false);
                 if let Some(matrix) = matrix {
                     self.write_matrix(self.output_dir, &sanitize_name(&chrom), &matrix)?;
                 }
@@ -505,21 +619,22 @@ impl<'a> MafConverter<'a> {
     fn convert_blocks(
         &self,
         input_files: &[PathBuf],
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
+        source: &BlockSource,
     ) -> Result<MafConvertReport> {
         let mut report = MafConvertReport::default();
         let mut names: HashMap<String, usize> = HashMap::new();
-        let mut batch: Vec<(String, RefBlock)> = Vec::new();
+        let mut batch: Vec<(String, SeqMatrix)> = Vec::new();
         // Files are read in order so repeated names get the same suffix on every run.
         for file in input_files {
-            let counts = self.read_blocks(file, resolver, ref_sample, |_, block| {
-                let name = unique_name(&mut names, block_name(&block));
-                batch.push((name, block));
-                if batch.len() >= WRITE_BATCH {
-                    report.loci_written += self.write_batch(self.output_dir, &mut batch)?;
-                }
-                Ok(())
+            let counts = progress::track(self.progress, file, || {
+                self.stream_blocks(file, source, |_, block| {
+                    let name = unique_name(&mut names, block_name(block));
+                    batch.push((name, block.to_matrix()));
+                    if batch.len() >= WRITE_BATCH {
+                        report.loci_written += self.write_batch(self.output_dir, &mut batch)?;
+                    }
+                    Ok(())
+                })
             })?;
             report.add_counts(&counts);
         }
@@ -535,55 +650,29 @@ impl<'a> MafConverter<'a> {
         Ok(())
     }
 
-    /// Stream the alignment blocks of a file, normalized and filtered, and
-    /// report the file to the progress reporter.
-    fn read_blocks<F>(
-        &self,
-        file: &Path,
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
-        on_block: F,
-    ) -> Result<BlockCounts>
-    where
-        F: FnMut(usize, RefBlock) -> Result<()>,
-    {
-        progress::track(self.progress, file, || {
-            self.stream_blocks(file, resolver, ref_sample, on_block)
-        })
-    }
-
+    /// Stream the alignment blocks of a file, normalized and filtered.
     fn stream_blocks<F>(
         &self,
         file: &Path,
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
+        source: &BlockSource,
         mut on_block: F,
     ) -> Result<BlockCounts>
     where
-        F: FnMut(usize, RefBlock) -> Result<()>,
+        F: FnMut(usize, &RefBlock) -> Result<()>,
     {
         let mut counts = BlockCounts::default();
-        let reader = MafReader::new(files::open_reader(file)?);
-        for paragraph in reader {
+        let mut reader = BlockReader::open(file, source.resolver, source.ref_sample)?;
+        while let Some(block) = reader.next_block()? {
             // Checked per block, so a cancelled run stops mid-file.
             progress::check_cancelled(self.progress)?;
-            let paragraph =
-                paragraph.with_context(|| format!("Failed reading {}", file.display()))?;
-            let MafParagraph::Alignment(alignment) = paragraph else {
-                continue;
-            };
             let block_idx = counts.read;
             counts.read += 1;
-            let block =
-                RefBlock::from_alignment(alignment, resolver, ref_sample).with_context(|| {
-                    format!("Invalid block {} in {}", block_idx + 1, file.display())
-                })?;
             match block {
                 None => counts.no_ref += 1,
                 Some(block) => {
                     counts.duplicates += block.duplicates;
-                    if self.filter.passes(&block, ref_sample) {
-                        on_block(block_idx, block)?;
+                    if self.filter.passes(&block) {
+                        on_block(block_idx, &block)?;
                     } else {
                         counts.filtered += 1;
                     }
@@ -594,39 +683,24 @@ impl<'a> MafConverter<'a> {
     }
 
     fn whole_piece(block: &RefBlock, file_idx: usize, block_idx: usize) -> LocusPiece {
-        LocusPiece {
-            ref_start: block.start,
-            ref_end: block.end,
+        LocusPiece::new(
+            block,
+            0..block.ncols(),
+            block.start..block.end,
             file_idx,
             block_idx,
-            width: block.ncols(),
-            rows: block.rows.clone(),
-        }
-    }
-
-    fn write_named_blocks(&self, dir: &Path, blocks: Vec<RefBlock>) -> Result<usize> {
-        let mut names: HashMap<String, usize> = HashMap::new();
-        let mut batch: Vec<(String, RefBlock)> = blocks
-            .into_iter()
-            .map(|block| (unique_name(&mut names, block_name(&block)), block))
-            .collect();
-        self.write_batch(dir, &mut batch)
+        )
     }
 
     /// Write and clear a batch of blocks, one file each. Returns the number written.
-    fn write_batch(&self, dir: &Path, batch: &mut Vec<(String, RefBlock)>) -> Result<usize> {
+    fn write_batch(&self, dir: &Path, batch: &mut Vec<(String, SeqMatrix)>) -> Result<usize> {
         let written = batch
             .par_iter()
-            .map(|(name, block)| {
-                if block.rows.is_empty() {
+            .map(|(name, matrix)| {
+                if matrix.is_empty() {
                     return Ok(0);
                 }
-                let mut matrix =
-                    SeqMatrix::with_capacity(block.rows.len(), block.rows.len() * block.ncols());
-                for (sample, row) in &block.rows {
-                    matrix.insert(sample.clone(), row);
-                }
-                self.write_matrix(dir, name, &matrix)?;
+                self.write_matrix(dir, name, matrix)?;
                 Ok(1)
             })
             .collect::<Result<Vec<usize>>>()?
@@ -636,8 +710,12 @@ impl<'a> MafConverter<'a> {
         Ok(written)
     }
 
+    fn output_path(&self, dir: &Path, stem: &str) -> PathBuf {
+        files::create_output_fname_from_stem(dir, stem, self.output_fmt)
+    }
+
     fn write_matrix(&self, dir: &Path, stem: &str, matrix: &SeqMatrix) -> Result<()> {
-        let output = files::create_output_fname_from_stem(dir, stem, self.output_fmt);
+        let output = self.output_path(dir, stem);
         let mut header = Header::new();
         header.from_seq_matrix(matrix, true);
         SeqWriter::new(&output, matrix, &header)
@@ -645,11 +723,7 @@ impl<'a> MafConverter<'a> {
             .with_context(|| format!("Failed writing {}", output.display()))
     }
 
-    fn write_report(
-        &self,
-        index: &RegionIndex,
-        loci: &HashMap<usize, (LocusStats, bool)>,
-    ) -> Result<()> {
+    fn write_report(&self, index: &RegionIndex, loci: &[(LocusStats, bool)]) -> Result<()> {
         let prefix = self.prefix.as_deref().unwrap_or(DEFAULT_REPORT_PREFIX);
         let path = self.output_dir.join(format!("{}.csv", prefix));
         let mut writer = crate::writer::create_csv_writer(&path)?;
@@ -665,9 +739,7 @@ impl<'a> MafConverter<'a> {
             "samples",
             "written",
         ])?;
-        let empty = (LocusStats::default(), false);
-        for (id, region) in index.regions().iter().enumerate() {
-            let (stats, written) = loci.get(&id).unwrap_or(&empty);
+        for (region, (stats, written)) in index.regions().iter().zip(loci) {
             writer.write_record([
                 region.label.clone(),
                 region.chrom.clone(),
@@ -971,6 +1043,66 @@ mod tests {
         let expected =
             fs::read_to_string(whole.path().join("locMerge-chr7-27699739-27707234.fas")).unwrap();
         assert_eq!(forward, expected);
+    }
+
+    /// Convert MAF text, one file per item, and return the output files by name.
+    fn convert_texts(texts: &[&str], bed: &str, clip: bool) -> BTreeMap<String, String> {
+        let dir = TempDir::with_prefix("maf-texts").unwrap();
+        let bed_path = dir.path().join("regions.bed");
+        fs::write(&bed_path, bed).unwrap();
+        let files: Vec<PathBuf> = (0..texts.len())
+            .map(|i| dir.path().join(format!("{i}.maf")))
+            .collect();
+        for (file, text) in files.iter().zip(texts) {
+            fs::write(file, text).unwrap();
+        }
+        let output = dir.path().join("out");
+        MafConverter::new(&files, &output, &OutputFmt::Fasta)
+            .with_bed(&bed_path)
+            .with_clip(clip)
+            .with_ref_species(Some("ref".to_string()))
+            .convert()
+            .unwrap();
+        output_names(&output)
+            .into_iter()
+            .map(|name| {
+                let text = fs::read_to_string(output.join(&name)).unwrap();
+                (name, text)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn test_block_order_and_split_files_do_not_change_loci() {
+        let block = |chrom: &str, start: usize, other: &str| {
+            format!(
+                "a score=1\ns ref.{chrom} {start} 10 + 200 ACGTACGTAC\n\
+                s {other}.x 0 10 + 200 TTTTTCCCCC\n\n"
+            )
+        };
+        let blocks = [
+            block("chr1", 0, "a"),
+            block("chr1", 10, "b"),
+            block("chr1", 20, "a"),
+            block("chr1", 50, "c"),
+            block("chr2", 0, "a"),
+        ];
+        let bed = "chr1\t2\t28\tall\nchr1\t5\t8\tfirst\nchr1\t12\t55\tlong\nchr2\t1\t9\tother\n\
+            chr1\t80\t90\tnone\n";
+        for clip in [true, false] {
+            let sorted = convert_texts(&[&blocks.concat()], bed, clip);
+            assert_eq!(sorted.len(), 5);
+            let mut reversed = blocks.clone();
+            reversed.reverse();
+            assert_eq!(convert_texts(&[&reversed.concat()], bed, clip), sorted);
+            let mixed = [3, 0, 4, 2, 1].map(|i| blocks[i].as_str()).concat();
+            assert_eq!(convert_texts(&[&mixed], bed, clip), sorted);
+            let split = [blocks[..2].concat(), blocks[2..].concat()];
+            let split: Vec<&str> = split.iter().map(|s| s.as_str()).collect();
+            assert_eq!(convert_texts(&split, bed, clip), sorted);
+            let each: Vec<&str> = blocks.iter().map(|s| s.as_str()).collect();
+            assert_eq!(convert_texts(&each, bed, clip), sorted);
+        }
     }
 
     #[test]

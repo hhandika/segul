@@ -22,9 +22,11 @@
 //! line. The line with `s` is the sequence line. It some cases, there are `q`
 //! lines, which are the quality lines.
 use std::{
+    borrow::Cow,
     error::Error,
     fmt::Display,
     io::{BufReader, prelude::*},
+    ops::Range,
     str::FromStr,
 };
 
@@ -40,6 +42,9 @@ use nom::{
 use crate::helper::types::DnaStrand;
 
 use super::{END_OF_LINE, EOF};
+
+// Large enough to skip the smaller buffer of the reader below it.
+const BUFFER_SIZE: usize = 128 * 1024;
 
 /// We can think of a paragraph as a block of text that is separated by a blank
 /// line. In MAF format, there are two types of paragraphs: header and alignment.
@@ -339,12 +344,16 @@ impl MafAlignment {
     /// Negative and exponential scores are supported.
     /// The score is `None` when missing or invalid.
     pub fn parse_scores(&mut self, value: &str) {
-        self.score = value
-            .split_whitespace()
-            .filter_map(|field| field.split_once('='))
-            .find(|(key, _)| *key == "score")
-            .and_then(|(_, score)| score.parse::<f64>().ok());
+        self.score = parse_score(value);
     }
+}
+
+fn parse_score(value: &str) -> Option<f64> {
+    value
+        .split_whitespace()
+        .filter_map(|field| field.split_once('='))
+        .find(|(key, _)| *key == "score")
+        .and_then(|(_, score)| score.parse::<f64>().ok())
 }
 
 #[derive(Debug, Clone)]
@@ -372,11 +381,7 @@ impl MafSequence {
                 fields.len()
             );
         }
-        let strand = match fields[4] {
-            b"+" => DnaStrand::Forward,
-            b"-" => DnaStrand::Reverse,
-            other => bail!("invalid strand '{}'", String::from_utf8_lossy(other)),
-        };
+        let strand = Self::parse_strand(fields[4])?;
         Ok(MafSequence {
             source: String::from_utf8_lossy(fields[1]).to_string(),
             start: Self::parse_number(fields[2], "start")?,
@@ -387,11 +392,98 @@ impl MafSequence {
         })
     }
 
+    fn parse_strand(field: &[u8]) -> anyhow::Result<DnaStrand> {
+        match field {
+            b"+" => Ok(DnaStrand::Forward),
+            b"-" => Ok(DnaStrand::Reverse),
+            other => bail!("invalid strand '{}'", String::from_utf8_lossy(other)),
+        }
+    }
+
     fn parse_number(field: &[u8], name: &str) -> anyhow::Result<usize> {
         let text = String::from_utf8_lossy(field);
         text.parse()
             .with_context(|| format!("invalid {} '{}'", name, text))
     }
+}
+
+/// Sequence lines of one alignment block, kept in buffers that the next block reuses.
+///
+/// [`MafAlignment`] owns each line and also keeps the annotation lines. This type
+/// is for tasks that only need the sequences, one block at a time.
+#[derive(Debug, Default)]
+pub(crate) struct MafBlock {
+    pub score: Option<f64>,
+    pub rows: Vec<MafRow>,
+    pub data: Vec<u8>,
+}
+
+/// A sequence line. The source and text are ranges in [`MafBlock::data`].
+#[derive(Debug, Clone)]
+pub(crate) struct MafRow {
+    pub source: Range<usize>,
+    pub start: usize,
+    pub size: usize,
+    pub strand: DnaStrand,
+    pub src_size: usize,
+    pub text: Range<usize>,
+}
+
+impl MafBlock {
+    pub(crate) fn source(&self, row: &MafRow) -> Cow<'_, str> {
+        String::from_utf8_lossy(&self.data[row.source.clone()])
+    }
+
+    pub(crate) fn text(&self, row: &MafRow) -> &[u8] {
+        &self.data[row.text.clone()]
+    }
+
+    fn clear(&mut self) {
+        self.score = None;
+        self.rows.clear();
+        self.data.clear();
+    }
+
+    /// Parse the `s` line stored from `line_start` to the end of the data.
+    fn push_row(&mut self, line_start: usize) -> anyhow::Result<()> {
+        let line = &self.data[line_start..];
+        let mut fields: [Range<usize>; 6] = Default::default();
+        let mut pos = 0;
+        for field in &mut fields {
+            let start = pos + count_leading(&line[pos..], |b| b.is_ascii_whitespace());
+            pos = start + count_leading(&line[start..], |b| !b.is_ascii_whitespace());
+            *field = start..pos;
+        }
+        let text_start = pos + count_leading(&line[pos..], |b| b.is_ascii_whitespace());
+        let text = line[text_start..].trim_ascii_end();
+        // No early exit, so the compiler can check many bytes at once.
+        let has_space = text
+            .iter()
+            .fold(false, |found, b| found | b.is_ascii_whitespace());
+        if text.is_empty() || has_space {
+            // The other parser explains what is wrong.
+            MafSequence::from_buf(line)?;
+            bail!("invalid sequence line");
+        }
+        let [_, source, start, size, strand, src_size] = fields;
+        let row = MafRow {
+            start: MafSequence::parse_number(&line[start], "start")?,
+            size: MafSequence::parse_number(&line[size], "size")?,
+            strand: MafSequence::parse_strand(&line[strand])?,
+            src_size: MafSequence::parse_number(&line[src_size], "srcSize")?,
+            source: line_start + source.start..line_start + source.end,
+            text: line_start + text_start..line_start + text_start + text.len(),
+        };
+        self.rows.push(row);
+        Ok(())
+    }
+}
+
+fn count_leading(bytes: &[u8], matches: impl Fn(&u8) -> bool) -> usize {
+    bytes
+        .iter()
+        .position(|b| !matches(b))
+        .unwrap_or(bytes.len())
 }
 
 /// The `i` line in MAF format.
@@ -518,7 +610,7 @@ pub struct MafReader<R> {
 impl<R: Read> MafReader<R> {
     pub fn new(file: R) -> Self {
         MafReader {
-            reader: BufReader::new(file),
+            reader: BufReader::with_capacity(BUFFER_SIZE, file),
             line_number: 0,
             pending: None,
         }
@@ -544,6 +636,78 @@ impl<R: Read> MafReader<R> {
             _ => Ok(MafParagraph::Unknown),
         };
         Some(paragraph)
+    }
+
+    /// Read the sequence lines of the next alignment block into `block`. Returns
+    /// `false` at the end of the file. Annotation lines are skipped without parsing.
+    pub(crate) fn next_block(&mut self, block: &mut MafBlock) -> anyhow::Result<bool> {
+        block.clear();
+        loop {
+            let Some(line) = self.read_line()? else {
+                return Ok(false);
+            };
+            match line.first() {
+                Some(b'a') => {
+                    block.score = parse_score(&String::from_utf8_lossy(&line));
+                    break;
+                }
+                // Warns about invalid lines.
+                Some(b'#') => drop(self.parse_header(&line)),
+                Some(b't') => drop(self.parse_track_line(&line)),
+                _ => {}
+            }
+        }
+        while let Some(first) = self.peek()? {
+            match first {
+                b's' => self.read_row(block)?,
+                b'i' | b'e' | b'q' => self.skip_line()?,
+                // A new block without a separating blank line.
+                b'a' => break,
+                _ => match self.read_line()? {
+                    Some(line) if !line.trim_ascii().is_empty() => {}
+                    _ => break,
+                },
+            }
+        }
+        if block.rows.is_empty() {
+            return Err(self.empty_block_error());
+        }
+        Ok(true)
+    }
+
+    fn peek(&mut self) -> anyhow::Result<Option<u8>> {
+        let line_number = self.line_number + 1;
+        let buffer = self
+            .reader
+            .fill_buf()
+            .with_context(|| format!("Failed reading MAF line {}", line_number))?;
+        Ok(buffer.first().copied())
+    }
+
+    fn read_row(&mut self, block: &mut MafBlock) -> anyhow::Result<()> {
+        let start = block.data.len();
+        self.line_number += 1;
+        self.reader
+            .read_until(END_OF_LINE, &mut block.data)
+            .with_context(|| format!("Failed reading MAF line {}", self.line_number))?;
+        block
+            .push_row(start)
+            .with_context(|| format!("Invalid MAF sequence line {}", self.line_number))
+    }
+
+    fn skip_line(&mut self) -> anyhow::Result<()> {
+        self.line_number += 1;
+        self.reader
+            .skip_until(END_OF_LINE)
+            .with_context(|| format!("Failed reading MAF line {}", self.line_number))?;
+        Ok(())
+    }
+
+    fn empty_block_error(&self) -> anyhow::Error {
+        anyhow!(
+            "MAF alignment block ending at line {} has no sequence lines",
+            self.line_number
+        )
     }
 
     /// Read one line without its line ending (`\n` or `\r\n`).
@@ -624,10 +788,7 @@ impl<R: Read> MafReader<R> {
             }
         }
         if alignment.sequences.is_empty() {
-            return Err(anyhow!(
-                "MAF alignment block ending at line {} has no sequence lines",
-                self.line_number
-            ));
+            return Err(self.empty_block_error());
         }
         Ok(MafParagraph::Alignment(alignment))
     }
@@ -644,6 +805,64 @@ impl<R: Read> Iterator for MafReader<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Both ways of reading give the same blocks, or both fail.
+    fn assert_same_blocks(text: &str) -> usize {
+        let mut reader = MafReader::new(text.as_bytes());
+        let mut block = MafBlock::default();
+        let mut blocks = 0;
+        for paragraph in MafReader::new(text.as_bytes()) {
+            let alignment = match paragraph {
+                Ok(MafParagraph::Alignment(alignment)) => alignment,
+                Ok(_) => continue,
+                Err(expected) => {
+                    let error = reader.next_block(&mut block).unwrap_err();
+                    assert_eq!(format!("{error:#}"), format!("{expected:#}"));
+                    return blocks;
+                }
+            };
+            assert!(reader.next_block(&mut block).unwrap());
+            blocks += 1;
+            assert_eq!(block.score, alignment.score);
+            assert_eq!(block.rows.len(), alignment.sequences.len());
+            for (row, seq) in block.rows.iter().zip(&alignment.sequences) {
+                assert_eq!(block.source(row), seq.source);
+                assert_eq!(block.text(row), seq.text);
+                assert_eq!(
+                    (row.start, row.size, &row.strand, row.src_size),
+                    (seq.start, seq.size, &seq.strand, seq.src_size)
+                );
+            }
+        }
+        assert!(!reader.next_block(&mut block).unwrap());
+        blocks
+    }
+
+    #[test]
+    fn test_next_block_matches_paragraphs() {
+        let text = std::fs::read_to_string("../../tests/files/maf/simple.maf").unwrap();
+        assert_eq!(assert_same_blocks(&text), 3);
+        assert_eq!(assert_same_blocks(&text.replace('\n', "\r\n")), 3);
+        let annotated = "##maf version=1\n# note\n\na score=-1e3\n\
+            s\ta.1  0 4 + 10 AC-GT  \ni a.1 N 0 C 0\ns b.1 5 2 - 10 A---T\n\
+            e c.1 1 2 + 9 I\nq a.1 99-99\nx other\na\ns a.1 4 1 + 10 A\n  \n\
+            a score=2\ns a.1 5 1 + 10 C";
+        assert_eq!(assert_same_blocks(annotated), 3);
+    }
+
+    #[test]
+    fn test_next_block_errors_match() {
+        for line in [
+            "s a.1 0 4 + 10",
+            "s a.1 0 4 + 10 ACGT extra",
+            "s a.1 0 4 ? 10 ACGT",
+            "s a.1 zero 4 + 10 ACGT",
+            "s",
+            "i a.1 N 0 C 0",
+        ] {
+            assert_eq!(assert_same_blocks(&format!("a score=1\n{line}\n\n")), 0);
+        }
+    }
 
     #[test]
     fn test_parse_header() {

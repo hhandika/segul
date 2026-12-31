@@ -1,6 +1,9 @@
 //! Merge clipped MAF blocks into one alignment per locus.
-use indexmap::{IndexMap, IndexSet};
+use std::{ops::Range, sync::Arc};
 
+use indexmap::IndexSet;
+
+use super::block::RefBlock;
 use crate::helper::{alphabet, types::SeqMatrix};
 
 /// Character used for samples missing from a block.
@@ -17,7 +20,46 @@ pub(crate) struct LocusPiece {
     pub block_idx: usize,
     /// Number of alignment columns.
     pub width: usize,
-    pub rows: IndexMap<String, Vec<u8>>,
+    samples: Vec<Arc<str>>,
+    /// Rows in the order of the samples, one after another.
+    data: Vec<u8>,
+}
+
+impl LocusPiece {
+    /// Copy columns of a block that cover `ref_range` in the reference.
+    pub(crate) fn new(
+        block: &RefBlock,
+        columns: Range<usize>,
+        ref_range: Range<usize>,
+        file_idx: usize,
+        block_idx: usize,
+    ) -> Self {
+        let width = columns.len();
+        let mut samples = Vec::with_capacity(block.nrows());
+        let mut data = Vec::with_capacity(block.nrows() * width);
+        for (_, sample, row) in block.rows() {
+            samples.push(Arc::clone(sample));
+            data.extend_from_slice(&row[columns.clone()]);
+        }
+        Self {
+            ref_start: ref_range.start,
+            ref_end: ref_range.end,
+            file_idx,
+            block_idx,
+            width,
+            samples,
+            data,
+        }
+    }
+
+    /// Approximate memory used, in bytes.
+    pub(crate) fn size(&self) -> usize {
+        size_of::<Self>() + self.data.len() + self.samples.len() * size_of::<Arc<str>>()
+    }
+
+    fn row(&self, idx: usize) -> &[u8] {
+        &self.data[idx * self.width..(idx + 1) * self.width]
+    }
 }
 
 /// Statistics for a merged locus.
@@ -52,12 +94,20 @@ pub(crate) fn build_locus(
         }
     }
     let mut samples: IndexSet<&str> = IndexSet::new();
-    if kept.iter().any(|p| p.rows.contains_key(ref_sample)) {
+    if kept
+        .iter()
+        .any(|p| p.samples.iter().any(|s| &**s == ref_sample))
+    {
         samples.insert(ref_sample);
     }
-    for piece in &kept {
-        samples.extend(piece.rows.keys().map(|s| s.as_str()));
-    }
+    // For each piece, the sample of each row.
+    let rows: Vec<Vec<usize>> = kept
+        .iter()
+        .map(|piece| {
+            let ids = piece.samples.iter().map(|s| samples.insert_full(s).0);
+            ids.collect()
+        })
+        .collect();
     stats.blocks = kept.len();
     stats.ref_bases = kept.iter().map(|p| p.ref_end - p.ref_start).sum();
     stats.columns = kept.iter().map(|p| p.width).sum();
@@ -66,18 +116,17 @@ pub(crate) fn build_locus(
         return (None, stats);
     }
     let mut matrix = SeqMatrix::with_capacity(samples.len(), samples.len() * stats.columns);
-    for &sample in &samples {
+    for (id, sample) in samples.iter().enumerate() {
         matrix.push_with(sample.to_string(), |seq| {
             let start = seq.len();
-            for piece in &kept {
-                match piece.rows.get(sample) {
-                    Some(row) => seq.extend_from_slice(row),
+            for (piece, ids) in kept.iter().zip(&rows) {
+                match ids.iter().position(|&row| row == id) {
+                    Some(row) => seq.extend_from_slice(piece.row(row)),
                     None => seq.extend(std::iter::repeat_n(PAD, piece.width)),
                 }
             }
             if reverse_complement {
-                let rev = alphabet::reverse_complement_dna(&seq[start..]);
-                seq[start..].copy_from_slice(&rev);
+                alphabet::reverse_complement_in_place(&mut seq[start..]);
             }
         });
     }
@@ -96,10 +145,8 @@ mod tests {
             file_idx,
             block_idx: 0,
             width,
-            rows: rows
-                .iter()
-                .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
-                .collect(),
+            samples: rows.iter().map(|(name, _)| Arc::from(*name)).collect(),
+            data: rows.iter().flat_map(|(_, row)| row.bytes()).collect(),
         }
     }
 

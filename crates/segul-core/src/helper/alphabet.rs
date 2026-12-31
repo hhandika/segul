@@ -234,6 +234,14 @@ pub fn reverse_complement_dna(seq: &[u8]) -> Vec<u8> {
     seq.iter().rev().map(|&base| complement_dna(base)).collect()
 }
 
+/// Reverse complement a sequence without copying it.
+pub(crate) fn reverse_complement_in_place(seq: &mut [u8]) {
+    seq.reverse();
+    for base in seq {
+        *base = complement_dna(*base);
+    }
+}
+
 #[cfg(test)]
 mod test {
     use super::*;

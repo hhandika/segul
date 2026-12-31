@@ -8,6 +8,7 @@ use std::{
     collections::HashMap,
     fs,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 use anyhow::{Context, Result};
@@ -15,14 +16,12 @@ use colored::Colorize;
 use indexmap::IndexMap;
 use rayon::prelude::*;
 
-use super::block::{self, RefBlock, SampleNaming, SpeciesResolver};
+use super::block::{self, BlockReader, RefBlock, SampleNaming, SpeciesResolver, count_bytes};
 use crate::{
     helper::{
-        files,
         progress::{self, ProgressReporter},
         utils,
     },
-    parser::maf::{MafParagraph, MafReader},
     report::{
         ReportContext, RunReport, RunReportBuilder, report_path,
         spec::{MafSummaryParams, TaskKind, canonical},
@@ -76,36 +75,48 @@ impl SpeciesStats {
 }
 
 impl FileStats {
-    fn add_block(&mut self, block: &RefBlock) {
+    /// Add a block. `species` holds the statistics of the samples of the file, in
+    /// the order the reader numbers them.
+    fn add_block(&mut self, block: &RefBlock, species: &mut Vec<(Arc<str>, SpeciesStats)>) {
         let ncols = block.ncols();
         self.blocks += 1;
-        self.ref_chroms.insert(block.source.clone(), block.src_size);
+        match self.ref_chroms.get_mut(block.source) {
+            Some(size) => *size = block.src_size,
+            None => {
+                self.ref_chroms
+                    .insert(block.source.to_string(), block.src_size);
+            }
+        }
         self.ref_bases += block.end - block.start;
         self.aligned_columns += ncols;
         self.min_block_columns = Some(self.min_block_columns.map_or(ncols, |m| m.min(ncols)));
         self.max_block_columns = self.max_block_columns.max(ncols);
-        self.species_in_blocks += block.rows.len();
+        self.species_in_blocks += block.nrows();
         if let Some(score) = block.score {
             self.score_sum += score;
             self.scored_blocks += 1;
         }
         self.duplicate_rows += block.duplicates;
-        for (sample, row) in &block.rows {
-            let gaps = row.iter().filter(|&&b| b == b'-').count();
-            let covered = row
-                .iter()
-                .zip(&block.ref_text)
-                .filter(|&(&b, &r)| b != b'-' && r != b'-')
-                .count();
-            let stats = self.species.entry(sample.clone()).or_default();
+        let has_ref_gaps = block.end - block.start < ncols;
+        for (idx, sample, row) in block.rows() {
+            let gaps = count_bytes(row, |b| b == b'-');
+            let covered = if has_ref_gaps {
+                count_covered(row, block.ref_text)
+            } else {
+                ncols - gaps
+            };
+            while species.len() <= idx {
+                species.push((Arc::clone(sample), SpeciesStats::default()));
+            }
+            let (name, stats) = &mut species[idx];
+            if stats.blocks_present == 0 {
+                *name = Arc::clone(sample);
+            }
             stats.blocks_present += 1;
             stats.aligned_columns += ncols;
             stats.bases += ncols - gaps;
             stats.gaps += gaps;
-            stats.n_count += row
-                .iter()
-                .filter(|b| matches!(b, b'N' | b'n' | b'?'))
-                .count();
+            stats.n_count += count_bytes(row, |b| matches!(b, b'N' | b'n' | b'?'));
             stats.ref_bases_covered += covered;
             self.gaps += gaps;
             self.cells += ncols;
@@ -115,6 +126,21 @@ impl FileStats {
     fn ref_chrom_size_total(&self) -> usize {
         self.ref_chroms.values().sum()
     }
+}
+
+/// Columns with a base in both the row and the reference.
+fn count_covered(row: &[u8], ref_text: &[u8]) -> usize {
+    // Short chunks for the same reason as in `count_bytes`.
+    row.chunks(u8::MAX as usize)
+        .zip(ref_text.chunks(u8::MAX as usize))
+        .map(|(row, reference)| {
+            let covered = row
+                .iter()
+                .zip(reference)
+                .map(|(&b, &r)| u8::from(b != b'-') & u8::from(r != b'-'));
+            usize::from(covered.sum::<u8>())
+        })
+        .sum()
 }
 
 /// Summarize MAF files.
@@ -273,23 +299,21 @@ impl<'a> MafSummary<'a> {
             path: file.display().to_string(),
             ..Default::default()
         };
-        let reader = MafReader::new(files::open_reader(file)?);
-        for paragraph in reader {
+        let mut species = Vec::new();
+        let mut reader = BlockReader::open(file, resolver, ref_sample)?;
+        while let Some(block) = reader.next_block()? {
             // Checked per block, so a cancelled run stops mid-file.
             progress::check_cancelled(self.progress)?;
-            let paragraph =
-                paragraph.with_context(|| format!("Failed reading {}", file.display()))?;
-            let MafParagraph::Alignment(alignment) = paragraph else {
-                continue;
-            };
-            let block_number = stats.blocks + stats.blocks_no_ref + 1;
-            let block = RefBlock::from_alignment(alignment, resolver, ref_sample)
-                .with_context(|| format!("Invalid block {} in {}", block_number, file.display()))?;
             match block {
-                Some(block) => stats.add_block(&block),
+                Some(block) => stats.add_block(&block, &mut species),
                 None => stats.blocks_no_ref += 1,
             }
         }
+        stats.species = species
+            .into_iter()
+            .filter(|(_, species)| species.blocks_present > 0)
+            .map(|(name, species)| (name.to_string(), species))
+            .collect();
         Ok(stats)
     }
 

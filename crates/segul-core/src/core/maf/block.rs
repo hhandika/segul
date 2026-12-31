@@ -1,13 +1,19 @@
 //! Normalize MAF blocks: sample naming and reference orientation.
-use std::collections::HashSet;
-use std::path::Path;
+use std::{
+    collections::{HashMap, HashSet},
+    io::{BufRead, Read},
+    path::Path,
+    sync::Arc,
+};
 
 use anyhow::{Context, Result, bail};
-use indexmap::IndexMap;
 
 use crate::{
-    helper::{alphabet, files, types::DnaStrand},
-    parser::maf::{MafAlignment, MafParagraph, MafReader},
+    helper::{
+        alphabet, files,
+        types::{DnaStrand, SeqMatrix},
+    },
+    parser::maf::{MafBlock, MafReader},
 };
 
 /// How MAF source names (e.g. `hg18.chr7`) become sample names.
@@ -24,8 +30,8 @@ pub enum SampleNaming {
 /// Map MAF source names to sample names and chromosomes.
 pub(crate) struct SpeciesResolver {
     naming: SampleNaming,
-    // Listed species, longest first, so the most specific name matches.
-    species: Vec<String>,
+    // Listed species with a dot, longest first, so the most specific name matches.
+    dotted: Vec<String>,
     keep: Option<HashSet<String>>,
 }
 
@@ -33,34 +39,36 @@ impl SpeciesResolver {
     /// Listed species name sources that contain dots, such as
     /// `GCF_000001405.40.NC_000001.11`, and limit output to those species.
     pub(crate) fn new(naming: SampleNaming, species: Option<&[String]>) -> Self {
-        let mut listed: Vec<String> = species.map(|s| s.to_vec()).unwrap_or_default();
-        listed.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
+        let mut dotted: Vec<String> = species
+            .unwrap_or_default()
+            .iter()
+            .filter(|name| name.contains('.'))
+            .cloned()
+            .collect();
+        dotted.sort_by(|a, b| b.len().cmp(&a.len()).then(a.cmp(b)));
         Self {
             naming,
             keep: species.map(|s| s.iter().cloned().collect()),
-            species: listed,
+            dotted,
         }
     }
 
     /// Sample name of a MAF source.
-    pub(crate) fn sample(&self, source: &str) -> String {
-        if let Some(name) = self.listed_prefix(source) {
-            return name.to_string();
-        }
-        match self.naming {
-            SampleNaming::FullSource => source.to_string(),
-            SampleNaming::AssemblyPrefix => source.split('.').next().unwrap_or(source).to_string(),
+    pub(crate) fn sample<'a>(&self, source: &'a str) -> &'a str {
+        match (self.listed_prefix(source), self.naming) {
+            (Some(name), _) => name,
+            (None, SampleNaming::FullSource) => source,
+            (None, SampleNaming::AssemblyPrefix) => before_dot(source),
         }
     }
 
     /// Chromosome part of a MAF source: the text after the sample prefix and a dot,
     /// or the whole source when there is no dot.
     pub(crate) fn chrom<'a>(&self, source: &'a str) -> &'a str {
-        let prefix_len = match self.listed_prefix(source) {
-            Some(name) => name.len(),
-            None => source.find('.').unwrap_or(source.len()),
-        };
-        match source.get(prefix_len + 1..) {
+        let prefix = self
+            .listed_prefix(source)
+            .unwrap_or_else(|| before_dot(source));
+        match source.get(prefix.len() + 1..) {
             Some(chrom) if !chrom.is_empty() => chrom,
             _ => source,
         }
@@ -71,71 +79,224 @@ impl SpeciesResolver {
         self.keep.as_ref().is_none_or(|keep| keep.contains(sample))
     }
 
-    fn listed_prefix(&self, source: &str) -> Option<&str> {
-        self.species
-            .iter()
-            .find(|name| {
-                source == name.as_str()
-                    || source
-                        .strip_prefix(name.as_str())
-                        .is_some_and(|rest| rest.starts_with('.'))
-            })
-            .map(|name| name.as_str())
+    /// The longest listed species that the source starts with.
+    fn listed_prefix<'a>(&self, source: &'a str) -> Option<&'a str> {
+        let dotted = self.dotted.iter().find(|name| {
+            source
+                .strip_prefix(name.as_str())
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+        });
+        if let Some(name) = dotted {
+            return Some(&source[..name.len()]);
+        }
+        // Any other listed species ends at the first dot.
+        let name = before_dot(source);
+        let is_listed = self.keep.as_ref().is_some_and(|keep| keep.contains(name));
+        is_listed.then_some(name)
     }
 }
 
+fn before_dot(source: &str) -> &str {
+    source.split('.').next().unwrap_or(source)
+}
+
 /// A MAF block oriented to the forward strand of its reference sequence.
-pub(crate) struct RefBlock {
+/// Borrows from the [`BlockReader`] that read it.
+pub(crate) struct RefBlock<'a> {
     /// Full MAF source of the reference row, e.g. `hg18.chr7`.
-    pub source: String,
+    pub source: &'a str,
     /// Reference chromosome, e.g. `chr7`.
-    pub chrom: String,
+    pub chrom: &'a str,
     /// Zero-based, half-open reference interval on the forward strand.
     pub start: usize,
     pub end: usize,
     pub src_size: usize,
     pub score: Option<f64>,
     /// The reference row, used for coordinates even if not written.
-    pub ref_text: Vec<u8>,
-    /// Rows written to the output, reference first when kept.
-    pub rows: IndexMap<String, Vec<u8>>,
+    pub ref_text: &'a [u8],
+    /// Whether the reference row is written to the output.
+    pub has_ref_row: bool,
     /// Rows dropped because a sample appeared more than once.
     pub duplicates: usize,
+    block: &'a MafBlock,
+    rows: &'a [BlockRow],
+    samples: &'a [Sample],
 }
 
-impl RefBlock {
-    /// Normalize an alignment block. Returns `None` when the block has no reference row.
-    pub(crate) fn from_alignment(
-        alignment: MafAlignment,
-        resolver: &SpeciesResolver,
-        ref_sample: &str,
-    ) -> Result<Option<Self>> {
-        let Some(ref_idx) = alignment
-            .sequences
+/// A row written to the output.
+#[derive(Clone, Copy)]
+pub(crate) struct BlockRow {
+    /// Position of the sample in the samples of the file.
+    sample: usize,
+    /// Position of the sequence line in the block.
+    line: usize,
+}
+
+impl<'a> RefBlock<'a> {
+    /// Number of alignment columns.
+    pub(crate) fn ncols(&self) -> usize {
+        self.ref_text.len()
+    }
+
+    /// Number of rows written to the output.
+    pub(crate) fn nrows(&self) -> usize {
+        self.rows.len()
+    }
+
+    /// Rows written to the output, reference first when kept. Each has the
+    /// position of its sample in the file, the sample name, and the sequence.
+    pub(crate) fn rows(&self) -> impl Iterator<Item = (usize, &'a Arc<str>, &'a [u8])> + use<'a> {
+        let (block, samples) = (self.block, self.samples);
+        self.rows.iter().map(move |row| {
+            let text = block.text(&block.rows[row.line]);
+            (row.sample, &samples[row.sample].name, text)
+        })
+    }
+
+    /// Copy the rows to a matrix.
+    pub(crate) fn to_matrix(&self) -> SeqMatrix {
+        let mut matrix = SeqMatrix::with_capacity(self.nrows(), self.nrows() * self.ncols());
+        for (_, sample, row) in self.rows() {
+            matrix.push_with(sample.to_string(), |data| data.extend_from_slice(row));
+        }
+        matrix
+    }
+}
+
+struct Sample {
+    name: Arc<str>,
+    is_kept: bool,
+    // The last block with this sample, to find duplicates.
+    last_block: usize,
+}
+
+/// Samples of a file, numbered in order of appearance.
+#[derive(Default)]
+struct SampleList {
+    samples: Vec<Sample>,
+    by_name: HashMap<Arc<str>, usize>,
+    // Blocks list samples in a similar order, so the next one is usually near.
+    next: usize,
+}
+
+impl SampleList {
+    const NEAR: usize = 4;
+
+    fn find_or_add(&mut self, name: &str, resolver: &SpeciesResolver) -> usize {
+        let near = self.samples.iter().skip(self.next).take(Self::NEAR);
+        let idx = match near.zip(self.next..).find(|(s, _)| &*s.name == name) {
+            Some((_, idx)) => idx,
+            None => match self.by_name.get(name) {
+                Some(&idx) => idx,
+                None => self.add(name, resolver),
+            },
+        };
+        self.next = idx + 1;
+        idx
+    }
+
+    fn add(&mut self, name: &str, resolver: &SpeciesResolver) -> usize {
+        let idx = self.samples.len();
+        let name: Arc<str> = Arc::from(name);
+        self.by_name.insert(Arc::clone(&name), idx);
+        self.samples.push(Sample {
+            is_kept: resolver.is_kept(&name),
+            name,
+            last_block: 0,
+        });
+        idx
+    }
+}
+
+/// Read the blocks of a MAF file one at a time, reusing the same memory.
+pub(crate) struct BlockReader<'a, R> {
+    reader: MafReader<R>,
+    file: &'a Path,
+    resolver: &'a SpeciesResolver,
+    ref_sample: &'a str,
+    block: MafBlock,
+    rows: Vec<BlockRow>,
+    samples: SampleList,
+    ref_source: String,
+    ref_chrom: String,
+    blocks_read: usize,
+}
+
+impl<'a> BlockReader<'a, Box<dyn BufRead + Send>> {
+    pub(crate) fn open(
+        file: &'a Path,
+        resolver: &'a SpeciesResolver,
+        ref_sample: &'a str,
+    ) -> Result<Self> {
+        let reader = files::open_reader(file)?;
+        Ok(Self::new(reader, file, resolver, ref_sample))
+    }
+}
+
+impl<'a, R: Read> BlockReader<'a, R> {
+    /// `file` is only used in error messages.
+    pub(crate) fn new(
+        reader: R,
+        file: &'a Path,
+        resolver: &'a SpeciesResolver,
+        ref_sample: &'a str,
+    ) -> Self {
+        Self {
+            reader: MafReader::new(reader),
+            file,
+            resolver,
+            ref_sample,
+            block: MafBlock::default(),
+            rows: Vec::new(),
+            samples: SampleList::default(),
+            ref_source: String::new(),
+            ref_chrom: String::new(),
+            blocks_read: 0,
+        }
+    }
+
+    /// Read the next block. The outer option is `None` at the end of the file, and
+    /// the inner one is `None` when the block has no reference row.
+    pub(crate) fn next_block(&mut self) -> Result<Option<Option<RefBlock<'_>>>> {
+        let has_block = self
+            .reader
+            .next_block(&mut self.block)
+            .with_context(|| format!("Failed reading {}", self.file.display()))?;
+        if !has_block {
+            return Ok(None);
+        }
+        self.blocks_read += 1;
+        let (file, number) = (self.file, self.blocks_read);
+        self.normalize()
+            .map(Some)
+            .with_context(|| format!("Invalid block {} in {}", number, file.display()))
+    }
+
+    fn normalize(&mut self) -> Result<Option<RefBlock<'_>>> {
+        let block = &self.block;
+        let Some(ref_idx) = block
+            .rows
             .iter()
-            .position(|seq| resolver.sample(&seq.source) == ref_sample)
+            .position(|row| self.resolver.sample(&block.source(row)) == self.ref_sample)
         else {
             return Ok(None);
         };
-        let ncols = alignment.sequences[ref_idx].text.len();
-        if let Some(seq) = alignment
-            .sequences
-            .iter()
-            .find(|seq| seq.text.len() != ncols)
-        {
+        let reference = block.rows[ref_idx].clone();
+        let ncols = reference.text.len();
+        if let Some(row) = block.rows.iter().find(|row| row.text.len() != ncols) {
             bail!(
                 "rows in a block have different lengths: {} has {} columns, expected {}",
-                seq.source,
-                seq.text.len(),
+                block.source(row),
+                row.text.len(),
                 ncols
             );
         }
-        let reference = &alignment.sequences[ref_idx];
-        let ref_bases = reference.text.iter().filter(|&&b| b != b'-').count();
+        let source = block.source(&reference);
+        let ref_bases = ncols - count_bytes(block.text(&reference), |b| b == b'-');
         if ref_bases != reference.size {
             bail!(
                 "reference {} at {} has {} bases but its size is {}",
-                reference.source,
+                source,
                 reference.start,
                 ref_bases,
                 reference.size
@@ -146,49 +307,68 @@ impl RefBlock {
             reference
                 .src_size
                 .checked_sub(reference.start + reference.size)
-                .with_context(|| format!("invalid coordinates for {}", reference.source))?
+                .with_context(|| format!("invalid coordinates for {}", source))?
         } else {
             reference.start
         };
-        let orient = |text: &[u8]| {
-            if is_reverse {
-                alphabet::reverse_complement_dna(text)
-            } else {
-                text.to_vec()
-            }
-        };
-        let mut rows = IndexMap::new();
-        let mut duplicates = 0;
-        let order = std::iter::once(ref_idx)
-            .chain((0..alignment.sequences.len()).filter(|&i| i != ref_idx));
-        for idx in order {
-            let seq = &alignment.sequences[idx];
-            let sample = resolver.sample(&seq.source);
-            if rows.contains_key(&sample) || (idx != ref_idx && sample == ref_sample) {
-                duplicates += 1;
-                continue;
-            }
-            if resolver.is_kept(&sample) {
-                rows.insert(sample, orient(&seq.text));
+        if self.ref_source != source {
+            self.ref_source = source.into_owned();
+            self.ref_chrom = self.resolver.chrom(&self.ref_source).to_string();
+        }
+        let (has_ref_row, duplicates) = self.select_rows(ref_idx);
+        if is_reverse {
+            for row in &self.block.rows {
+                alphabet::reverse_complement_in_place(&mut self.block.data[row.text.clone()]);
             }
         }
-        Ok(Some(Self {
-            chrom: resolver.chrom(&reference.source).to_string(),
-            source: reference.source.clone(),
+        Ok(Some(RefBlock {
+            source: &self.ref_source,
+            chrom: &self.ref_chrom,
             start,
             end: start + reference.size,
             src_size: reference.src_size,
-            score: alignment.score,
-            ref_text: orient(&reference.text),
-            rows,
+            score: self.block.score,
+            ref_text: self.block.text(&self.block.rows[ref_idx]),
+            has_ref_row,
             duplicates,
+            block: &self.block,
+            rows: &self.rows,
+            samples: &self.samples.samples,
         }))
     }
 
-    /// Number of alignment columns.
-    pub(crate) fn ncols(&self) -> usize {
-        self.ref_text.len()
+    /// List the rows to write: the reference first, then the first row of each other
+    /// sample. Returns whether the reference is kept, and the number of duplicates.
+    fn select_rows(&mut self, ref_idx: usize) -> (bool, usize) {
+        self.rows.clear();
+        self.samples.next = 0;
+        let has_ref_row = self.resolver.is_kept(self.ref_sample);
+        let mut duplicates = 0;
+        let others = (0..self.block.rows.len()).filter(|&line| line != ref_idx);
+        for line in std::iter::once(ref_idx).chain(others) {
+            let source = self.block.source(&self.block.rows[line]);
+            let name = self.resolver.sample(&source);
+            let idx = self.samples.find_or_add(name, self.resolver);
+            let sample = &mut self.samples.samples[idx];
+            let is_repeated = sample.last_block == self.blocks_read;
+            if is_repeated && (sample.is_kept || name == self.ref_sample) {
+                duplicates += 1;
+            } else if sample.is_kept {
+                self.rows.push(BlockRow { sample: idx, line });
+            }
+            sample.last_block = self.blocks_read;
+        }
+        (has_ref_row, duplicates)
     }
+}
+
+/// Count the bytes that match.
+pub(crate) fn count_bytes(bytes: &[u8], matches: impl Fn(u8) -> bool) -> usize {
+    // Counts of short chunks fit in a byte, so the compiler can check many at once.
+    bytes
+        .chunks(u8::MAX as usize)
+        .map(|chunk| usize::from(chunk.iter().map(|&b| u8::from(matches(b))).sum::<u8>()))
+        .sum()
 }
 
 /// Sample name of the first sequence in the first alignment block of the files.
@@ -198,48 +378,44 @@ pub(crate) fn first_sample(
 ) -> Result<String> {
     for file in files {
         if let Some(source) = first_source(file)? {
-            return Ok(resolver.sample(&source));
+            return Ok(resolver.sample(&source).to_string());
         }
     }
     bail!("No MAF alignment blocks found in the input files")
 }
 
 fn first_source(file: &Path) -> Result<Option<String>> {
-    let reader = MafReader::new(files::open_reader(file)?);
-    for paragraph in reader {
-        let paragraph = paragraph.with_context(|| format!("Failed reading {}", file.display()))?;
-        if let MafParagraph::Alignment(alignment) = paragraph {
-            return Ok(alignment.sequences.first().map(|seq| seq.source.clone()));
-        }
-    }
-    Ok(None)
+    let mut reader = MafReader::new(files::open_reader(file)?);
+    let mut block = MafBlock::default();
+    let has_block = reader
+        .next_block(&mut block)
+        .with_context(|| format!("Failed reading {}", file.display()))?;
+    Ok(has_block.then(|| block.source(&block.rows[0]).into_owned()))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::parser::maf::MafSequence;
 
-    pub(crate) fn sequence(
-        source: &str,
-        start: usize,
-        strand: DnaStrand,
-        text: &str,
-    ) -> MafSequence {
-        MafSequence {
-            source: source.to_string(),
-            start,
-            size: text.bytes().filter(|&b| b != b'-').count(),
-            strand,
-            src_size: 100,
-            text: text.as_bytes().to_vec(),
-        }
+    fn reader<'a>(
+        text: &'a str,
+        resolver: &'a SpeciesResolver,
+        ref_sample: &'a str,
+    ) -> BlockReader<'a, &'a [u8]> {
+        BlockReader::new(text.as_bytes(), Path::new("test.maf"), resolver, ref_sample)
     }
 
-    fn alignment(sequences: Vec<MafSequence>) -> MafAlignment {
-        let mut aln = MafAlignment::new();
-        aln.sequences = sequences;
-        aln
+    fn rows(block: &RefBlock) -> Vec<(String, String)> {
+        block
+            .rows()
+            .map(|(_, name, row)| (name.to_string(), String::from_utf8_lossy(row).to_string()))
+            .collect()
+    }
+
+    fn pairs(rows: &[(&str, &str)]) -> Vec<(String, String)> {
+        rows.iter()
+            .map(|(name, row)| (name.to_string(), row.to_string()))
+            .collect()
     }
 
     #[test]
@@ -271,54 +447,71 @@ mod tests {
     }
 
     #[test]
+    fn test_listed_species_with_full_source() {
+        let species = vec!["hg18".to_string()];
+        let resolver = SpeciesResolver::new(SampleNaming::FullSource, Some(&species));
+        assert_eq!(resolver.sample("hg18.chr7"), "hg18");
+        assert_eq!(resolver.sample("mm4.chr6"), "mm4.chr6");
+        assert_eq!(resolver.chrom("mm4.chr6"), "chr6");
+    }
+
+    #[test]
     fn test_reference_first_and_duplicates() {
         let resolver = SpeciesResolver::new(SampleNaming::AssemblyPrefix, None);
-        let aln = alignment(vec![
-            sequence("mm4.chr6", 0, DnaStrand::Forward, "AC-T"),
-            sequence("hg18.chr7", 10, DnaStrand::Forward, "ACGT"),
-            sequence("mm4.chr1", 0, DnaStrand::Forward, "ACGA"),
-        ]);
-        let block = RefBlock::from_alignment(aln, &resolver, "hg18")
-            .unwrap()
-            .unwrap();
-        assert_eq!(block.rows.keys().collect::<Vec<_>>(), ["hg18", "mm4"]);
-        assert_eq!(block.rows["mm4"], b"AC-T".to_vec());
+        let text = "a\ns mm4.chr6 0 3 + 100 AC-T\ns hg18.chr7 10 4 + 100 ACGT\n\
+            s mm4.chr1 0 4 + 100 ACGA\n\na\ns hg18.chr7 14 1 + 100 A\ns mm4.chr6 3 1 + 100 G\n";
+        let mut reader = reader(text, &resolver, "hg18");
+        let block = reader.next_block().unwrap().unwrap().unwrap();
+        assert_eq!(rows(&block), pairs(&[("hg18", "ACGT"), ("mm4", "AC-T")]));
         assert_eq!(block.duplicates, 1);
-        assert_eq!(
-            (block.chrom.as_str(), block.start, block.end),
-            ("chr7", 10, 14)
-        );
+        assert_eq!((block.chrom, block.start, block.end), ("chr7", 10, 14));
+        let block = reader.next_block().unwrap().unwrap().unwrap();
+        assert_eq!(rows(&block), pairs(&[("hg18", "A"), ("mm4", "G")]));
+        assert_eq!(block.duplicates, 0);
+        assert!(reader.next_block().unwrap().is_none());
+    }
+
+    #[test]
+    fn test_reference_not_kept() {
+        let species = vec!["mm4".to_string()];
+        let resolver = SpeciesResolver::new(SampleNaming::AssemblyPrefix, Some(&species));
+        let text = "a\ns hg18.chr7 0 1 + 100 A\ns hg18.chr8 0 1 + 100 A\n\
+            s rn3.chr1 0 1 + 100 C\ns rn3.chr2 0 1 + 100 C\ns mm4.chr6 0 1 + 100 G\n";
+        let mut reader = reader(text, &resolver, "hg18");
+        let block = reader.next_block().unwrap().unwrap().unwrap();
+        assert!(!block.has_ref_row);
+        assert_eq!(rows(&block), pairs(&[("mm4", "G")]));
+        // Repeated rows of samples that are left out do not count.
+        assert_eq!(block.duplicates, 1);
+        assert_eq!(block.ref_text, b"A");
     }
 
     #[test]
     fn test_minus_strand_reference_is_normalized() {
         let resolver = SpeciesResolver::new(SampleNaming::AssemblyPrefix, None);
-        let aln = alignment(vec![
-            sequence("ref.chr1", 90, DnaStrand::Reverse, "ACGTT"),
-            sequence("other.chr1", 0, DnaStrand::Forward, "AC-TT"),
-        ]);
-        let block = RefBlock::from_alignment(aln, &resolver, "ref")
-            .unwrap()
-            .unwrap();
+        let text = "a\ns ref.chr1 90 5 - 100 ACGTT\ns other.chr1 0 4 + 100 AC-TT\n";
+        let mut reader = reader(text, &resolver, "ref");
+        let block = reader.next_block().unwrap().unwrap().unwrap();
         assert_eq!((block.start, block.end), (5, 10));
-        assert_eq!(block.ref_text, b"AACGT".to_vec());
-        assert_eq!(block.rows["other"], b"AA-GT".to_vec());
+        assert_eq!(block.ref_text, b"AACGT");
+        assert_eq!(rows(&block), pairs(&[("ref", "AACGT"), ("other", "AA-GT")]));
     }
 
     #[test]
     fn test_missing_reference_and_unequal_rows() {
         let resolver = SpeciesResolver::new(SampleNaming::AssemblyPrefix, None);
-        let aln = alignment(vec![sequence("mm4.chr6", 0, DnaStrand::Forward, "ACGT")]);
-        assert!(
-            RefBlock::from_alignment(aln, &resolver, "hg18")
-                .unwrap()
-                .is_none()
-        );
-        let aln = alignment(vec![
-            sequence("hg18.chr7", 0, DnaStrand::Forward, "ACGT"),
-            sequence("mm4.chr6", 0, DnaStrand::Forward, "ACG"),
-        ]);
-        assert!(RefBlock::from_alignment(aln, &resolver, "hg18").is_err());
+        let text = "a\ns mm4.chr6 0 4 + 100 ACGT\n\n\
+            a\ns hg18.chr7 0 4 + 100 ACGT\ns mm4.chr6 0 3 + 100 ACG\n";
+        let mut reader = reader(text, &resolver, "hg18");
+        assert!(reader.next_block().unwrap().unwrap().is_none());
+        assert!(reader.next_block().is_err());
+    }
+
+    #[test]
+    fn test_count_bytes() {
+        let bytes = [b"-A".repeat(400), b"-".to_vec()].concat();
+        assert_eq!(count_bytes(&bytes, |b| b == b'-'), 401);
+        assert_eq!(count_bytes(b"", |b| b == b'-'), 0);
     }
 
     #[test]

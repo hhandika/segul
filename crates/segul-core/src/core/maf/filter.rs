@@ -47,8 +47,8 @@ impl BlockFilter {
             .collect())
     }
 
-    pub(crate) fn passes(&self, block: &RefBlock, ref_sample: &str) -> bool {
-        let species = block.rows.len() + usize::from(!block.rows.contains_key(ref_sample));
+    pub(crate) fn passes(&self, block: &RefBlock) -> bool {
+        let species = block.nrows() + usize::from(!block.has_ref_row);
         if self.min_species.is_some_and(|min| species < min) {
             return false;
         }
@@ -68,55 +68,54 @@ impl BlockFilter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use indexmap::IndexMap;
+    use crate::core::maf::block::{BlockReader, SampleNaming, SpeciesResolver};
 
-    fn block(samples: &[&str], len: usize, score: Option<f64>) -> RefBlock {
-        let rows: IndexMap<String, Vec<u8>> = samples
-            .iter()
-            .map(|s| (s.to_string(), vec![b'A'; len]))
-            .collect();
-        RefBlock {
-            source: "ref.chr1".to_string(),
-            chrom: "chr1".to_string(),
-            start: 0,
-            end: len,
-            src_size: 100,
-            score,
-            ref_text: vec![b'A'; len],
-            rows,
-            duplicates: 0,
+    /// Whether a block with these rows passes. The reference is `ref`.
+    fn passes(filter: &BlockFilter, samples: &[&str], score: Option<f64>) -> bool {
+        let mut text = match score {
+            Some(score) => format!("a score={score}\n"),
+            None => String::from("a\n"),
+        };
+        for sample in samples {
+            text.push_str(&format!("s {sample}.chr1 0 10 + 100 AAAAAAAAAA\n"));
         }
+        let resolver =
+            SpeciesResolver::new(SampleNaming::AssemblyPrefix, filter.species.as_deref());
+        let mut reader = BlockReader::new(text.as_bytes(), Path::new("a.maf"), &resolver, "ref");
+        let block = reader.next_block().unwrap().unwrap().unwrap();
+        filter.passes(&block)
     }
 
     #[test]
     fn test_each_filter() {
-        let b = block(&["ref", "a"], 10, Some(5.0));
-        assert!(BlockFilter::default().passes(&b, "ref"));
+        let samples = ["ref", "a"];
+        assert!(passes(&BlockFilter::default(), &samples, Some(5.0)));
         let min_species = BlockFilter {
             min_species: Some(3),
             ..Default::default()
         };
-        assert!(!min_species.passes(&b, "ref"));
+        assert!(!passes(&min_species, &samples, Some(5.0)));
         let min_len = BlockFilter {
             min_ref_len: Some(11),
             ..Default::default()
         };
-        assert!(!min_len.passes(&b, "ref"));
+        assert!(!passes(&min_len, &samples, Some(5.0)));
         let min_score = BlockFilter {
             min_score: Some(6.0),
             ..Default::default()
         };
-        assert!(!min_score.passes(&b, "ref"));
-        assert!(min_score.passes(&block(&["ref"], 10, None), "ref"));
+        assert!(!passes(&min_score, &samples, Some(5.0)));
+        assert!(passes(&min_score, &["ref"], None));
     }
 
     #[test]
     fn test_reference_counts_when_not_written() {
-        let b = block(&["a", "b"], 10, None);
         let filter = BlockFilter {
             min_species: Some(3),
+            species: Some(vec!["a".to_string(), "b".to_string()]),
             ..Default::default()
         };
-        assert!(filter.passes(&b, "ref"));
+        assert!(passes(&filter, &["ref", "a", "b"], None));
+        assert!(!passes(&filter, &["ref", "a", "c"], None));
     }
 }

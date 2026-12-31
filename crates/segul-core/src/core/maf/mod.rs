@@ -4,6 +4,7 @@ mod clip;
 pub mod convert;
 mod filter;
 mod locus;
+mod open;
 mod region;
 pub mod summary;
 pub mod view;

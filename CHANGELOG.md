@@ -123,6 +123,7 @@ New Features:
 - Compute pairwise genetic distances with locus summaries and optional within- and between-group mean distances.
 - Generate per-file and per-species MAF summary statistics.
 - Expand MAF conversion with BED-based locus extraction, strand-aware reverse complementing, block and species filtering, and gzipped input support.
+- Read MAF files two to three times faster, and extract loci with much less memory by writing each one as soon as it is complete.
 - Transpose locus alignments into per-sample sequence files.
 - Add a one-line installer for Linux and macOS.
 
