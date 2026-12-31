@@ -1,13 +1,15 @@
 //! FASTQ read statistics.
 //!
 //! Files are read in large blocks of whole records on one thread while
-//! rayon workers parse and count the blocks. Counts from each worker are
-//! merged at the end, so a single large file uses every core.
+//! rayon workers parse and count the blocks. Each block is its own task, so
+//! a free worker takes blocks from any open file. Counts are merged at the
+//! end, so a single large file uses every core.
 //!
 //! Plain, gzip, and BGZF files are detected from their first bytes.
 //! BGZF files are also decompressed in parallel.
 mod accumulate;
 pub mod adapters;
+mod blocks;
 mod chunk;
 pub mod cohort;
 mod header;
@@ -22,7 +24,6 @@ use std::sync::mpsc::{channel, sync_channel};
 use std::thread;
 
 use anyhow::{Context, Result};
-use rayon::prelude::*;
 
 use crate::helper::progress::{self, ProgressReporter};
 use crate::helper::types::{PhredOffset, SeqReadFmt};
@@ -32,7 +33,8 @@ use crate::stats::read::{ReadRecord, ReadSummary};
 
 use accumulate::{ReadAccumulator, detect_offset};
 use adapters::ReadReferences;
-use chunk::{CHUNK_SIZE, ChunkReader, open_fastq, recycle};
+use blocks::BlockCounter;
+use chunk::{CHUNK_SIZE, ChunkReader, open_fastq};
 use report::{ReadMetrics, SampleReadReport};
 pub use sketch::DEFAULT_DUP_SKETCH_SIZE;
 use sketch::DuplicationSketch;
@@ -125,8 +127,6 @@ impl<'a> FastqAnalyzer<'a> {
             PhredOffset::Phred33 => 33,
             PhredOffset::Phred64 => 64,
         };
-        let complete = self.complete;
-        let reporter = self.progress;
         // Files summarized together share the memory budget.
         let capacity = self.threads.max(1) * QUEUED_CHUNKS_PER_THREAD;
         let (sender, receiver) = sync_channel(capacity);
@@ -138,22 +138,15 @@ impl<'a> FastqAnalyzer<'a> {
                 }
                 chunks.send_all(sender, recycled)
             });
-            let counts = receiver
-                .into_iter()
-                .par_bridge()
-                .try_fold(
-                    || ReadAccumulator::new(complete, offset, adapters.len()),
-                    |mut acc, chunk| {
-                        progress::check_cancelled(reporter)?;
-                        acc.add_chunk(&chunk.data, chunk.first_read, duplicates, adapters)?;
-                        recycle(&recycle_sender, chunk.data);
-                        Ok::<_, anyhow::Error>(acc)
-                    },
-                )
-                .try_reduce(
-                    || ReadAccumulator::new(complete, offset, adapters.len()),
-                    |a, b| Ok(a.merge(b)),
-                );
+            let counts = BlockCounter::new(
+                || ReadAccumulator::new(self.complete, offset, adapters.len()),
+                |acc, chunk| {
+                    progress::check_cancelled(self.progress)?;
+                    acc.add_chunk(&chunk.data, chunk.first_read, duplicates, adapters)
+                },
+                recycle_sender,
+            )
+            .count(receiver, capacity);
             let read_result = reader
                 .join()
                 .expect("Failed joining the FASTQ reader thread");
@@ -482,6 +475,69 @@ mod test {
         analyzer.chunk_size = 7;
         let split = analyzer.analyze().unwrap();
         assert_eq!(split, whole);
+    }
+
+    #[test]
+    fn test_same_counts_with_any_threads() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_records(dir.path(), 5_000);
+        let run = |threads: usize| {
+            let pool = rayon::ThreadPoolBuilder::new()
+                .num_threads(threads)
+                .build()
+                .unwrap();
+            pool.install(|| {
+                let mut analyzer = FastqAnalyzer::new(&path, PhredOffset::Auto, true, threads);
+                analyzer.chunk_size = 512;
+                analyzer.analyze().unwrap()
+            })
+        };
+        let one = run(1);
+        assert_eq!(one.metrics.read_count, 5_000);
+        [2, 8].into_iter().for_each(|threads| {
+            let report = run(threads);
+            assert_eq!(report.metrics, one.metrics);
+            assert_eq!(report.positions, one.positions);
+            assert_eq!(report.duplication, one.duplication);
+        });
+    }
+
+    #[test]
+    fn test_cancel_partway_through_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_records(dir.path(), 5_000);
+        let reporter = progress::CancelAfter::new(3);
+        let mut analyzer =
+            FastqAnalyzer::new(&path, PhredOffset::Auto, true, 2).with_progress(Some(&reporter));
+        analyzer.chunk_size = 512;
+        let error = analyzer.analyze().unwrap_err();
+        assert!(error.downcast_ref::<progress::Cancelled>().is_some());
+    }
+
+    #[test]
+    fn test_malformed_record_partway_through_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = write_records(dir.path(), 5_000);
+        let mut records = std::fs::read_to_string(&path).unwrap();
+        let middle = records.find("@r2500\n").unwrap();
+        records.replace_range(middle..=middle, "r");
+        std::fs::write(&path, records).unwrap();
+        let mut analyzer = FastqAnalyzer::new(&path, PhredOffset::Auto, true, 2);
+        analyzer.chunk_size = 512;
+        assert!(analyzer.analyze().is_err());
+    }
+
+    /// Write a FASTQ file that spans many blocks.
+    fn write_records(dir: &Path, count: usize) -> PathBuf {
+        let path = dir.join("reads.fastq");
+        let records: String = (0..count)
+            .map(|i| {
+                let bases = ["ACGTTGCA", "GGCATTAC", "TTTACGNA"][i % 3];
+                format!("@r{i}\n{bases}\n+\nIIIIFFF#\n")
+            })
+            .collect();
+        std::fs::write(&path, records).unwrap();
+        path
     }
 
     #[test]

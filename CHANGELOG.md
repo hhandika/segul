@@ -51,6 +51,7 @@ Performance:
 - Faster tasks with many input or output files, by writing `report.json` sooner.
 - Faster writing of many output files to one folder.
 - Read summaries use less memory at the same speed.
+- Read summaries of a few large files no longer slow down at random, by sharing threads evenly between files.
 - Alignment, contig, read, and distance summaries use less memory when writing `report.json`.
 - Faster all-vs-all tree distances that use about a tenth of the memory and accept up to about 31,600 trees instead of 10,000, when the trees share the same taxa and `--long` is off.
 - Smaller `report.json` files that open faster, mostly in per-locus alignment summaries. Each list entry takes one line, and `per_locus` keeps only the counts of each taxon. Proportions and counts of each character are in the `per_locus` tables.
