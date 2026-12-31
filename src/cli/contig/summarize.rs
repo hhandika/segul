@@ -37,6 +37,7 @@ impl<'a> ContigCliParser<'a> {
         self.check_output_dir_exist(&self.args.output, self.args.io.force);
         let prefix = self.args.prefix.as_deref();
         let written = ContigSummaryHandler::new(&files, input_fmt, &self.args.output, prefix)
+            .with_min_length(self.args.min_length)
             .with_report_context(ctx.clone().with_input_dir(self.input_dir.clone()))
             .summarize();
         let plots = self.write_plots(&self.args.plot, &self.args.output, prefix, |writer| {

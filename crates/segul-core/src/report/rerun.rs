@@ -492,6 +492,7 @@ pub fn execute_task(
             let input_fmt: ContigFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
             let files =
                 ContigSummaryHandler::new(primary, &input_fmt, output_dir, p.prefix.as_deref())
+                    .with_min_length(p.min_length)
                     .with_report_context(ctx.clone())
                     .try_summarize()?;
             RunReport::from_path(&files.report)

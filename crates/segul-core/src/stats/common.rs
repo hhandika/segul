@@ -2,7 +2,7 @@
 use std::cmp::Reverse;
 
 /// Common statistics for a vector of values
-/// Mean, median, min, max, and stdev
+/// Mean, median, quartiles, min, max, and stdev
 ///
 /// # Example
 /// ```
@@ -25,6 +25,10 @@ pub struct CommonStats {
     pub sum: usize,
     pub mean: f64,
     pub median: f64,
+    /// First quartile, interpolated between the closest values.
+    pub q1: f64,
+    /// Third quartile, interpolated between the closest values.
+    pub q3: f64,
     pub min: usize,
     pub max: usize,
     pub stdev: f64,
@@ -43,6 +47,8 @@ impl CommonStats {
             sum: 0,
             mean: 0.0,
             median: 0.0,
+            q1: 0.0,
+            q3: 0.0,
             min: 0,
             max: 0,
             stdev: 0.0,
@@ -56,7 +62,7 @@ impl CommonStats {
         }
         self.sum(values);
         self.mean(values);
-        self.median(values);
+        self.quartiles(values);
         self.min(values);
         self.max(values);
         self.stdev(values);
@@ -79,16 +85,11 @@ impl CommonStats {
         self.mean = self.sum as f64 / n;
     }
 
-    fn median(&mut self, values: &[usize]) {
-        let sorted_vec = self.sort_vector_asc(values);
-        let n = sorted_vec.len();
-        let midpoint = n / 2;
-
-        if n.is_multiple_of(2) {
-            self.median = (sorted_vec[midpoint - 1] + sorted_vec[midpoint]) as f64 / 2.0;
-        } else {
-            self.median = sorted_vec[midpoint] as f64;
-        }
+    fn quartiles(&mut self, values: &[usize]) {
+        let sorted = self.sort_vector_asc(values);
+        self.q1 = percentile(&sorted, 0.25);
+        self.median = percentile(&sorted, 0.5);
+        self.q3 = percentile(&sorted, 0.75);
     }
 
     fn stdev(&mut self, values: &[usize]) {
@@ -124,6 +125,14 @@ impl CommonStats {
     fn dev_mean(&self, vec: &[usize]) -> Vec<f64> {
         vec.iter().map(|&val| val as f64 - self.mean).collect()
     }
+}
+
+/// Linear-interpolated percentile of sorted, non-empty `values`.
+fn percentile(sorted: &[usize], level: f64) -> f64 {
+    let rank = (sorted.len() - 1) as f64 * level;
+    let low = sorted[rank.floor() as usize] as f64;
+    let high = sorted[rank.ceil() as usize] as f64;
+    low + (high - low) * rank.fract()
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -181,10 +190,13 @@ impl StreamStats {
         }
     }
 }
-/// N50, N75, and N90 statistics for a vector of values
+
+/// Contiguity statistics for a vector of contig lengths
 /// N50 is the length of the shortest contig at 50% of the total length
 /// N75 is the length of the shortest contig at 75% of the total length
 /// N90 is the length of the shortest contig at 90% of the total length
+/// L50 and L90 are the fewest contigs that reach 50% and 90% of the total length
+/// auN is the area under the Nx curve, or the mean of Nx over every x
 ///
 /// # Example
 /// ```
@@ -197,14 +209,18 @@ impl StreamStats {
 /// nstats.calculate(&contigs, total_len);
 ///
 /// assert_eq!(8, nstats.n50);
-/// assert_eq!(6, nstats.n75);
+/// assert_eq!(5, nstats.n75);
 /// assert_eq!(4, nstats.n90);
+/// assert_eq!(3, nstats.l50);
+/// assert_eq!(7, nstats.l90);
 /// ```
 pub struct NStats {
     pub n50: usize,
     pub n75: usize,
     pub n90: usize,
-    sum: usize,
+    pub l50: usize,
+    pub l90: usize,
+    pub aun: f64,
 }
 
 impl Default for NStats {
@@ -219,39 +235,27 @@ impl NStats {
             n50: 0,
             n75: 0,
             n90: 0,
-            sum: 0,
+            l50: 0,
+            l90: 0,
+            aun: 0.0,
         }
     }
 
-    /// Calculate the N statistics. All stay zero for no contigs.
+    /// Calculate the statistics. All stay zero for no contigs.
     pub fn calculate(&mut self, contigs: &[usize], total_len: usize) {
-        if contigs.is_empty() {
+        if contigs.is_empty() || total_len == 0 {
             return;
         }
-        self.sum = total_len;
-        let sorted_contig = self.sort_vec_desc(contigs);
-        let csum = self.cumsum(&sorted_contig);
-        self.n50(&sorted_contig, &csum);
-        self.n75(&sorted_contig, &csum);
-        self.n90(&sorted_contig, &csum);
-    }
-
-    fn n50(&mut self, sorted_contigs: &[usize], csum: &[usize]) {
-        let n50_len = self.n_len(0.5);
-        let idx = self.n_idx(n50_len, csum);
-        self.n50 = sorted_contigs[idx];
-    }
-
-    fn n75(&mut self, sorted_contigs: &[usize], csum: &[usize]) {
-        let n75_len = self.n_len(0.75);
-        let idx = self.n_idx(n75_len, csum);
-        self.n75 = sorted_contigs[idx];
-    }
-
-    fn n90(&mut self, sorted_contigs: &[usize], csum: &[usize]) {
-        let n90_len = self.n_len(0.9);
-        let idx = self.n_idx(n90_len, csum);
-        self.n90 = sorted_contigs[idx];
+        let sorted = self.sort_vec_desc(contigs);
+        let csum = self.cumsum(&sorted);
+        let idx_50 = self.n_idx(50, total_len, &csum);
+        let idx_90 = self.n_idx(90, total_len, &csum);
+        self.n50 = sorted[idx_50];
+        self.n75 = sorted[self.n_idx(75, total_len, &csum)];
+        self.n90 = sorted[idx_90];
+        self.l50 = idx_50 + 1;
+        self.l90 = idx_90 + 1;
+        self.aun = sorted.iter().map(|&len| (len as f64).powi(2)).sum::<f64>() / total_len as f64;
     }
 
     fn sort_vec_desc(&self, vec: &[usize]) -> Vec<usize> {
@@ -271,14 +275,11 @@ impl NStats {
         csum
     }
 
-    fn n_idx(&mut self, n: usize, csum: &[usize]) -> usize {
-        csum.iter().position(|i| *i >= n).unwrap()
-    }
-
-    fn n_len(&mut self, i: f64) -> usize {
-        let n = self.sum as f64 * i;
-
-        n as usize
+    /// Index of the contig that brings the total to `percent` of `total_len`.
+    fn n_idx(&self, percent: u128, total_len: usize, csum: &[usize]) -> usize {
+        let target = percent * total_len as u128;
+        csum.partition_point(|&sum| 100 * (sum as u128) < target)
+            .min(csum.len() - 1)
     }
 }
 
@@ -340,8 +341,28 @@ mod test {
         let mut seq = NStats::new();
         seq.calculate(&contigs, sum);
         assert_eq!(8, seq.n50);
-        assert_eq!(6, seq.n75);
+        assert_eq!(5, seq.n75);
         assert_eq!(4, seq.n90);
+        assert_eq!((3, 7), (seq.l50, seq.l90));
+        assert_approx_eq!(384.0 / 54.0, seq.aun, 1e-9);
+    }
+
+    #[test]
+    fn nstats_do_not_round_down_test() {
+        // The longest contig holds 88.9% of the total, so N90 needs both.
+        let mut seq = NStats::new();
+        seq.calculate(&[8, 1], 9);
+        assert_eq!((8, 1), (seq.n50, seq.n90));
+        assert_eq!((1, 2), (seq.l50, seq.l90));
+    }
+
+    #[test]
+    fn quartile_test() {
+        let mut stat = CommonStats::new();
+        stat.calculate(&[4, 1, 3, 2]);
+        assert_eq!((1.75, 2.5, 3.25), (stat.q1, stat.median, stat.q3));
+        stat.calculate(&[42]);
+        assert_eq!((42.0, 42.0), (stat.q1, stat.q3));
     }
 
     #[test]

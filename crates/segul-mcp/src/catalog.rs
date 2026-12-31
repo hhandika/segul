@@ -157,7 +157,9 @@ fn summary_of(kind: TaskKind) -> &'static str {
         TaskKind::PartitionConvert => {
             "Convert partition files between NEXUS, charset, and RAxML formats"
         }
-        TaskKind::ContigSummary => "Compute contig assembly statistics (N50, L50, GC, length bins)",
+        TaskKind::ContigSummary => {
+            "Compute contig assembly statistics (N50, L50, auN, GC, length bins)"
+        }
         TaskKind::ReadSummary => {
             "Compute FASTQ read QC statistics, length/GC/Q-score distributions"
         }
@@ -393,6 +395,7 @@ fn schema_of(kind: TaskKind) -> Value {
             "required": ["input_format"],
             "properties": {
                 "input_format": enum_str(&["auto", "fasta", "gzip"]),
+                "min_length": { "type": "integer", "minimum": 0, "default": 0 },
                 "prefix": opt_str()
             }
         }),
@@ -719,6 +722,7 @@ pub fn example_of(kind: TaskKind) -> Value {
         }),
         TaskKind::ContigSummary => json!({
             "input_format": "auto",
+            "min_length": 0,
             "prefix": null
         }),
         TaskKind::ReadSummary => json!({

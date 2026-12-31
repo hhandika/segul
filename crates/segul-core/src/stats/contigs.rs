@@ -45,10 +45,14 @@ pub struct ContigSummary {
     pub gc_content: f64,
     /// AT content
     pub at_content: f64,
-    /// N50
+    /// Number of N per 100,000 bases
+    pub n_per_100kb: f64,
+    /// Contigs left out for being shorter than the minimum length
+    pub excluded: usize,
+    /// N50, N75, N90, L50, L90, and auN
     pub nstats: NStats,
     /// Common stat for contigs
-    /// Mean, median, min, max, and stdev
+    /// Mean, median, quartiles, min, max, and stdev
     pub stats: CommonStats,
     /// Number of contigs > 750 bp
     pub contig750: usize,
@@ -58,6 +62,7 @@ pub struct ContigSummary {
     pub contig1500: usize,
     /// Contigs per length bin, aligned with [`LENGTH_BIN_EDGES`].
     pub length_distribution: Vec<usize>,
+    min_length: usize,
 }
 
 impl Default for ContigSummary {
@@ -82,13 +87,22 @@ impl ContigSummary {
             unknown: 0,
             gc_content: 0.0,
             at_content: 0.0,
+            n_per_100kb: 0.0,
+            excluded: 0,
             nstats: NStats::new(),
             stats: CommonStats::new(),
             contig750: 0,
             contig1000: 0,
             contig1500: 0,
             length_distribution: vec![0; LENGTH_BIN_EDGES.len()],
+            min_length: 0,
         }
+    }
+
+    /// Leave out contigs shorter than `min_length` bp.
+    pub fn with_min_length(mut self, min_length: usize) -> Self {
+        self.min_length = min_length;
+        self
     }
 
     pub fn summarize(&mut self, path: &Path, file_fmt: &ContigFmt) {
@@ -127,6 +141,8 @@ impl ContigSummary {
         // Byte histogram for the whole file, split into four lanes
         // so consecutive identical bases do not update the same counter.
         let mut counts = [[0usize; 256]; 4];
+        // Bases counted before the current contig, to undo a short one.
+        let mut kept = counts;
         let mut line = Vec::new();
         let mut current_len = 0usize;
         let mut in_record = false;
@@ -134,7 +150,7 @@ impl ContigSummary {
             let trimmed = line.trim_ascii_end();
             if trimmed.starts_with(b">") {
                 if in_record {
-                    contigs.push(current_len);
+                    self.add_contig(current_len, &mut contigs, &mut counts, &mut kept);
                 }
                 in_record = true;
                 current_len = 0;
@@ -146,10 +162,28 @@ impl ContigSummary {
             line.clear();
         }
         if in_record {
-            contigs.push(current_len);
+            self.add_contig(current_len, &mut contigs, &mut counts, &mut kept);
         }
         self.tally_bases(&counts);
         contigs
+    }
+
+    fn add_contig(
+        &mut self,
+        len: usize,
+        contigs: &mut Vec<usize>,
+        counts: &mut [[usize; 256]; 4],
+        kept: &mut [[usize; 256]; 4],
+    ) {
+        if self.min_length == 0 {
+            contigs.push(len);
+        } else if len >= self.min_length {
+            contigs.push(len);
+            *kept = *counts;
+        } else {
+            self.excluded += 1;
+            *counts = *kept;
+        }
     }
 
     fn tally_bases(&mut self, counts: &[[usize; 256]; 4]) {
@@ -172,6 +206,7 @@ impl ContigSummary {
         self.count_nucleotide();
         self.calculate_gc_content();
         self.calculate_at_content();
+        self.calculate_n_per_100kb();
         self.count_contig750(contigs);
         self.count_contig1000(contigs);
         self.count_contig1500(contigs);
@@ -204,6 +239,10 @@ impl ContigSummary {
 
     fn calculate_at_content(&mut self) {
         self.at_content = proportion(self.a_count + self.t_count, self.base_count);
+    }
+
+    fn calculate_n_per_100kb(&mut self) {
+        self.n_per_100kb = 100_000.0 * proportion(self.n_count, self.base_count);
     }
 
     fn count_contig750(&mut self, contigs: &[usize]) {
@@ -283,6 +322,22 @@ mod test {
         assert_eq!(parser.contig750, 0);
         assert_eq!(parser.length_distribution[1], 2);
         assert_eq!(parser.length_distribution.iter().sum::<usize>(), 2);
+    }
+
+    #[test]
+    fn test_min_length() {
+        let path = Path::new("../../tests/files/contigs/contigs1.fa");
+        let mut parser = ContigSummary::new().with_min_length(228);
+        parser.summarize(path, &ContigFmt::Fasta);
+        assert_eq!((parser.contig_count, parser.excluded), (1, 1));
+        assert_eq!((parser.stats.min, parser.base_count), (258, 258));
+        let mut parser = ContigSummary::new().with_min_length(227);
+        parser.summarize(path, &ContigFmt::Fasta);
+        assert_eq!((parser.contig_count, parser.base_count), (2, 485));
+        let mut parser = ContigSummary::new().with_min_length(1_000);
+        parser.summarize(path, &ContigFmt::Fasta);
+        assert_eq!((parser.contig_count, parser.excluded), (0, 2));
+        assert_eq!((parser.base_count, parser.nstats.l50), (0, 0));
     }
 
     #[test]

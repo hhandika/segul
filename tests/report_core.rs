@@ -333,6 +333,7 @@ fn test_contig_report_compat_and_rerun() {
         .find(&ContigFmt::Fasta);
     let ctx = ReportContext::new(FrontendInfo::cli("0.25.0"), ChecksumMode::Outputs);
     let written = ContigSummaryHandler::new(&files, &ContigFmt::Fasta, &out1, None)
+        .with_min_length(228)
         .with_report_context(ctx)
         .summarize();
     let v2_json = fs::read_to_string(&written.report).unwrap();
@@ -356,6 +357,7 @@ fn test_contig_report_compat_and_rerun() {
         panic!("Expected Contig statistics");
     };
     assert_eq!(c1.summary, c2.summary);
+    assert_eq!(c2.summary.excluded, 1);
 }
 
 #[test]

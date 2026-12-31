@@ -956,7 +956,7 @@ impl SummaryData {
         let s = &report.summary;
         let pct = |p: f64| format!("{:.1}%", 100.0 * p);
         let count = |n: usize| thousands(n as i128);
-        let overview = vec![
+        let mut overview = vec![
             (String::from("Samples"), count(s.samples)),
             (String::from("Contigs"), count(s.contigs)),
             (String::from("Bases"), count(s.bases)),
@@ -986,6 +986,9 @@ impl SummaryData {
             ),
             (String::from("Longest contig"), count(s.longest)),
         ];
+        if s.excluded > 0 {
+            overview.push((String::from("Short contigs left out"), count(s.excluded)));
+        }
         let samples = &report.samples;
         let charts = vec![
             Chart {
@@ -1042,6 +1045,13 @@ impl SummaryData {
             column("N50", samples.iter().map(|s| s.n50).collect()),
             column("N75", samples.iter().map(|s| s.n75).collect()),
             column("N90", samples.iter().map(|s| s.n90).collect()),
+            column("L50", samples.iter().map(|s| s.l50).collect()),
+            column("L90", samples.iter().map(|s| s.l90).collect()),
+            Column {
+                label: "auN",
+                values: samples.iter().map(|s| Some(s.aun)).collect(),
+                format: Format::Decimal,
+            },
             column(">1000 bp", longer_than(1000)),
             Column {
                 label: "GC %",
@@ -1051,6 +1061,21 @@ impl SummaryData {
             Column {
                 label: "N %",
                 values: samples.iter().map(|s| Some(100.0 * s.prop_n)).collect(),
+                format: Format::Decimal,
+            },
+            Column {
+                label: "N/100 kb",
+                values: samples.iter().map(|s| Some(s.n_per_100kb)).collect(),
+                format: Format::Decimal,
+            },
+            Column {
+                label: "Q1",
+                values: samples.iter().map(|s| Some(s.q1)).collect(),
+                format: Format::Decimal,
+            },
+            Column {
+                label: "Q3",
+                values: samples.iter().map(|s| Some(s.q3)).collect(),
                 format: Format::Decimal,
             },
         ];

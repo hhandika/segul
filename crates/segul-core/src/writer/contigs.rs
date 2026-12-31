@@ -63,12 +63,14 @@ impl<'a> ContigSummaryWriter<'a> {
             N50,N75,N90,\
             contig_750,contig_1000,contig_1500,\
             G_Count,C_Count,A_Count,T_Count,\
-            N_Count,unknown,stdev"
+            N_Count,unknown,stdev,\
+            Q1,Q3,L50,L90,auN,N_per_100kb,excluded"
         )?;
         for summary in self.summary {
             writeln!(
                 writer,
-                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{}",
+                "{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},\
+                {},{},{},{},{},{},{}",
                 summary.file_path,
                 summary.contig_name,
                 summary.contig_count,
@@ -94,6 +96,13 @@ impl<'a> ContigSummaryWriter<'a> {
                 summary.n_count,
                 summary.unknown,
                 summary.stats.stdev,
+                summary.stats.q1,
+                summary.stats.q3,
+                summary.nstats.l50,
+                summary.nstats.l90,
+                summary.nstats.aun,
+                summary.n_per_100kb,
+                summary.excluded,
             )?;
         }
 

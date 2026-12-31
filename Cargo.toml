@@ -132,7 +132,15 @@ debug = "line-tables-only"
 # catch panics to carry on or to report an error.
 [profile.release]
 debug = false
+strip = "symbols"
 lto = "fat"
+
+# Release speed with readable backtraces. Builds to `target/debugging`.
+[profile.debugging]
+inherits = "release"
+debug = "line-tables-only"
+strip = "none"
+lto = "thin"
 
 [lints]
 workspace = true

@@ -251,7 +251,9 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
             "in={}, out={}, datatype={}",
             p.input_partition_format, p.output_partition_format, p.datatype
         ),
-        TaskParameters::ContigSummary(p) => format!("format={}", p.input_format),
+        TaskParameters::ContigSummary(p) => {
+            format!("format={}, min_length={}", p.input_format, p.min_length)
+        }
         TaskParameters::ReadSummary(p) => format!(
             "format={}, mode={}, phred={}, qc_profile={}, dup_sketch_size={}",
             p.input_format, p.mode, p.phred, p.qc_profile, p.dup_sketch_size

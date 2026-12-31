@@ -495,6 +495,9 @@ pub struct PartitionConvertParams {
 pub struct ContigSummaryParams {
     pub input_format: String,
     pub prefix: Option<String>,
+    /// Shortest contig included, in bp.
+    #[serde(default)]
+    pub min_length: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

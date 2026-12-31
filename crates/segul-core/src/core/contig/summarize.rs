@@ -35,6 +35,8 @@ pub struct ContigSummaryHandler<'a> {
     output: &'a Path,
     /// Output file prefix
     prefix: Option<&'a str>,
+    /// Shortest contig to include, in bp
+    min_length: usize,
     /// Receives per-file progress and can cancel the run.
     progress: Option<&'a dyn ProgressReporter>,
     report_context: ReportContext,
@@ -52,9 +54,16 @@ impl<'a> ContigSummaryHandler<'a> {
             input_fmt,
             output,
             prefix,
+            min_length: 0,
             progress: None,
             report_context: ReportContext::default(),
         }
+    }
+
+    /// Leave out contigs shorter than `min_length` bp. Includes all by default.
+    pub fn with_min_length(mut self, min_length: usize) -> Self {
+        self.min_length = min_length;
+        self
     }
 
     /// Attach frontend provenance and SHA-256 checksum settings for `report.json`.
@@ -81,6 +90,7 @@ impl<'a> ContigSummaryHandler<'a> {
         let params = ContigSummaryParams {
             input_format: canonical::contig_fmt(self.input_fmt).to_string(),
             prefix: self.prefix.map(str::to_string),
+            min_length: self.min_length,
         };
         let mut sorted_files = self.files.to_vec();
         alphanumeric_sort::sort_path_slice(&mut sorted_files);
@@ -116,7 +126,7 @@ impl<'a> ContigSummaryHandler<'a> {
     }
 
     fn process_contigs(&self, input: &Path) -> ContigSummary {
-        let mut summary = ContigSummary::new();
+        let mut summary = ContigSummary::new().with_min_length(self.min_length);
         summary.summarize(input, self.input_fmt);
         summary
     }

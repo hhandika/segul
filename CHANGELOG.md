@@ -19,6 +19,7 @@ New Features:
 - Custom adapter and contaminant lists in read summaries.
 - Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.
 - Contig summary JSON reports and expanded CSV statistics.
+- L50, L90, auN, length quartiles, and N per 100 kb in contig summaries, and a minimum contig length with `--min-length`.
 - Support for combined summaries and plots in per-locus alignment summaries.
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Run SEGUL tasks from AI assistants.
@@ -42,6 +43,7 @@ New Features:
 
 Performance:
 
+- Smaller release binaries, by leaving out debug symbols. Build with `--profile debugging` for readable backtraces.
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
 - Faster sequence ID mapping.
 - Faster neighbor joining and BIONJ trees from DNA alignments, using less memory.
@@ -75,6 +77,7 @@ Breaking Changes:
 
 Bug Fixes:
 
+- N50, N75, and N90 of contigs no longer round the target length down, which could report a value one contig too long.
 - Draw charts with shaded ranges, such as read quality by position, in composed figures.
 - End the axis of tree figures at the tips when node bars reach past them.
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.

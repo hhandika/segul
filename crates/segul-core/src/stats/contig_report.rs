@@ -48,6 +48,9 @@ pub struct ContigOverview {
     pub median_n50: f64,
     /// Length of the longest contig.
     pub longest: usize,
+    /// Contigs shorter than the minimum length, left out of every statistic.
+    #[serde(default)]
+    pub excluded: usize,
 }
 
 /// Contigs from `min` bp up to, not including, `max` bp.
@@ -82,15 +85,34 @@ pub struct SampleContigReport {
     pub gc: f64,
     pub at: f64,
     pub prop_n: f64,
+    /// Number of N per 100,000 bases.
+    #[serde(default)]
+    pub n_per_100kb: f64,
+    /// Contigs shorter than the minimum length, left out of every statistic.
+    #[serde(default)]
+    pub excluded: usize,
     /// Contig length statistics.
     pub min: usize,
     pub max: usize,
     pub mean: f64,
     pub median: f64,
+    /// First and third quartiles.
+    #[serde(default)]
+    pub q1: f64,
+    #[serde(default)]
+    pub q3: f64,
     pub sd: f64,
     pub n50: usize,
     pub n75: usize,
     pub n90: usize,
+    /// Fewest contigs that hold 50% and 90% of the assembly.
+    #[serde(default)]
+    pub l50: usize,
+    #[serde(default)]
+    pub l90: usize,
+    /// Area under the Nx curve.
+    #[serde(default)]
+    pub aun: f64,
     /// Contigs longer than 750, 1000, and 1500 bp.
     pub long_contigs: Vec<LongContigCount>,
     /// Contigs per length bin, aligned with [`ContigReport::length_bins`].
@@ -176,6 +198,7 @@ impl ContigOverview {
             max_n50: n50.last().copied().unwrap_or(0),
             median_n50: median(&n50),
             longest: samples.iter().map(|s| s.max).max().unwrap_or(0),
+            excluded: total(|s| s.excluded),
         }
     }
 }
@@ -197,14 +220,21 @@ impl SampleContigReport {
             gc: summary.gc_content,
             at: summary.at_content,
             prop_n: proportion(summary.n_count, summary.base_count),
+            n_per_100kb: summary.n_per_100kb,
+            excluded: summary.excluded,
             min: summary.stats.min,
             max: summary.stats.max,
             mean: summary.stats.mean,
             median: summary.stats.median,
+            q1: summary.stats.q1,
+            q3: summary.stats.q3,
             sd: summary.stats.stdev,
             n50: summary.nstats.n50,
             n75: summary.nstats.n75,
             n90: summary.nstats.n90,
+            l50: summary.nstats.l50,
+            l90: summary.nstats.l90,
+            aun: summary.nstats.aun,
             long_contigs: vec![
                 LongContigCount {
                     length: 750,
@@ -295,6 +325,22 @@ mod test {
         let parsed = ContigReport::from_json(&json).unwrap();
         assert_eq!(parsed.samples[0].name, report.samples[0].name);
         assert_eq!(parsed.summary.contigs, report.summary.contigs);
+    }
+
+    #[test]
+    fn test_reads_reports_without_newer_statistics() {
+        let report = ContigReport::new(&summaries());
+        let mut json: serde_json::Value = serde_json::from_str(&report.to_json().unwrap()).unwrap();
+        json["summary"].as_object_mut().unwrap().remove("excluded");
+        for sample in json["samples"].as_array_mut().unwrap() {
+            let sample = sample.as_object_mut().unwrap();
+            for key in ["n_per_100kb", "excluded", "q1", "q3", "l50", "l90", "aun"] {
+                assert!(sample.remove(key).is_some());
+            }
+        }
+        let parsed = ContigReport::from_json(&json.to_string()).unwrap();
+        assert_eq!(parsed.samples[0].n50, 258);
+        assert_eq!(parsed.samples[0].l50, 0);
     }
 
     #[test]

@@ -706,7 +706,7 @@ pub(super) fn render_duplication(
         String::from("counted exactly")
     } else {
         format!(
-            "estimated from {} sampled sequences",
+            "estimated. Levels use a sample of {} sequences",
             thousands(duplication.sketch_size as i128)
         )
     };

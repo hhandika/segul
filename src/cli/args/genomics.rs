@@ -119,6 +119,13 @@ pub(crate) struct ContigSummaryArgs {
     )]
     pub(crate) input_format: ContigFmt,
     #[arg(
+        long = "min-length",
+        value_name = "BP",
+        help = "Leave out contigs shorter than this length",
+        default_value_t = 0
+    )]
+    pub(crate) min_length: usize,
+    #[arg(
         short = 'o',
         long = "output",
         help = "Output path",
