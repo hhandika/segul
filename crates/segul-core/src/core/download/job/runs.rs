@@ -1,4 +1,4 @@
-//! Runs the sequence, read, and assembly downloads of a job.
+//! Runs the sequence, read, alignment, and assembly downloads of a job.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
@@ -19,8 +19,8 @@ use super::super::types::{
 use super::fetch::{download_and_verify_read, fetch_and_prepare_assembly, fetch_and_prepare_batch};
 use super::progress::ProgressTracker;
 use super::{
-    DownloadJob, ENA_BATCH_COUNT, FASTQ_EXT_RE, GENBANK_BATCH_COUNT, MAX_BATCH_BYTES, append_file,
-    append_file_renaming, endpoint_host, ensure_unique_id, stem_of,
+    DownloadJob, ENA_BATCH_COUNT, FASTQ_EXT_RE, GENBANK_BATCH_COUNT, MAF_EXT_RE, MAX_BATCH_BYTES,
+    append_file, append_file_renaming, endpoint_host, ensure_unique_id, stem_of,
 };
 
 impl DownloadJob {
@@ -61,6 +61,7 @@ impl DownloadJob {
             let host = match source {
                 DatabaseSource::GenBank => endpoint_host(&self.endpoints.genbank_efetch),
                 DatabaseSource::Ena => endpoint_host(&self.endpoints.ena_fasta_base),
+                DatabaseSource::Ucsc => continue,
             }
             .unwrap_or_else(|| "eutils.ncbi.nlm.nih.gov".to_string());
             let concurrency = self.client.limiter().max_limit(&host);
@@ -255,15 +256,15 @@ impl DownloadJob {
             return Ok(());
         }
 
-        let is_reads = whole[0].content == DownloadContent::Reads;
-        if is_reads {
-            self.run_reads(&whole, reasons, tracker, cancel).await
+        // These files are saved as they are.
+        if whole[0].content != DownloadContent::Assembly {
+            self.run_files(&whole, reasons, tracker, cancel).await
         } else {
             self.run_assemblies(&whole, reasons, tracker, cancel).await
         }
     }
 
-    pub(super) async fn run_reads(
+    pub(super) async fn run_files(
         &mut self,
         records: &[DownloadRecord],
         reasons: &mut HashMap<String, String>,
@@ -360,8 +361,8 @@ impl DownloadJob {
                                     .and_then(|mut s| s.next_back().map(str::to_string))
                             })
                             .unwrap_or_else(|| record.accession.clone());
-                        let stem = safe_name(&FASTQ_EXT_RE.replace(&remote_name, ""));
-                        let name = self.unique_name(&stem, ".fastq.gz", "-");
+                        let (stem, extension) = split_file_name(&remote_name, record.content);
+                        let name = self.unique_name(&safe_name(stem), extension, "-");
                         fs::rename(&part, staging.join(&name))?;
                         self.file_names.push(name.clone());
                         self.add_source(&record, &name, &remote.url, "", "", 0);
@@ -475,4 +476,19 @@ impl DownloadJob {
         }
         Ok(())
     }
+}
+
+/// Splits a file name into its stem and the extension to save it with.
+fn split_file_name(name: &str, content: DownloadContent) -> (&str, &'static str) {
+    if content != DownloadContent::Maf {
+        let stem = FASTQ_EXT_RE.find(name).map_or(name, |m| &name[..m.start()]);
+        return (stem, ".fastq.gz");
+    }
+    let stem = MAF_EXT_RE.find(name).map_or(name, |m| &name[..m.start()]);
+    let extension = if name.ends_with(".gz") {
+        ".maf.gz"
+    } else {
+        ".maf"
+    };
+    (stem, extension)
 }

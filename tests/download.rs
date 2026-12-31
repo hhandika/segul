@@ -39,3 +39,13 @@ fn test_download_proteins_need_genbank() {
         .failure()
         .stdout(predicate::str::contains("ENA has no proteins"));
 }
+
+#[test]
+fn test_download_maf_rejects_bad_genome_names() {
+    let dir = utils::create_tmp_dir().unwrap();
+    utils::segul(dir.path())
+        .args(["download", "maf", "mm39/../x"])
+        .assert()
+        .failure()
+        .stdout(predicate::str::contains("not a UCSC genome name"));
+}

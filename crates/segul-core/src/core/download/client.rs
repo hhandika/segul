@@ -1,4 +1,4 @@
-//! Pooled, resumable, work-stealing HTTPS client for NCBI and EMBL-EBI.
+//! Pooled, resumable, work-stealing HTTPS client for NCBI, EMBL-EBI, and UCSC.
 
 use std::collections::VecDeque;
 use std::fs::{File, OpenOptions};
@@ -65,7 +65,10 @@ pub struct SaveResult {
     pub md5: Option<String>,
 }
 
-/// Whether `url` is an HTTPS address hosted by NCBI or EMBL-EBI.
+/// Hosts of UCSC files and of its API.
+const UCSC_HOSTS: [&str; 2] = ["hgdownload.soe.ucsc.edu", "api.genome.ucsc.edu"];
+
+/// Whether `url` is an HTTPS address hosted by NCBI, EMBL-EBI, or UCSC.
 pub fn is_archive_url(url: &Url) -> bool {
     if url.scheme() != "https" {
         return false;
@@ -73,7 +76,9 @@ pub fn is_archive_url(url: &Url) -> bool {
     let Some(host) = url.host_str() else {
         return false;
     };
-    host.ends_with(".ncbi.nlm.nih.gov") || host.ends_with(".ebi.ac.uk")
+    host.ends_with(".ncbi.nlm.nih.gov")
+        || host.ends_with(".ebi.ac.uk")
+        || UCSC_HOSTS.contains(&host)
 }
 
 /// Builds a `reqwest::ClientBuilder` using `rustls` with the `ring` crypto provider.
@@ -113,7 +118,7 @@ pub struct ArchiveClient {
 }
 
 impl ArchiveClient {
-    /// Creates a production client validated against NCBI and EMBL-EBI domains.
+    /// Creates a production client limited to NCBI, EMBL-EBI, and UCSC.
     pub fn new(has_ncbi_key: bool) -> Result<Self> {
         Self::with_profile(has_ncbi_key, ConcurrencyProfile::Auto)
     }

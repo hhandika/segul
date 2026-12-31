@@ -22,6 +22,8 @@ static EDGE_PUNCT_RE: LazyLock<Regex> =
 pub enum DatabaseSource {
     GenBank,
     Ena,
+    /// Multi-genome alignments only.
+    Ucsc,
 }
 
 impl DatabaseSource {
@@ -30,6 +32,7 @@ impl DatabaseSource {
         match self {
             Self::GenBank => "GenBank",
             Self::Ena => "ENA",
+            Self::Ucsc => "UCSC",
         }
     }
 }
@@ -42,6 +45,8 @@ pub enum DownloadContent {
     Protein,
     Reads,
     Assembly,
+    /// Multi-genome alignment.
+    Maf,
 }
 
 impl DownloadContent {
@@ -53,6 +58,7 @@ impl DownloadContent {
             Self::Protein => "protein",
             Self::Reads => "reads",
             Self::Assembly => "assembly",
+            Self::Maf => "maf",
         }
     }
 
@@ -64,6 +70,7 @@ impl DownloadContent {
             Self::Protein => "Protein",
             Self::Reads => "Reads",
             Self::Assembly => "Assembly",
+            Self::Maf => "Alignment",
         }
     }
 

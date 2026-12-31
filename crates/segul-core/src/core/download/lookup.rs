@@ -431,6 +431,9 @@ fn split_requests(
             .collect::<Vec<_>>()
     };
     let requests = match (source, content) {
+        (DatabaseSource::Ucsc, _) | (_, DownloadContent::Maf) => {
+            return Err(DownloadError("UCSC alignments have no accessions.".to_string()).into());
+        }
         (DatabaseSource::GenBank, DownloadContent::Reads) => {
             return Err(DownloadError("GenBank has no FASTQ files. Use ENA.".to_string()).into());
         }
@@ -626,7 +629,7 @@ fn ena_result(content: DownloadContent) -> &'static str {
         DownloadContent::Reads => "read_run",
         DownloadContent::Assembly => "assembly",
         DownloadContent::Coding => "coding",
-        DownloadContent::Nucleotide | DownloadContent::Protein => "sequence",
+        _ => "sequence",
     }
 }
 
@@ -643,9 +646,7 @@ fn ena_fields(content: DownloadContent) -> &'static str {
             "accession,parent_accession,sequence_version,description,scientific_name,base_count,\
              gene,codon_start"
         }
-        DownloadContent::Nucleotide | DownloadContent::Protein => {
-            "accession,sequence_version,description,scientific_name,base_count"
-        }
+        _ => "accession,sequence_version,description,scientific_name,base_count",
     }
 }
 

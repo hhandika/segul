@@ -67,6 +67,8 @@ impl TestServer {
             ena_taxonomy: format!("{base}/taxonomy"),
             ena_fasta_base: format!("{base}/fasta"),
             ena_report_base: format!("{base}/assembly"),
+            ucsc_api: base.clone(),
+            ucsc_files: base.clone(),
         }
     }
 }

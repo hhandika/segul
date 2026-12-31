@@ -13,7 +13,7 @@ use super::job::{DownloadJob, Endpoints, spawn_cancel_watcher};
 use super::lookup::RecordFinder;
 use super::types::{
     DatabaseSource, DownloadCancelled, DownloadConfig, DownloadContent, DownloadFailure,
-    DownloadOptions, DownloadProgress, DownloadProgressReporter, DownloadStage,
+    DownloadOptions, DownloadProgress, DownloadProgressReporter, DownloadRecord, DownloadStage,
 };
 use crate::helper::utils;
 
@@ -91,20 +91,12 @@ impl<'a> AccessionDownload<'a> {
     pub fn run(&self, reporter: Arc<dyn DownloadProgressReporter>) -> Result<DownloadOutcome> {
         let has_key = self.config.ncbi_key().is_some();
         let client = ArchiveClient::with_profile(has_key, self.config.concurrency)?;
-        tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
-            .build()
-            .context("Failed starting the downloader")?
-            .block_on(async {
-                if let Some(interrupted) = self.interrupted.clone() {
-                    tokio::spawn(async move {
-                        if tokio::signal::ctrl_c().await.is_ok() {
-                            interrupted.store(true, Ordering::Relaxed);
-                        }
-                    });
-                }
-                self.run_with_client(Arc::new(client), reporter).await
-            })
+        block_on(async {
+            if let Some(interrupted) = self.interrupted.clone() {
+                watch_interrupt(interrupted);
+            }
+            self.run_with_client(Arc::new(client), reporter).await
+        })
     }
 
     async fn run_with_client(
@@ -132,53 +124,100 @@ impl<'a> AccessionDownload<'a> {
             watcher.abort();
         }
         let found = found?;
-        let mut outcome = DownloadOutcome {
-            failures: found
-                .missing
-                .into_iter()
-                .map(|accession| DownloadFailure {
-                    record_key: String::new(),
-                    reason: format!("Not found in {}.", self.source.label()),
-                    accession,
-                })
-                .collect(),
-            ..Default::default()
-        };
+        let missing: Vec<DownloadFailure> = found
+            .missing
+            .into_iter()
+            .map(|accession| DownloadFailure {
+                record_key: String::new(),
+                reason: format!("Not found in {}.", self.source.label()),
+                accession,
+            })
+            .collect();
         if found.records.is_empty() {
-            return Ok(outcome);
+            return Ok(DownloadOutcome {
+                failures: missing,
+                ..Default::default()
+            });
         }
-
-        // Partial files stay next to the output, so finishing is a rename.
-        let parent = match self.output.parent() {
-            Some(parent) if !parent.as_os_str().is_empty() => parent,
-            _ => Path::new("."),
-        };
-        let mut job = DownloadJob::with_client(
+        let mut outcome = download_records(
             client,
             found.records,
             self.options.clone(),
             self.config.clone(),
             self.trims_to_frame,
-            parent.to_path_buf(),
-            Default::default(),
+            self.output,
             self.endpoints.clone(),
-        );
-        let report = job.run(Some(reporter)).await?;
-        outcome.failures.extend(report.failures);
-        outcome.completed = report.completed as usize;
-        if outcome.completed == 0 {
-            job.discard();
-            return Ok(outcome);
-        }
-        match job.commit_to(self.output) {
-            Ok(completed) => outcome.files = completed.files,
-            Err(err) => {
-                job.discard();
-                return Err(err);
-            }
-        }
+            reporter,
+        )
+        .await?;
+        outcome.failures.splice(0..0, missing);
         Ok(outcome)
     }
+}
+
+/// Runs a download from code without a runtime.
+pub(super) fn block_on<T>(task: impl Future<Output = Result<T>>) -> Result<T> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .context("Failed starting the downloader")?
+        .block_on(task)
+}
+
+/// Sets `interrupted` on Ctrl+C.
+pub(super) fn watch_interrupt(interrupted: Arc<AtomicBool>) {
+    tokio::spawn(async move {
+        if tokio::signal::ctrl_c().await.is_ok() {
+            interrupted.store(true, Ordering::Relaxed);
+        }
+    });
+}
+
+/// Downloads `records` to `output`, which must be missing or empty.
+#[allow(clippy::too_many_arguments)]
+pub(super) async fn download_records(
+    client: Arc<ArchiveClient>,
+    records: Vec<DownloadRecord>,
+    options: DownloadOptions,
+    config: DownloadConfig,
+    trims_to_frame: bool,
+    output: &Path,
+    endpoints: Endpoints,
+    reporter: Arc<dyn DownloadProgressReporter>,
+) -> Result<DownloadOutcome> {
+    // Partial files stay next to the output, so finishing is a rename.
+    let parent = match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    };
+    let mut job = DownloadJob::with_client(
+        client,
+        records,
+        options,
+        config,
+        trims_to_frame,
+        parent.to_path_buf(),
+        Default::default(),
+        endpoints,
+    );
+    let report = job.run(Some(reporter)).await?;
+    let mut outcome = DownloadOutcome {
+        completed: report.completed as usize,
+        failures: report.failures,
+        ..Default::default()
+    };
+    if outcome.completed == 0 {
+        job.discard();
+        return Ok(outcome);
+    }
+    match job.commit_to(output) {
+        Ok(completed) => outcome.files = completed.files,
+        Err(err) => {
+            job.discard();
+            return Err(err);
+        }
+    }
+    Ok(outcome)
 }
 
 /// Splits text such as an accession list into accessions.
@@ -257,7 +296,7 @@ fn megabytes(bytes: u64) -> String {
     format!("{:.1} MB", bytes as f64 / 1e6)
 }
 
-fn ensure_empty(output: &Path) -> Result<()> {
+pub(super) fn ensure_empty(output: &Path) -> Result<()> {
     if !output.exists() {
         return Ok(());
     }

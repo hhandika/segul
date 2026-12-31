@@ -24,6 +24,7 @@ New Features:
 - Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
 - Run SEGUL tasks from AI assistants.
 - Download reads, genome assemblies, and sequences from GenBank and ENA by accession with `segul download`.
+- Download multi-genome alignments (MAF) from UCSC with `segul download maf`, for a whole genome or chosen chromosomes.
 - Search GenBank and ENA, look up accessions, and suggest organism names.
 - Reports for figures exported from the SEGUI composer. `segul run` draws the figure again, and `segul report verify` checks its files.
 - Colors in figure recipes and reports are hex codes.

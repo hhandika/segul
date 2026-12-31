@@ -1,4 +1,4 @@
-//! Concurrent, resumable download job orchestration for GenBank and ENA.
+//! Concurrent, resumable download job orchestration for GenBank, ENA, and UCSC.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
@@ -32,6 +32,8 @@ const MAX_BATCH_BYTES: u64 = 5 * 1024 * 1024;
 
 static FASTQ_EXT_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\.(fastq|fq)\.gz$").expect("Valid fastq suffix regex"));
+static MAF_EXT_RE: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\.maf(\.gz)?$").expect("Valid MAF suffix regex"));
 static WHITESPACE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s").expect("Valid whitespace regex"));
 
@@ -55,6 +57,8 @@ pub(super) struct Endpoints {
     pub(super) ena_taxonomy: String,
     pub(super) ena_fasta_base: String,
     pub(super) ena_report_base: String,
+    pub(super) ucsc_api: String,
+    pub(super) ucsc_files: String,
 }
 
 impl Default for Endpoints {
@@ -69,6 +73,8 @@ impl Default for Endpoints {
             ena_taxonomy: "https://www.ebi.ac.uk/ena/taxonomy/rest".to_string(),
             ena_fasta_base: "https://www.ebi.ac.uk/ena/browser/api/fasta".to_string(),
             ena_report_base: "https://ftp.ebi.ac.uk/pub/databases/ena/assembly".to_string(),
+            ucsc_api: "https://api.genome.ucsc.edu".to_string(),
+            ucsc_files: "https://hgdownload.soe.ucsc.edu".to_string(),
         }
     }
 }
@@ -480,7 +486,10 @@ fn endpoint_host(url: &str) -> Option<String> {
 }
 
 fn known_bytes(pending: &[DownloadRecord]) -> u64 {
-    if pending.iter().any(|r| r.content != DownloadContent::Reads) {
+    // The size of other files is only known once they download.
+    let has_sizes =
+        |r: &DownloadRecord| matches!(r.content, DownloadContent::Reads | DownloadContent::Maf);
+    if !pending.iter().all(has_sizes) {
         return 0;
     }
     pending.iter().filter_map(|r| r.estimated_bytes()).sum()

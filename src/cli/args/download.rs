@@ -10,6 +10,8 @@ pub(crate) enum DownloadSubcommand {
     Assembly(AssemblyDownloadArgs),
     #[command(about = "Download sequences", name = "sequence")]
     Sequence(SequenceDownloadArgs),
+    #[command(about = "Download multi-genome alignments from UCSC", name = "maf")]
+    Maf(MafDownloadArgs),
 }
 
 #[derive(Args)]
@@ -22,6 +24,12 @@ pub(crate) struct DownloadIOArgs {
     pub(crate) accessions: Vec<String>,
     #[arg(short, long, value_name = "FILE", help = "Text file with accessions")]
     pub(crate) input: Option<PathBuf>,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+}
+
+#[derive(Args)]
+pub(crate) struct DownloadSaveArgs {
     #[arg(
         short,
         long,
@@ -32,6 +40,35 @@ pub(crate) struct DownloadIOArgs {
     pub(crate) connections: Option<u16>,
     #[arg(long, help = "Force overwriting existing output files/directory")]
     pub(crate) force: bool,
+}
+
+#[derive(Args)]
+#[command(after_help = "Files can be very large. Check their size with --list first.")]
+pub(crate) struct MafDownloadArgs {
+    #[arg(
+        value_name = "GENOME",
+        help = "UCSC name of the reference genome, such as mm39"
+    )]
+    pub(crate) genome: String,
+    #[arg(
+        long,
+        value_name = "NAME",
+        help = "Alignment to download. Needed when a genome has several"
+    )]
+    pub(crate) alignment: Option<String>,
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        help = "Download only these chromosomes (comma-separated)"
+    )]
+    pub(crate) chrom: Vec<String>,
+    #[arg(long, help = "List alignments and their size without downloading")]
+    pub(crate) list: bool,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-MAF")]
+    pub(crate) output: PathBuf,
 }
 
 #[derive(Args)]

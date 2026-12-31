@@ -25,7 +25,7 @@ use super::args::sequence::SequenceSubcommand;
 use super::args::tree::TreeSubcommand;
 use super::args::view::ViewSubcommand;
 use super::contig::summarize::ContigCliParser;
-use super::download::DownloadParser;
+use super::download::{DownloadParser, MafDownloadParser};
 use super::maf::convert::MafConvertParser;
 use super::maf::summary::MafSummaryParser;
 use super::report::{ReportCliParser, RunCliParser};
@@ -147,6 +147,7 @@ fn match_download_subcommand(subcommand: &DownloadSubcommand) {
         DownloadSubcommand::Reads(args) => DownloadParser::reads(args).download(),
         DownloadSubcommand::Assembly(args) => DownloadParser::assembly(args).download(),
         DownloadSubcommand::Sequence(args) => DownloadParser::sequence(args).download(),
+        DownloadSubcommand::Maf(args) => MafDownloadParser::new(args).download(),
     };
 }
 

@@ -41,7 +41,8 @@ impl RecordFinder {
         split_requests(source, query.content, &[])?;
         match source {
             DatabaseSource::GenBank => self.search_genbank(query, after).await,
-            DatabaseSource::Ena => self.search_ena(query, after).await,
+            // `split_requests` rejects UCSC.
+            DatabaseSource::Ena | DatabaseSource::Ucsc => self.search_ena(query, after).await,
         }
     }
 
@@ -58,6 +59,7 @@ impl RecordFinder {
         let mut names = match source {
             DatabaseSource::GenBank => self.suggest_genbank(&name).await?,
             DatabaseSource::Ena => self.suggest_ena(&name).await?,
+            DatabaseSource::Ucsc => Vec::new(),
         };
         let mut seen = std::collections::HashSet::new();
         names.retain(|name| !name.is_empty() && seen.insert(name.clone()));

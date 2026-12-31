@@ -388,6 +388,9 @@ pub(super) fn build_sequence_request(
                 recorded_url: recorded,
             })
         }
+        DatabaseSource::Ucsc => {
+            Err(DownloadError("UCSC has no sequence records.".to_string()).into())
+        }
     }
 }
 

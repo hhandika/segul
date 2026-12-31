@@ -37,11 +37,12 @@ pub enum HostClass {
     NcbiBulk,
     EnaApi,
     EnaBulk,
+    Ucsc,
     Other,
 }
 
 impl HostClass {
-    /// Classifies a hostname for NCBI and EMBL-EBI rate and connection limits.
+    /// Classifies a hostname for NCBI, EMBL-EBI, and UCSC rate and connection limits.
     pub fn classify(host: &str) -> Self {
         let lower = host.trim().to_ascii_lowercase();
         if lower == "eutils.ncbi.nlm.nih.gov" || lower.starts_with("eutils.ncbi.") {
@@ -52,6 +53,8 @@ impl HostClass {
             Self::EnaApi
         } else if lower.ends_with(".ebi.ac.uk") || lower == "ebi.ac.uk" {
             Self::EnaBulk
+        } else if lower.ends_with(".ucsc.edu") {
+            Self::Ucsc
         } else {
             Self::Other
         }
@@ -69,6 +72,8 @@ impl HostClass {
             Self::NcbiEutils => (8, Duration::from_millis(400)),
             Self::NcbiBulk => (4, Duration::from_millis(20)),
             Self::EnaApi | Self::EnaBulk => (8, Duration::from_millis(100)),
+            // UCSC states no limit, so stay low.
+            Self::Ucsc => (2, Duration::from_millis(100)),
             Self::Other => (8, Duration::from_millis(10)),
         }
     }
@@ -339,6 +344,7 @@ mod tests {
         assert_eq!(unkeyed.max_limit("ftp.ncbi.nlm.nih.gov"), 4);
         assert_eq!(unkeyed.max_limit("www.ebi.ac.uk"), 8);
         assert_eq!(unkeyed.max_limit("ftp.sra.ebi.ac.uk"), 8);
+        assert_eq!(unkeyed.max_limit("hgdownload.soe.ucsc.edu"), 2);
 
         let keyed = HostLimiter::new(true, ConcurrencyProfile::Max(100));
         assert_eq!(keyed.max_limit("eutils.ncbi.nlm.nih.gov"), 8);

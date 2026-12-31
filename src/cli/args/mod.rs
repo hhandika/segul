@@ -91,7 +91,7 @@ pub(crate) enum MainSubcommand {
     Tree(TreeSubcommand),
     #[command(
         subcommand,
-        about = "Download data from GenBank and ENA",
+        about = "Download data from GenBank, ENA, and UCSC",
         name = "download"
     )]
     Download(DownloadSubcommand),
