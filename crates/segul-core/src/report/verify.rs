@@ -1,4 +1,4 @@
-//! SHA-256 and file-size verification for `report.json`.
+//! Checksum and file-size verification for `report.json`.
 
 use std::fs;
 use std::path::Path;
@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::RunReport;
-use super::checksum::sha256_file;
+use super::checksum::{Checksum, ChecksumAlgorithm};
 use super::paths::{resolve_base_dir, resolve_portable_path, to_posix_string};
 
 /// Which files inside a `RunReport` to verify.
@@ -52,15 +52,15 @@ impl FromStr for VerifyScope {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum FileVerifyStatus {
-    /// File exists, size matches, and SHA-256 matches recorded digest.
+    /// File exists, size matches, and the checksum matches.
     Ok,
-    /// File exists but SHA-256 differs from recorded digest.
+    /// File exists but its checksum differs.
     Mismatch { expected: String, actual: String },
     /// File does not exist at the resolved path.
     Missing,
-    /// File exists (without a recorded SHA-256) but byte length differs.
+    /// File exists (without a recorded checksum) but byte length differs.
     SizeMismatch { expected: u64, actual: u64 },
-    /// File exists and byte length matches, but no SHA-256 was recorded.
+    /// File exists and byte length matches, but no checksum was recorded.
     Unchecked,
 }
 
@@ -147,7 +147,7 @@ pub fn verify_report(
                     f.path.clone(),
                     resolve_portable_path(&resolved_input_base, &f.path),
                     Some(f.size_bytes),
-                    f.sha256.clone(),
+                    f.checksum(),
                 )
             })
             .collect();
@@ -167,7 +167,7 @@ pub fn verify_report(
                     f.path.clone(),
                     resolve_portable_path(&resolved_input_base, &f.path),
                     Some(f.size_bytes),
-                    f.sha256.clone(),
+                    f.checksum(),
                 )
             })
             .collect();
@@ -187,7 +187,7 @@ pub fn verify_report(
                     f.path.clone(),
                     resolve_portable_path(&resolved_output_dir, &f.path),
                     Some(f.size_bytes),
-                    f.sha256.clone(),
+                    f.checksum(),
                 )
             })
             .collect();
@@ -207,7 +207,10 @@ pub fn verify_report(
                     p.path.clone(),
                     resolve_portable_path(&resolved_output_dir, &p.path),
                     None,
-                    p.sha256.clone(),
+                    p.sha256.clone().map(|digest| Checksum {
+                        algorithm: ChecksumAlgorithm::Sha256,
+                        digest,
+                    }),
                 )
             })
             .collect();
@@ -273,7 +276,7 @@ type EntrySpec = (
     String,
     std::path::PathBuf,
     Option<u64>,
-    Option<String>,
+    Option<Checksum>,
 );
 
 fn verify_entries(specs: &[EntrySpec]) -> Vec<FileVerifyResult> {
@@ -292,11 +295,11 @@ fn verify_entries(specs: &[EntrySpec]) -> Vec<FileVerifyResult> {
                 Ok(meta) => {
                     let actual_size = meta.len();
                     let status = match expected_hash {
-                        Some(expected) => match sha256_file(resolved) {
+                        Some(expected) => match Checksum::of_file(resolved, expected.algorithm) {
                             Ok(actual) if &actual == expected => FileVerifyStatus::Ok,
                             Ok(actual) => FileVerifyStatus::Mismatch {
-                                expected: expected.clone(),
-                                actual,
+                                expected: expected.digest.clone(),
+                                actual: actual.digest,
                             },
                             Err(_) => FileVerifyStatus::Missing,
                         },

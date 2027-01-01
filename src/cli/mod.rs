@@ -28,7 +28,7 @@ use clap::Parser;
 use colored::Colorize;
 use dialoguer::{Confirm, theme::ColorfulTheme};
 
-use segul_core::report::{ChecksumMode, FrontendInfo, ReportContext};
+use segul_core::report::{ChecksumAlgorithm, ChecksumMode, FrontendInfo, ReportContext};
 
 use crate::cli::args::{Cli, MainSubcommand, ReportSubcommand};
 use crate::helper::finder::{ContigFileFinder, SeqFileFinder, SeqReadFinder};
@@ -87,6 +87,7 @@ fn report_context(args: &Cli) -> ReportContext {
         FrontendInfo::cli(clap::crate_version!()),
         ChecksumMode::resolve(args.checksum),
     )
+    .with_checksum_algorithm(ChecksumAlgorithm::resolve(args.checksum_algorithm))
     .with_history(history::active_store(args.no_history))
 }
 

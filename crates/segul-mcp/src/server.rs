@@ -8,7 +8,7 @@ use segul_core::report::verify::{VerifyScope, verify_report};
 use segul_core::report::workflow::{
     WORKFLOW_SCHEMA_VERSION, WorkflowAuxInput, WorkflowInputSource, WorkflowRecipe, WorkflowStep,
 };
-use segul_core::report::{ChecksumMode, TaskKind, TaskParameters};
+use segul_core::report::{ChecksumAlgorithm, ChecksumMode, TaskKind, TaskParameters};
 use serde_json::{Value, json};
 
 use crate::catalog::{self, TaskCategory};
@@ -222,6 +222,11 @@ impl SegulMcpServer {
             Some(s) => s.parse::<ChecksumMode>().map_err(anyhow::Error::msg)?,
             None => ChecksumMode::Outputs,
         };
+        let checksum_algorithm = args
+            .get("checksum_algorithm")
+            .and_then(Value::as_str)
+            .map(|s| s.parse::<ChecksumAlgorithm>().map_err(anyhow::Error::msg))
+            .transpose()?;
 
         let job = WorkerJob::ExecuteTask {
             kind,
@@ -230,6 +235,7 @@ impl SegulMcpServer {
             auxiliary,
             output_dir: output_dir.clone(),
             checksum_mode,
+            checksum_algorithm: ChecksumAlgorithm::resolve(checksum_algorithm),
             frontend_version: self.config.segul_version.clone(),
             log_path: Some(self.config.worker_log_path()),
         };
@@ -380,6 +386,7 @@ impl SegulMcpServer {
             input_base: None,
             output_dir: root_out,
             checksum_mode: ChecksumMode::Outputs,
+            checksum_algorithm: ChecksumAlgorithm::from_env(),
             frontend_version: self.config.segul_version.clone(),
             log_path: Some(self.config.worker_log_path()),
         };
@@ -1034,12 +1041,13 @@ fn execution_input_schema(include_verify: bool) -> Value {
         "output_mount": { "type": "string", "description": "Read-write mount alias for outputs" },
         "output_subdir": { "type": "string", "description": "Relative output subdirectory inside output_mount" },
         "checksum": { "type": "string", "enum": ["none", "outputs", "inputs", "all"] },
+        "checksum_algorithm": { "type": "string", "enum": ["sha256", "blake3"] },
         "parameters": { "type": "object", "description": "Task-specific parameters (call segul_describe_task)" }
     });
     if include_verify && let Some(map) = props.as_object_mut() {
         map.insert(
             "verify_run_id".to_string(),
-            json!({ "type": "string", "description": "Verify SHA-256 checksums of a completed run_id instead of running a new task" }),
+            json!({ "type": "string", "description": "Verify checksums of a completed run_id instead of running a new task" }),
         );
         map.insert(
             "verify_scope".to_string(),

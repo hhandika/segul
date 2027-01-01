@@ -36,7 +36,7 @@ use crate::helper::utils;
 use format::ReportFormatter;
 use history::HistoryRecord;
 
-pub use checksum::ChecksumMode;
+pub use checksum::{Checksum, ChecksumAlgorithm, ChecksumMode};
 pub use history::HistoryStore;
 pub use lineage::ParentReportRef;
 pub use spec::{TaskKind, TaskParameters};
@@ -220,6 +220,7 @@ pub enum SourceMode {
 pub struct ReportContext {
     pub frontend: FrontendInfo,
     pub checksum_mode: ChecksumMode,
+    pub checksum_algorithm: ChecksumAlgorithm,
     pub source_mode: SourceMode,
     pub input_dir: Option<PathBuf>,
     /// Where completed runs are recorded. `None` records nothing.
@@ -231,6 +232,7 @@ impl Default for ReportContext {
         Self {
             frontend: FrontendInfo::core(),
             checksum_mode: ChecksumMode::from_env(),
+            checksum_algorithm: ChecksumAlgorithm::from_env(),
             source_mode: SourceMode::Files,
             input_dir: None,
             history: None,
@@ -239,14 +241,21 @@ impl Default for ReportContext {
 }
 
 impl ReportContext {
+    /// Uses the default [`ChecksumAlgorithm`].
     pub fn new(frontend: FrontendInfo, checksum_mode: ChecksumMode) -> Self {
         Self {
             frontend,
             checksum_mode,
+            checksum_algorithm: ChecksumAlgorithm::from_env(),
             source_mode: SourceMode::Files,
             input_dir: None,
             history: None,
         }
+    }
+
+    pub fn with_checksum_algorithm(mut self, algorithm: ChecksumAlgorithm) -> Self {
+        self.checksum_algorithm = algorithm;
+        self
     }
 
     pub fn with_input_dir(mut self, dir: Option<PathBuf>) -> Self {
@@ -271,6 +280,8 @@ pub struct FileRecord {
     pub size_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
 }
 
 /// Metadata for a secondary input file (BED, partition, group map, ID list, etc.).
@@ -281,6 +292,8 @@ pub struct AuxFileRecord {
     pub size_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
 }
 
 /// Metadata for a written output file.
@@ -291,7 +304,27 @@ pub struct OutputFileRecord {
     pub size_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
 }
+
+macro_rules! impl_checksum {
+    ($($record:ty),+) => {$(
+        impl $record {
+            /// The recorded checksum, if any.
+            pub fn checksum(&self) -> Option<Checksum> {
+                Checksum::from_fields(&self.sha256, &self.blake3)
+            }
+        }
+    )+};
+}
+
+impl_checksum!(
+    FileRecord,
+    AuxFileRecord,
+    OutputFileRecord,
+    spec::EditedSource
+);
 
 /// Input manifest inside `report.json`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -325,6 +358,25 @@ pub struct RunMetadata {
     pub checksum_algorithm: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub parent_reports: Vec<ParentReportRef>,
+}
+
+impl RunMetadata {
+    /// Algorithm of the recorded checksums, or `None` when they were off.
+    pub fn checksum_algorithm(&self) -> Option<ChecksumAlgorithm> {
+        if self.checksum_mode == ChecksumMode::None {
+            return None;
+        }
+        // Names from newer versions are unknown.
+        self.checksum_algorithm.as_deref()?.parse().ok()
+    }
+
+    /// Checksum mode and algorithm for display, such as `all (SHA-256)`.
+    pub fn checksum_label(&self) -> String {
+        match self.checksum_algorithm() {
+            Some(algorithm) => format!("{} ({})", self.checksum_mode, algorithm.label()),
+            None => self.checksum_mode.to_string(),
+        }
+    }
 }
 
 /// A `report.json` written to disk, with its path and contents.
@@ -430,8 +482,12 @@ impl RunReport {
         if extra.is_empty() {
             return Ok(());
         }
-        let hash_outputs = self.run.checksum_mode.includes_outputs();
-        let records = build_output_records(extra, output_dir, hash_outputs)?;
+        let algorithm = self.run.checksum_mode.includes_outputs().then(|| {
+            self.run
+                .checksum_algorithm()
+                .unwrap_or_else(ChecksumAlgorithm::from_env)
+        });
+        let records = build_output_records(extra, output_dir, algorithm)?;
         for rec in records {
             if !self
                 .outputs
@@ -448,8 +504,8 @@ impl RunReport {
         Ok(())
     }
 
-    /// Names of output files that differ from those of `other`.
-    pub(crate) fn changed_outputs(&self, other: &Self) -> Vec<String> {
+    /// Names of output files in `output_dir` that differ from those of `other`.
+    pub(crate) fn changed_outputs(&self, other: &Self, output_dir: &Path) -> Vec<String> {
         let before: HashMap<&str, &OutputFileRecord> = other
             .outputs
             .files
@@ -460,12 +516,14 @@ impl RunReport {
             .files
             .iter()
             .filter(|file| {
-                before
-                    .get(file.path.as_str())
-                    .is_none_or(|old| match (&file.sha256, &old.sha256) {
-                        (Some(new), Some(old)) => new != old,
+                before.get(file.path.as_str()).is_none_or(|old| {
+                    match (file.checksum(), old.checksum()) {
+                        (Some(new), Some(old)) => {
+                            !old.is_of(&paths::resolve_portable_path(output_dir, &file.path), &new)
+                        }
                         _ => file.size_bytes != old.size_bytes,
-                    })
+                    }
+                })
             })
             .map(|file| file.path.clone())
             .collect()
@@ -602,21 +660,21 @@ impl RunReportBuilder {
         self
     }
 
-    /// Build the [`RunReport`], computing any requested SHA-256 digests and
+    /// Build the [`RunReport`], computing any requested checksums and
     /// parent lineage links.
     pub fn build(self) -> Result<RunReport> {
         let elapsed_ms = self.started_at.elapsed().as_millis() as u64;
         let timestamp_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
         let base_dir = paths::common_base_dir(&self.primary);
         let hash_inputs = self.ctx.checksum_mode.includes_inputs();
-        let hash_outputs = self.ctx.checksum_mode.includes_outputs();
+        let algorithm = self.ctx.checksum_algorithm;
 
         let primary_hashes = if hash_inputs {
-            Some(checksum::sha256_files(&self.primary)?)
+            Some(checksum::hash_files(&self.primary, algorithm)?)
         } else {
             None
         };
-        let mut input_hash_map: HashMap<PathBuf, String> = HashMap::new();
+        let mut input_hash_map: HashMap<PathBuf, Checksum> = HashMap::new();
         if let Some(hashes) = &primary_hashes {
             input_hash_map.extend(hashes_by_path(&self.primary, hashes));
         }
@@ -624,16 +682,20 @@ impl RunReportBuilder {
             .primary
             .par_iter()
             .enumerate()
-            .map(|(idx, path)| FileRecord {
-                path: paths::relative_posix(path, &base_dir),
-                size_bytes: file_size(path),
-                sha256: primary_hashes.as_ref().and_then(|h| h[idx].clone()),
+            .map(|(idx, path)| {
+                let (sha256, blake3) = checksum_fields(&primary_hashes, idx);
+                FileRecord {
+                    path: paths::relative_posix(path, &base_dir),
+                    size_bytes: file_size(path),
+                    sha256,
+                    blake3,
+                }
             })
             .collect();
 
         let aux_paths: Vec<PathBuf> = self.auxiliary.iter().map(|(_, p)| p.clone()).collect();
         let aux_hashes = if hash_inputs {
-            Some(checksum::sha256_files(&aux_paths)?)
+            Some(checksum::hash_files(&aux_paths, algorithm)?)
         } else {
             None
         };
@@ -644,11 +706,15 @@ impl RunReportBuilder {
             .auxiliary
             .par_iter()
             .enumerate()
-            .map(|(idx, (role, path))| AuxFileRecord {
-                role: role.clone(),
-                path: paths::relative_posix(path, &base_dir),
-                size_bytes: file_size(path),
-                sha256: aux_hashes.as_ref().and_then(|h| h[idx].clone()),
+            .map(|(idx, (role, path))| {
+                let (sha256, blake3) = checksum_fields(&aux_hashes, idx);
+                AuxFileRecord {
+                    role: role.clone(),
+                    path: paths::relative_posix(path, &base_dir),
+                    size_bytes: file_size(path),
+                    sha256,
+                    blake3,
+                }
             })
             .collect();
 
@@ -658,8 +724,13 @@ impl RunReportBuilder {
             .filter(|(_, p)| !lineage::is_report_filename(p))
             .map(|(r, p)| (r.as_str(), p.clone()))
             .collect();
+        let output_algorithm = self
+            .ctx
+            .checksum_mode
+            .includes_outputs()
+            .then_some(algorithm);
         let mut output_records =
-            build_output_records(&output_pairs, &self.output_dir, hash_outputs)?;
+            build_output_records(&output_pairs, &self.output_dir, output_algorithm)?;
         output_records.sort_by(|a, b| alphanumeric_sort::compare_str(&a.path, &b.path));
 
         let parent_reports = lineage::find_parent_reports(
@@ -693,7 +764,8 @@ impl RunReportBuilder {
             elapsed_ms,
             platform,
             checksum_mode: self.ctx.checksum_mode,
-            checksum_algorithm: self.ctx.checksum_mode.algorithm_name().map(str::to_string),
+            checksum_algorithm: (self.ctx.checksum_mode != ChecksumMode::None)
+                .then(|| algorithm.to_string()),
             parent_reports,
         };
 
@@ -785,6 +857,7 @@ impl PendingReport {
         let file = self.report.inputs.primary.first();
         spec::EditedSource {
             sha256: file.and_then(|f| f.sha256.clone()),
+            blake3: file.and_then(|f| f.blake3.clone()),
             size_bytes: file.map_or(0, |f| f.size_bytes),
             is_replaced,
         }
@@ -901,29 +974,45 @@ pub fn write_task_report<P: Serialize, S: Serialize>(
 fn build_output_records(
     files: &[(&str, PathBuf)],
     output_dir: &Path,
-    compute_sha256: bool,
+    algorithm: Option<ChecksumAlgorithm>,
 ) -> Result<Vec<OutputFileRecord>> {
     let paths: Vec<PathBuf> = files.iter().map(|(_, p)| p.clone()).collect();
-    let hashes = if compute_sha256 {
-        Some(checksum::sha256_files(&paths)?)
-    } else {
-        None
-    };
+    let hashes = algorithm
+        .map(|algorithm| checksum::hash_files(&paths, algorithm))
+        .transpose()?;
     let records = files
         .par_iter()
         .enumerate()
-        .map(|(idx, (role, path))| OutputFileRecord {
-            role: (*role).to_string(),
-            path: paths::relative_posix(path, output_dir),
-            size_bytes: file_size(path),
-            sha256: hashes.as_ref().and_then(|h| h[idx].clone()),
+        .map(|(idx, (role, path))| {
+            let (sha256, blake3) = checksum_fields(&hashes, idx);
+            OutputFileRecord {
+                role: (*role).to_string(),
+                path: paths::relative_posix(path, output_dir),
+                size_bytes: file_size(path),
+                sha256,
+                blake3,
+            }
         })
         .collect();
     Ok(records)
 }
 
+/// The `sha256` and `blake3` fields of file `idx`.
+fn checksum_fields(
+    hashes: &Option<Vec<Option<Checksum>>>,
+    idx: usize,
+) -> (Option<String>, Option<String>) {
+    let Some(checksum) = hashes.as_ref().and_then(|h| h[idx].as_ref()) else {
+        return (None, None);
+    };
+    (
+        checksum.digest_of(ChecksumAlgorithm::Sha256),
+        checksum.digest_of(ChecksumAlgorithm::Blake3),
+    )
+}
+
 /// Pair each hash with the canonical path of its file.
-fn hashes_by_path(files: &[PathBuf], hashes: &[Option<String>]) -> Vec<(PathBuf, String)> {
+fn hashes_by_path(files: &[PathBuf], hashes: &[Option<Checksum>]) -> Vec<(PathBuf, Checksum)> {
     files
         .par_iter()
         .zip(hashes)
@@ -1132,6 +1221,29 @@ mod test {
         let snapshot = DirSnapshot::capture(&missing);
         assert!(snapshot.entries.is_empty());
         assert!(snapshot.written_files(&missing).is_empty());
+    }
+
+    #[test]
+    fn test_changed_outputs_across_algorithms() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let files = ["a.txt", "b.txt"].map(|name| dir.path().join(name));
+        let build = |algorithm| {
+            let ctx = ReportContext::new(FrontendInfo::core(), ChecksumMode::All)
+                .with_checksum_algorithm(algorithm);
+            RunReportBuilder::new(TaskKind::AlignConvert, &ctx)
+                .outputs(dir.path(), files.iter().map(|p| ("text", p.clone())))
+                .build()
+                .unwrap()
+        };
+        files.iter().for_each(|f| fs::write(f, "old").unwrap());
+        let before = build(ChecksumAlgorithm::Sha256);
+        assert!(before.outputs.files.iter().all(|f| f.blake3.is_none()));
+        // Same size, so only the checksum tells it apart.
+        fs::write(&files[1], "new").unwrap();
+        for algorithm in [ChecksumAlgorithm::Sha256, ChecksumAlgorithm::Blake3] {
+            let after = build(algorithm);
+            assert_eq!(after.changed_outputs(&before, dir.path()), ["b.txt"]);
+        }
     }
 
     #[test]

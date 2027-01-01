@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{ChecksumMode, FrontendInfo, RunReport, TaskKind};
+use super::{ChecksumAlgorithm, ChecksumMode, FrontendInfo, RunReport, TaskKind};
 
 /// Current version of [`HistoryRecord`].
 pub const HISTORY_VERSION: u32 = 1;
@@ -61,6 +61,9 @@ pub struct HistoryRecord {
     pub input_bytes: u64,
     pub threads: usize,
     pub checksum_mode: ChecksumMode,
+    /// `None` when checksums were off, and in records of earlier versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum_algorithm: Option<ChecksumAlgorithm>,
     pub gpu: bool,
     /// See [`settings_hash`].
     pub settings_hash: String,
@@ -86,9 +89,15 @@ impl HistoryRecord {
             input_bytes: sizes.chain(aux_sizes).sum(),
             threads: report.run.platform.threads,
             checksum_mode: report.run.checksum_mode,
+            checksum_algorithm: report.run.checksum_algorithm(),
             gpu: report.run.platform.gpu_accelerated,
             settings_hash: settings_hash(&report.parameters),
         })
+    }
+
+    /// Algorithm of the checksums. Earlier versions only had SHA-256.
+    fn recorded_algorithm(&self) -> ChecksumAlgorithm {
+        self.checksum_algorithm.unwrap_or(ChecksumAlgorithm::Sha256)
     }
 
     /// When the run finished, in local time.
@@ -123,6 +132,7 @@ pub struct TimeQuery {
     pub settings_hash: Option<String>,
     pub threads: usize,
     pub checksum_mode: ChecksumMode,
+    pub checksum_algorithm: ChecksumAlgorithm,
     pub gpu: bool,
 }
 
@@ -177,6 +187,8 @@ impl TimeQuery {
         record.kind == self.kind
             && record.threads == self.threads
             && record.checksum_mode == self.checksum_mode
+            && (self.checksum_mode == ChecksumMode::None
+                || record.recorded_algorithm() == self.checksum_algorithm)
             && record.gpu == self.gpu
             && (1.0 / MAX_SIZE_RATIO..=MAX_SIZE_RATIO).contains(&ratio)
     }
@@ -386,6 +398,7 @@ mod test {
             input_bytes,
             threads: 8,
             checksum_mode: ChecksumMode::All,
+            checksum_algorithm: None,
             gpu: false,
             settings_hash: String::from("a"),
         }
@@ -398,6 +411,7 @@ mod test {
             settings_hash: Some(String::from("a")),
             threads: 8,
             checksum_mode: ChecksumMode::All,
+            checksum_algorithm: ChecksumAlgorithm::Sha256,
             gpu: false,
         }
     }
@@ -518,6 +532,9 @@ mod test {
         assert!(other.estimate(&records).is_none());
         let mut other = query(100);
         other.checksum_mode = ChecksumMode::None;
+        assert!(other.estimate(&records).is_none());
+        let mut other = query(100);
+        other.checksum_algorithm = ChecksumAlgorithm::Blake3;
         assert!(other.estimate(&records).is_none());
     }
 

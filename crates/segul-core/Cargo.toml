@@ -58,6 +58,7 @@ rustls = { workspace = true, optional = true }
 tokio = { workspace = true, optional = true }
 md-5 = { workspace = true, optional = true }
 sha2.workspace = true
+blake3.workspace = true
 sysinfo.workspace = true
 oxttl = { workspace = true, optional = true }
 oxrdf = { workspace = true, optional = true }

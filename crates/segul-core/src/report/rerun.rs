@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
 
-use super::checksum::ChecksumMode;
+use super::checksum::{ChecksumAlgorithm, ChecksumMode};
 use super::paths::{resolve_base_dir, resolve_portable_path};
 use super::spec::{TaskKind, TaskParameters};
 use super::stats::DownloadStats;
@@ -27,10 +27,13 @@ pub struct RerunOptions {
     pub output_dir: Option<PathBuf>,
     /// Replace the input of a single report that reads one file.
     pub input_file: Option<PathBuf>,
-    /// Verify recorded input SHA-256 / sizes before executing.
+    /// Verify recorded input checksums / sizes before executing.
     pub verify_inputs: bool,
     /// Override checksum mode for the newly generated `report.json`.
     pub checksum_mode: Option<ChecksumMode>,
+    /// Override the checksum algorithm. By default, reruns keep that of the
+    /// report.
+    pub checksum_algorithm: Option<ChecksumAlgorithm>,
     /// Frontend identity recorded in the new `report.json`.
     pub frontend: FrontendInfo,
     /// Replace the primary files of workflow steps that read external files,
@@ -95,9 +98,14 @@ pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport
         .collect();
     let params = report.typed_parameters()?;
     let checksum_mode = opts.checksum_mode.unwrap_or(report.run.checksum_mode);
+    let checksum_algorithm = opts
+        .checksum_algorithm
+        .or_else(|| report.run.checksum_algorithm())
+        .unwrap_or_else(ChecksumAlgorithm::from_env);
     let ctx = ReportContext {
         frontend: opts.frontend.clone(),
         checksum_mode,
+        checksum_algorithm,
         source_mode: SourceMode::Files,
         input_dir: None,
         history: opts.history.clone(),
@@ -124,7 +132,7 @@ pub(crate) fn list_changes(
     output_dir: &Path,
 ) -> Result<RunReport> {
     let changed: Vec<String> = rerun
-        .changed_outputs(before)
+        .changed_outputs(before, output_dir)
         .into_iter()
         // Lists when each file was downloaded.
         .filter(|name| name != SOURCES_FILE)
@@ -1100,6 +1108,7 @@ fn workflow_context(opts: &RerunOptions) -> ReportContext {
     ReportContext {
         frontend: opts.frontend.clone(),
         checksum_mode: ChecksumMode::resolve(opts.checksum_mode),
+        checksum_algorithm: ChecksumAlgorithm::resolve(opts.checksum_algorithm),
         source_mode: SourceMode::Files,
         input_dir: None,
         history: opts.history.clone(),

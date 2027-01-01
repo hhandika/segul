@@ -37,6 +37,7 @@ impl<'a> RunCliParser<'a> {
             output_dir: self.args.output.clone(),
             verify_inputs: self.args.verify_inputs,
             checksum_mode: Some(ctx.checksum_mode),
+            checksum_algorithm: Some(ctx.checksum_algorithm),
             frontend: FrontendInfo::cli(clap::crate_version!()),
             history: ctx.history.clone(),
             ..Default::default()

@@ -176,7 +176,7 @@ impl SummaryData {
                     info.platform.os, info.platform.arch, info.platform.threads
                 ),
             ),
-            (String::from("Checksums"), info.checksum_mode.to_string()),
+            (String::from("Checksums"), info.checksum_label()),
         ]);
     }
 

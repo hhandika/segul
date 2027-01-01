@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Error, Result};
 
-use super::checksum::sha256_file;
+use super::checksum::Checksum;
 use super::paths::{resolve_base_dir, resolve_portable_path};
 use super::spec::EditedSource;
 use super::{RunReport, WrittenReport, report_path};
@@ -55,8 +55,8 @@ impl EditedSource {
         if size != self.size_bytes {
             return Err(needed());
         }
-        match &self.sha256 {
-            Some(sha256) if *sha256 != sha256_file(path)? => Err(needed()),
+        match self.checksum() {
+            Some(sum) if sum != Checksum::of_file(path, sum.algorithm)? => Err(needed()),
             _ => Ok(()),
         }
     }

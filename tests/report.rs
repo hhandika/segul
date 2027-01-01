@@ -9,9 +9,9 @@ use segul_core::core::figure::export::{FigureExport, read_figure};
 use segul_core::helper::types::{DataType, InputFmt};
 use segul_core::plot::fonts::PlotFonts;
 use segul_core::plot::typst::recipe::RecipeFormat;
-use segul_core::report::checksum::ENV_CHECKSUM_MODE;
+use segul_core::report::checksum::{ENV_CHECKSUM_ALGORITHM, ENV_CHECKSUM_MODE};
 use segul_core::report::verify::VerifyReport;
-use segul_core::report::{ChecksumMode, ReportContext, RunReport};
+use segul_core::report::{ChecksumAlgorithm, ChecksumMode, ReportContext, RunReport};
 
 fn fixture_dir(name: &str) -> PathBuf {
     env::current_dir().unwrap().join("tests/files").join(name)
@@ -299,6 +299,60 @@ fn test_cli_records_checksums_by_default() {
         assert_eq!(report.run.checksum_mode, expected);
         assert_eq!(input.sha256.is_some(), expected.includes_inputs());
         assert_eq!(output.sha256.is_some(), expected.includes_outputs());
+    }
+}
+
+#[test]
+fn test_cli_checksum_algorithm() {
+    // Algorithm from the environment, from the command line, and the result.
+    for (env_algorithm, option, expected) in [
+        (None, Some("sha256"), ChecksumAlgorithm::Sha256),
+        (None, Some("blake3"), ChecksumAlgorithm::Blake3),
+        (Some("blake3"), None, ChecksumAlgorithm::Blake3),
+        (Some("blake3"), Some("sha256"), ChecksumAlgorithm::Sha256),
+    ] {
+        let tmp = utils::create_tmp_dir().unwrap();
+        let out = tmp.path().join("ids");
+        let mut cmd = utils::segul(tmp.path());
+        cmd.env_remove(ENV_CHECKSUM_ALGORITHM);
+        if let Some(algorithm) = env_algorithm {
+            cmd.env(ENV_CHECKSUM_ALGORITHM, algorithm);
+        }
+        if let Some(algorithm) = option {
+            cmd.args(["--checksum-algorithm", algorithm]);
+        }
+        cmd.args(["--checksum", "all", "sequence", "id", "-i"])
+            .arg(fixture_dir("simple.fas"))
+            .arg("-o")
+            .arg(&out)
+            .assert()
+            .success();
+
+        let report_path = out.join("report.json");
+        let report = RunReport::from_path(&report_path).unwrap();
+        assert_eq!(report.run.checksum_algorithm(), Some(expected));
+        let input = &report.inputs.primary[0];
+        let output = &report.outputs.files[0];
+        let is_blake3 = expected == ChecksumAlgorithm::Blake3;
+        for (sha256, blake3) in [
+            (&input.sha256, &input.blake3),
+            (&output.sha256, &output.blake3),
+        ] {
+            assert_eq!(sha256.is_some(), !is_blake3);
+            assert_eq!(blake3.is_some(), is_blake3);
+        }
+
+        let verify = || {
+            let mut cmd = utils::segul(tmp.path());
+            cmd.args(["report", "verify"]).arg(&report_path);
+            cmd.assert()
+        };
+        verify().success();
+        let file = out.join(&output.path);
+        let mut content = fs::read(&file).unwrap();
+        content[0] ^= 1;
+        fs::write(&file, content).unwrap();
+        verify().failure();
     }
 }
 

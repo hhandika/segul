@@ -40,7 +40,7 @@ impl<'a> AlignmentConversion<'a> {
         }
     }
 
-    /// Attach frontend provenance and SHA-256 checksum settings for `report.json`.
+    /// Attach frontend provenance and checksum settings for `report.json`.
     pub fn with_report_context(mut self, context: ReportContext) -> Self {
         self.report_context = context;
         self

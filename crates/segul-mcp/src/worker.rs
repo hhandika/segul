@@ -29,8 +29,8 @@ use segul_core::plot::tree::plot_tree_distance;
 use segul_core::report::rerun::{RerunOptions, execute_task, rerun_workflow};
 use segul_core::report::workflow::WorkflowRecipe;
 use segul_core::report::{
-    ChecksumMode, FrontendInfo, ReportContext, RunReport, SourceMode, TaskKind, TaskParameters,
-    report_path,
+    ChecksumAlgorithm, ChecksumMode, FrontendInfo, ReportContext, RunReport, SourceMode, TaskKind,
+    TaskParameters, report_path,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -49,6 +49,8 @@ pub enum WorkerJob {
         auxiliary: Vec<(String, PathBuf)>,
         output_dir: PathBuf,
         checksum_mode: ChecksumMode,
+        #[serde(default)]
+        checksum_algorithm: ChecksumAlgorithm,
         frontend_version: String,
         #[serde(default)]
         log_path: Option<PathBuf>,
@@ -58,6 +60,8 @@ pub enum WorkerJob {
         input_base: Option<PathBuf>,
         output_dir: PathBuf,
         checksum_mode: ChecksumMode,
+        #[serde(default)]
+        checksum_algorithm: ChecksumAlgorithm,
         frontend_version: String,
         #[serde(default)]
         log_path: Option<PathBuf>,
@@ -216,6 +220,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             auxiliary,
             output_dir,
             checksum_mode,
+            checksum_algorithm,
             frontend_version,
             ..
         } => {
@@ -226,6 +231,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             let ctx = ReportContext {
                 frontend: FrontendInfo::mcp(frontend_version),
                 checksum_mode,
+                checksum_algorithm,
                 source_mode: SourceMode::Files,
                 input_dir: None,
                 history: None,
@@ -243,6 +249,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             input_base,
             output_dir,
             checksum_mode,
+            checksum_algorithm,
             frontend_version,
             ..
         } => {
@@ -257,6 +264,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
                 output_dir: Some(output_dir.clone()),
                 verify_inputs: false,
                 checksum_mode: Some(checksum_mode),
+                checksum_algorithm: Some(checksum_algorithm),
                 frontend: FrontendInfo::mcp(frontend_version),
                 ..Default::default()
             };

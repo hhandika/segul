@@ -13,6 +13,7 @@ New Features:
 - Locus length statistics of each taxon in alignment summaries.
 - Contig, tree, and cohort read reports in the summary viewer.
 - Reports for every task, with checksums, reruns, and ready-to-use Methods text.
+- BLAKE3 checksums in reports, as an alternative to SHA-256.
 - Batch runs.
 - History of past runs, which can be turned off.
 - Estimate run times from past runs in the library.
@@ -84,9 +85,10 @@ Breaking Changes:
 - `Rgb` is hex text in JSON. The old form can still be read.
 - `margin_mm` of `CompositionLayout` and `PageStyle` is now a `PageMargins`.
 - Remove `PlotRenderer`, `PlotBackend`, the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`.
-- `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, `TaxonReport`, `TaxonRecords`, `ReportContext`, `RerunOptions`, `CladeLabelStyle`, `TreeScene`, `CladePlacement`, and `TreeFigureStyle` have new fields.
+- `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, `TaxonReport`, `TaxonRecords`, `ReportContext`, `RerunOptions`, `FileRecord`, `AuxFileRecord`, `OutputFileRecord`, `EditedSource`, `HistoryRecord`, `TimeQuery`, `CladeLabelStyle`, `TreeScene`, `CladePlacement`, and `TreeFigureStyle` have new fields.
 - `PageItem`, `CladeMarkKind`, `PageSize`, `TaskKind`, and `TaskParameters` have new variants.
 - `AlignTrimParams`, `AlignTrimCriterion`, `TrimEntry`, and `TrimStats` have changed fields or variants.
+- `sha256_files` is now `hash_files`, `discover_parent_reports` takes `Checksum` values, and `ChecksumMode::algorithm_name` is removed.
 
 Bug Fixes:
 

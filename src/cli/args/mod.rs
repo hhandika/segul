@@ -13,10 +13,10 @@ use genomics::MafSubcommand;
 use genomics::SeqReadSubcommand;
 use segul_core::color::{Colormap, CvdKind, Palette};
 use segul_core::plot::spec::{DEFAULT_DPI, PlotFormat};
-use segul_core::report::ChecksumMode;
 use segul_core::report::batch::SampleLayout;
 use segul_core::report::methods::MethodsFormat;
 use segul_core::report::verify::VerifyScope;
+use segul_core::report::{ChecksumAlgorithm, ChecksumMode};
 
 use super::args::sequence::SequenceSubcommand;
 use super::args::tree::TreeSubcommand;
@@ -51,12 +51,21 @@ pub(crate) struct Cli {
     #[arg(
         long = "checksum",
         value_name = "MODE",
-        help = "Compute SHA-256 checksums for recorded files [default: all] [env: SEGUL_CHECKSUM]",
+        help = "Files to record checksums of [default: all] [env: SEGUL_CHECKSUM]",
         value_parser = builder::PossibleValuesParser::new(["none", "outputs", "inputs", "all"])
             .map(|x| x.parse::<ChecksumMode>().expect("Invalid checksum mode")),
         global = true
     )]
     pub(crate) checksum: Option<ChecksumMode>,
+    #[arg(
+        long = "checksum-algorithm",
+        value_name = "ALGORITHM",
+        help = "Checksum algorithm [default: sha256] [env: SEGUL_CHECKSUM_ALGORITHM]",
+        value_parser = builder::PossibleValuesParser::new(["sha256", "blake3"])
+            .map(|x| x.parse::<ChecksumAlgorithm>().expect("Invalid checksum algorithm")),
+        global = true
+    )]
+    pub(crate) checksum_algorithm: Option<ChecksumAlgorithm>,
     #[arg(
         long = "no-history",
         help = "Do not record this run in the history [env: SEGUL_HISTORY=off]",
@@ -170,7 +179,7 @@ pub(crate) struct RunArgs {
 
 #[derive(Subcommand)]
 pub(crate) enum ReportSubcommand {
-    #[command(about = "Verify SHA-256 checksums and file sizes recorded in report.json")]
+    #[command(about = "Verify checksums and file sizes recorded in report.json")]
     Verify(ReportVerifyArgs),
     #[command(about = "Generate a publication-ready Methods section from reports or workflows")]
     Methods(ReportMethodsArgs),

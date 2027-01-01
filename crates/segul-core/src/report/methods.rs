@@ -117,7 +117,7 @@ pub fn render_methods(reports: &[RunReport], format: MethodsFormat) -> String {
             let _ = writeln!(out, "\n### Reproducibility Parameters\n");
             let _ = writeln!(
                 out,
-                "| Step | Task | Parameters | Inputs | Outputs | SHA-256 |"
+                "| Step | Task | Parameters | Inputs | Outputs | Checksums |"
             );
             let _ = writeln!(out, "| --- | --- | --- | --- | --- | --- |");
             for (idx, report) in reports.iter().enumerate() {
@@ -129,7 +129,7 @@ pub fn render_methods(reports: &[RunReport], format: MethodsFormat) -> String {
                     summarize_params(report),
                     report.inputs.primary.len(),
                     report.outputs.files.len(),
-                    report.run.checksum_mode
+                    report.run.checksum_label()
                 );
             }
         }
@@ -160,7 +160,7 @@ pub fn render_methods(reports: &[RunReport], format: MethodsFormat) -> String {
                     summarize_params(report),
                     report.inputs.primary.len(),
                     report.outputs.files.len(),
-                    report.run.checksum_mode
+                    report.run.checksum_label()
                 );
             }
         }
@@ -207,11 +207,11 @@ fn describe_report_step(report: &RunReport) -> String {
         return describe_download(report, &params);
     }
     format!(
-        "Processed {} primary input file(s) producing {} output file(s) ({}; checksum mode: {}).",
+        "Processed {} primary input file(s) producing {} output file(s) ({}; checksums: {}).",
         report.inputs.primary.len(),
         report.outputs.files.len(),
         param_summary,
-        report.run.checksum_mode
+        report.run.checksum_label()
     )
 }
 
@@ -220,7 +220,7 @@ fn describe_download(report: &RunReport, params: &DownloadParams) -> String {
     let outputs = &report.outputs.files;
     let files = outputs.iter().filter(|f| f.role != "sources").count();
     let mut text = format!(
-        "Downloaded {} record(s) as {} file(s) from {} on {} ({}; checksum mode: {}).",
+        "Downloaded {} record(s) as {} file(s) from {} on {} ({}; checksums: {}).",
         params.records.len(),
         files,
         databases(params).join(", "),
@@ -231,7 +231,7 @@ fn describe_download(report: &RunReport, params: &DownloadParams) -> String {
             .next()
             .unwrap_or_default(),
         describe_value_params(report.kind, &report.parameters),
-        report.run.checksum_mode
+        report.run.checksum_label()
     );
     let mut cited: Vec<String> = Vec::new();
     for record in &params.records {

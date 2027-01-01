@@ -622,6 +622,8 @@ pub struct EditedSource {
     /// None when checksums were off.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sha256: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub blake3: Option<String>,
     pub size_bytes: u64,
     /// Whether the edited file took its place.
     pub is_replaced: bool,

@@ -8,7 +8,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use super::RunReport;
-use super::checksum::sha256_file;
+use super::checksum::{Checksum, sha256_file};
 use super::paths::{relative_posix, resolve_portable_path};
 use super::spec::TaskKind;
 
@@ -36,7 +36,7 @@ pub fn discover_parent_reports(
     auxiliary: &[PathBuf],
     output_dir: &Path,
     base_dir: &Path,
-    input_hashes: &HashMap<PathBuf, String>,
+    input_hashes: &HashMap<PathBuf, Checksum>,
 ) -> Vec<ParentReportRef> {
     find_parent_reports(
         primary,
@@ -55,7 +55,7 @@ pub(super) fn find_parent_reports(
     auxiliary: &[PathBuf],
     output_dir: &Path,
     base_dir: &Path,
-    input_hashes: &HashMap<PathBuf, String>,
+    input_hashes: &HashMap<PathBuf, Checksum>,
     links_same_folder: bool,
 ) -> Vec<ParentReportRef> {
     let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -116,9 +116,9 @@ pub(super) fn find_parent_reports(
                     let resolved_out = resolve_portable_path(parent_dir, &out_rec.path);
                     let out_key = canonical_or_normalized(&resolved_out);
                     let input = input_map.get(&out_key)?;
-                    // If both have SHA-256 digests, require them to agree.
-                    let hash_ok = match (out_rec.sha256.as_ref(), input_hashes.get(&out_key)) {
-                        (Some(expected), Some(actual)) => expected == actual,
+                    // If both have checksums, require them to agree.
+                    let hash_ok = match (out_rec.checksum(), input_hashes.get(&out_key)) {
+                        (Some(expected), Some(actual)) => expected.is_of(input, actual),
                         // Files edited in place have several reports.
                         _ => !is_same_folder,
                     };
@@ -182,7 +182,7 @@ mod test {
 
     use super::super::{FrontendInfo, ReportContext, RunReportBuilder};
     use super::*;
-    use crate::report::ChecksumMode;
+    use crate::report::{ChecksumAlgorithm, ChecksumMode};
 
     /// Write two files to `dir` with a report that lists them as outputs.
     fn write_parent(dir: &Path) -> Vec<PathBuf> {
@@ -202,7 +202,7 @@ mod test {
         primary: &[PathBuf],
         auxiliary: &[PathBuf],
         base_dir: &Path,
-        hashes: &HashMap<PathBuf, String>,
+        hashes: &HashMap<PathBuf, Checksum>,
     ) -> Vec<ParentReportRef> {
         let output_dir = base_dir.join("next");
         discover_parent_reports(primary, auxiliary, &output_dir, base_dir, hashes)
@@ -226,11 +226,36 @@ mod test {
     fn test_skip_inputs_changed_since_parent() {
         let dir = TempDir::new().unwrap();
         let files = write_parent(dir.path());
-        let hashes = HashMap::from([(canonical_or_normalized(&files[0]), String::from("other"))]);
+        let hashes = HashMap::from([(
+            canonical_or_normalized(&files[0]),
+            Checksum {
+                algorithm: ChecksumAlgorithm::Sha256,
+                digest: String::from("other"),
+            },
+        )]);
 
         let parents = discover(&files, &[], dir.path(), &hashes);
         assert_eq!(parents[0].matched_files, ["b.fas"]);
         assert!(discover(&files[..1], &[], dir.path(), &hashes).is_empty());
+    }
+
+    #[test]
+    fn test_match_inputs_with_other_algorithm() {
+        let dir = TempDir::new().unwrap();
+        let files = write_parent(dir.path());
+        // Same size, so only the checksum tells it apart.
+        fs::write(&files[0], ">t1\nTTTT\n").unwrap();
+        for algorithm in [ChecksumAlgorithm::Sha256, ChecksumAlgorithm::Blake3] {
+            let hashes: HashMap<PathBuf, Checksum> = files
+                .iter()
+                .map(|file| {
+                    let checksum = Checksum::of_file(file, algorithm).unwrap();
+                    (canonical_or_normalized(file), checksum)
+                })
+                .collect();
+            let parents = discover(&files, &[], dir.path(), &hashes);
+            assert_eq!(parents[0].matched_files, ["b.fas"]);
+        }
     }
 
     #[test]
