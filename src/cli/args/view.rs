@@ -56,7 +56,7 @@ pub(crate) enum ViewSubcommand {
         and k colors lines of moved tips.\n\n\
         IQ-TREE concordance trees:\n  \
         segul view tree -i concord.cf.tree.nex --support-from label\n\n\
-        Ctrl+K Y picks where support is read from: node labels or a value key."
+        Ctrl+K Y selects where support is read from: node labels or a value key."
     )]
     // Boxed: the tree options are much larger than the others.
     Tree(Box<ViewTreeArgs>),

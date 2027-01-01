@@ -304,7 +304,8 @@ impl App<'_> {
             return;
         }
         let site = plan.kept_before(self.site);
-        match self.view.apply_trim(plan) {
+        let options = panel.settings.options();
+        match self.view.apply_trim_with(plan, &options) {
             Ok(removed) => {
                 self.overlay = Overlay::None;
                 self.site = site;

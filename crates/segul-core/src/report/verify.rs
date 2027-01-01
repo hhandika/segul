@@ -216,6 +216,19 @@ pub fn verify_report(
         Vec::new()
     };
 
+    // Files edited in place differ from the original on purpose.
+    let (mut inputs, mut auxiliary) = (inputs, auxiliary);
+    if report.parameters["source"]["is_replaced"] == true {
+        for file in inputs.iter_mut().chain(&mut auxiliary) {
+            if matches!(
+                file.status,
+                FileVerifyStatus::Mismatch { .. } | FileVerifyStatus::SizeMismatch { .. }
+            ) {
+                file.status = FileVerifyStatus::Unchecked;
+            }
+        }
+    }
+
     let mut checked = 0usize;
     let mut ok = 0usize;
     let mut mismatched = 0usize;

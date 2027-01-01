@@ -12,6 +12,7 @@ use crossterm::clipboard::CopyToClipboard;
 use crossterm::event::{self, DisableMouseCapture, EnableMouseCapture, Event, KeyEventKind};
 use crossterm::execute;
 use segul_core::color::residue::ResidueScheme;
+use segul_core::report::ReportContext;
 
 use crate::{
     cli::{AlignSeqInput, InputCli, args::view::ViewAlignArgs, collect_paths},
@@ -37,7 +38,7 @@ impl<'a> AlignViewParser<'a> {
         }
     }
 
-    pub(in crate::cli) fn view(&mut self) {
+    pub(in crate::cli) fn view(&mut self, ctx: &ReportContext) {
         let input_fmt = self.parse_input_fmt(&self.args.input_fmt);
         let datatype = self.parse_datatype(&self.args.datatype);
         let dir = &self.args.io.dir;
@@ -68,6 +69,7 @@ impl<'a> AlignViewParser<'a> {
             &self.args.table,
             self.args.reading_frame - 1,
         );
+        app.report_context = ctx.clone();
         run(&mut app, theme, scheme).expect("Failed running the alignment viewer");
     }
 }

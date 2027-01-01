@@ -1242,7 +1242,7 @@ const HELP: &[(&str, &str, &str)] = &[
     (
         "Ctrl+PgUp / PgDn, Ctrl+P",
         "Ctrl+fn+↑ / ↓, Ctrl+P",
-        "Previous / next / pick file",
+        "Previous / next / select file",
     ),
     ("Mouse", "Mouse", "Wheel rows · Shift sites · Ctrl zoom"),
     ("Ctrl+K E", "Ctrl+K E", "Edit mode"),

@@ -13,6 +13,7 @@ mod colors;
 pub mod export;
 pub mod render;
 pub mod settings;
+mod standalone;
 pub mod style;
 pub mod tanglegram;
 pub mod tree;

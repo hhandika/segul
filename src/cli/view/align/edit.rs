@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
+use segul_core::report::edit::SavedEdits;
 
 use crate::cli::view::count;
 use crate::helper::types::{OutputFmt, PartitionFmt};
@@ -227,10 +228,14 @@ impl App<'_> {
     }
 
     fn save(&mut self) {
-        match self.view.save(self.source_partitions.as_ref()) {
-            Ok(track) => {
+        let saved = self
+            .view
+            .save_with_report(self.source_partitions.as_ref(), &self.report_context);
+        match saved {
+            Ok((track, saved)) => {
                 self.source_partitions = track;
-                self.after_edit(format!("Saved {}", self.path().display()));
+                let message = format!("Saved {}", self.path().display());
+                self.after_edit(with_report_note(message, &saved));
             }
             Err(e) => {
                 self.message = Some(e.to_string());
@@ -267,8 +272,11 @@ impl App<'_> {
             _ => PartitionFmt::Raxml,
         };
         let partitions = self.source_partitions.as_ref().map(|t| (t, &part_fmt));
-        self.message = Some(match self.view.save_as(&path, &output_fmt, partitions) {
-            Ok(()) => format!("Saved to {}", path.display()),
+        let saved =
+            self.view
+                .save_as_with_report(&path, &output_fmt, partitions, &self.report_context);
+        self.message = Some(match saved {
+            Ok(saved) => with_report_note(format!("Saved to {}", path.display()), &saved),
             Err(e) => e.to_string(),
         });
     }
@@ -292,6 +300,14 @@ impl App<'_> {
         self.selected.clear();
         self.site_mark = None;
         self.set_cursor(self.row, self.site);
+    }
+}
+
+/// `message` of a save, which also says when its report was not written.
+pub(super) fn with_report_note(message: String, saved: &SavedEdits) -> String {
+    match saved.report {
+        Ok(_) => message,
+        Err(_) => format!("{message} · report not written"),
     }
 }
 
@@ -412,11 +428,13 @@ mod test {
         let copy = dir.path().join("edit-edited.fas");
         assert_eq!(fs::read_to_string(&copy).unwrap().lines().count(), 6);
         assert!(dir.path().join("edit-edited_partition.txt").exists());
+        assert!(dir.path().join("edit-edited_report.json").exists());
 
         app.handle_key(ctrl('s'));
         app.handle_key(key(KeyCode::Char('y')));
         assert!(!app.view.is_edited());
         assert_eq!(fs::read_to_string(&files[0]).unwrap().lines().count(), 6);
+        assert!(dir.path().join("edit_report.json").exists());
         app.handle_key(ctrl('q'));
         assert!(app.should_quit);
     }

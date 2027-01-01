@@ -281,6 +281,8 @@ pub fn sanitize_report_stats(
         ReportStatistics::Concat(r) => serde_json::to_value(&r)?,
         ReportStatistics::Filter(r) => serde_json::to_value(&r)?,
         ReportStatistics::Trim(r) => sanitize_trim(&r, scope, vault),
+        ReportStatistics::AlignEdit(r) => serde_json::to_value(&r)?,
+        ReportStatistics::TreeEdit(r) => serde_json::to_value(&r)?,
         ReportStatistics::TreeInfer(r) => sanitize_tree_infer(&r, scope, vault),
         ReportStatistics::TreeSummary(r) => sanitize_tree_summary(&r, scope, vault),
         ReportStatistics::TreeDistance(r) => serde_json::to_value(&r)?,

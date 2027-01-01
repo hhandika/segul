@@ -43,6 +43,7 @@ use crate::stats::sequence::SiteTally;
 
 mod codon;
 mod edit;
+mod report;
 
 pub use codon::{CodonFrame, CodonTile, NO_CODON, NO_PHASE, StopSummary};
 

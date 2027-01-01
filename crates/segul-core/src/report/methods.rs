@@ -8,7 +8,9 @@ use std::str::FromStr;
 use anyhow::Result;
 
 use super::RunReport;
-use super::spec::{AlignTrimCriterion, AlignTrimParams, TaskParameters};
+use super::spec::{
+    AlignEditParams, AlignTrimCriterion, AlignTrimParams, TaskParameters, TreeEditParams,
+};
 use super::workflow::{WorkflowRecipe, collect_chain_with_paths};
 
 /// Output format for generated Methods text.
@@ -253,6 +255,65 @@ fn describe_trimming(params: &AlignTrimParams) -> String {
     format!("kept={}", parts.join("; "))
 }
 
+// What was changed by hand in an alignment.
+fn describe_align_edit(params: &AlignEditParams) -> String {
+    let kept: usize = params
+        .kept_sites
+        .iter()
+        .map(|&(first, last)| (last + 1).saturating_sub(first))
+        .sum();
+    let taxa = params.taxa.as_deref().unwrap_or_default();
+    let renamed = taxa.iter().filter(|t| t.new_name.is_some()).count();
+    let removed = match params.taxa {
+        Some(_) => params.source_taxa.saturating_sub(taxa.len()),
+        None => 0,
+    };
+    let trimming: Vec<String> = params
+        .trimming
+        .iter()
+        .map(|t| {
+            let trimming = AlignTrimParams {
+                input_format: params.input_format.clone(),
+                datatype: params.datatype.clone(),
+                output_format: params.output_format.clone(),
+                criteria: t.criteria.clone(),
+                codon: t.codon,
+                ends_only: t.ends_only,
+                min_block: t.min_block,
+                save_removed: false,
+            };
+            describe_trimming(&trimming)
+        })
+        .collect();
+    let mut text = format!(
+        "in={}, out={}, taxa_removed={removed}, taxa_renamed={renamed}, taxa_moved={}, \
+        sites_removed={}",
+        params.input_format,
+        params.output_format,
+        !taxa.is_sorted_by_key(|t| t.row),
+        params.source_sites.saturating_sub(kept),
+    );
+    for trimming in trimming {
+        let _ = write!(text, ", {trimming}");
+    }
+    text
+}
+
+// What was changed by hand in a tree.
+fn describe_tree_edit(params: &TreeEditParams) -> String {
+    let mut text = format!(
+        "out={}, tree={}, rooting={}, tips_renamed={}",
+        params.output_format,
+        params.tree_index + 1,
+        params.view["rooting"]["kind"].as_str().unwrap_or("file"),
+        params.tip_names.len()
+    );
+    if let Some(cutoff) = params.view["collapse"]["cutoff"].as_f64() {
+        let _ = write!(text, ", collapsed_below={cutoff}");
+    }
+    text
+}
+
 fn percent(share: f64) -> f64 {
     (share * 1e4).round() / 100.0
 }
@@ -293,6 +354,8 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
             p.datatype,
             describe_trimming(&p)
         ),
+        TaskParameters::AlignEdit(p) => describe_align_edit(&p),
+        TaskParameters::TreeEdit(p) => describe_tree_edit(&p),
         TaskParameters::AlignUnalign(p) => format!(
             "in={}, out={}, datatype={}",
             p.input_format, p.output_format, p.datatype

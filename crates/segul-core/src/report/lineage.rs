@@ -38,6 +38,26 @@ pub fn discover_parent_reports(
     base_dir: &Path,
     input_hashes: &HashMap<PathBuf, String>,
 ) -> Vec<ParentReportRef> {
+    find_parent_reports(
+        primary,
+        auxiliary,
+        output_dir,
+        base_dir,
+        input_hashes,
+        false,
+    )
+}
+
+/// Like [`discover_parent_reports`]. With `links_same_folder`, reports in
+/// `output_dir` are linked too when checksums agree.
+pub(super) fn find_parent_reports(
+    primary: &[PathBuf],
+    auxiliary: &[PathBuf],
+    output_dir: &Path,
+    base_dir: &Path,
+    input_hashes: &HashMap<PathBuf, String>,
+    links_same_folder: bool,
+) -> Vec<ParentReportRef> {
     let mut dirs: BTreeSet<PathBuf> = BTreeSet::new();
     for path in primary.iter().chain(auxiliary.iter()) {
         if let Some(parent) = path.parent() {
@@ -77,7 +97,8 @@ pub fn discover_parent_reports(
                 continue;
             }
             // Do not self-link to a report inside the current output directory.
-            if canon.parent() == Some(canonical_out.as_path()) {
+            let is_same_folder = canon.parent() == Some(canonical_out.as_path());
+            if is_same_folder && !links_same_folder {
                 continue;
             }
             let Ok(parent_report) = RunReport::from_path(&candidate) else {
@@ -98,7 +119,8 @@ pub fn discover_parent_reports(
                     // If both have SHA-256 digests, require them to agree.
                     let hash_ok = match (out_rec.sha256.as_ref(), input_hashes.get(&out_key)) {
                         (Some(expected), Some(actual)) => expected == actual,
-                        _ => true,
+                        // Files edited in place have several reports.
+                        _ => !is_same_folder,
                     };
                     hash_ok.then(|| relative_posix(input, base_dir))
                 })

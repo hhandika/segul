@@ -27,6 +27,8 @@ pub enum TaskKind {
     AlignSplit,
     #[serde(rename = "align.trim")]
     AlignTrim,
+    #[serde(rename = "align.edit")]
+    AlignEdit,
     #[serde(rename = "align.unalign")]
     AlignUnalign,
     #[serde(rename = "partition.convert")]
@@ -63,6 +65,8 @@ pub enum TaskKind {
     TreeConvert,
     #[serde(rename = "tree.distance")]
     TreeDistance,
+    #[serde(rename = "tree.edit")]
+    TreeEdit,
     #[serde(rename = "tree.infer")]
     TreeInfer,
     #[serde(rename = "tree.rename")]
@@ -82,6 +86,7 @@ impl TaskKind {
             Self::AlignFilter => "align.filter",
             Self::AlignSplit => "align.split",
             Self::AlignTrim => "align.trim",
+            Self::AlignEdit => "align.edit",
             Self::AlignUnalign => "align.unalign",
             Self::PartitionConvert => "partition.convert",
             Self::ContigSummary => "contig.summary",
@@ -100,6 +105,7 @@ impl TaskKind {
             Self::TreeCollapse => "tree.collapse",
             Self::TreeConvert => "tree.convert",
             Self::TreeDistance => "tree.distance",
+            Self::TreeEdit => "tree.edit",
             Self::TreeInfer => "tree.infer",
             Self::TreeRename => "tree.rename",
             Self::TreeSummary => "tree.summary",
@@ -116,6 +122,7 @@ impl TaskKind {
             Self::AlignFilter => "Alignment filtering",
             Self::AlignSplit => "Alignment splitting",
             Self::AlignTrim => "Alignment trimming",
+            Self::AlignEdit => "Alignment editing",
             Self::AlignUnalign => "Alignment unalignment",
             Self::PartitionConvert => "Partition conversion",
             Self::ContigSummary => "Contig summary",
@@ -134,10 +141,16 @@ impl TaskKind {
             Self::TreeCollapse => "Tree branch collapsing",
             Self::TreeConvert => "Tree format conversion",
             Self::TreeDistance => "Tree distance",
+            Self::TreeEdit => "Tree editing",
             Self::TreeInfer => "Tree inference",
             Self::TreeRename => "Tree tip renaming",
             Self::TreeSummary => "Tree summary",
         }
+    }
+
+    /// Whether this task repeats edits made in a viewer, which fit one file.
+    pub fn is_edit(self) -> bool {
+        matches!(self, Self::AlignEdit | Self::TreeEdit)
     }
 
     /// Whether this task has an interactive chart/table viewer in CLI/SEGUI.
@@ -167,6 +180,7 @@ impl FromStr for TaskKind {
             "align.filter" => Ok(Self::AlignFilter),
             "align.split" => Ok(Self::AlignSplit),
             "align.trim" => Ok(Self::AlignTrim),
+            "align.edit" => Ok(Self::AlignEdit),
             "align.unalign" => Ok(Self::AlignUnalign),
             "partition.convert" => Ok(Self::PartitionConvert),
             "contig.summary" => Ok(Self::ContigSummary),
@@ -185,6 +199,7 @@ impl FromStr for TaskKind {
             "tree.collapse" => Ok(Self::TreeCollapse),
             "tree.convert" => Ok(Self::TreeConvert),
             "tree.distance" => Ok(Self::TreeDistance),
+            "tree.edit" => Ok(Self::TreeEdit),
             "tree.infer" => Ok(Self::TreeInfer),
             "tree.rename" => Ok(Self::TreeRename),
             "tree.summary" => Ok(Self::TreeSummary),
@@ -193,7 +208,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 28 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all 30 SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),
@@ -203,6 +218,7 @@ pub enum TaskParameters {
     AlignFilter(AlignFilterParams),
     AlignSplit(AlignSplitParams),
     AlignTrim(AlignTrimParams),
+    AlignEdit(AlignEditParams),
     AlignUnalign(AlignUnalignParams),
     PartitionConvert(PartitionConvertParams),
     ContigSummary(ContigSummaryParams),
@@ -221,6 +237,7 @@ pub enum TaskParameters {
     TreeCollapse(TreeCollapseParams),
     TreeConvert(TreeConvertParams),
     TreeDistance(TreeDistanceParams),
+    TreeEdit(Box<TreeEditParams>),
     TreeInfer(TreeInferParams),
     TreeRename(TreeRenameParams),
     TreeSummary(TreeSummaryParams),
@@ -238,6 +255,7 @@ impl TaskParameters {
             TaskKind::AlignFilter => Self::AlignFilter(serde_json::from_value(v)?),
             TaskKind::AlignSplit => Self::AlignSplit(serde_json::from_value(v)?),
             TaskKind::AlignTrim => Self::AlignTrim(serde_json::from_value(v)?),
+            TaskKind::AlignEdit => Self::AlignEdit(serde_json::from_value(v)?),
             TaskKind::AlignUnalign => Self::AlignUnalign(serde_json::from_value(v)?),
             TaskKind::PartitionConvert => Self::PartitionConvert(serde_json::from_value(v)?),
             TaskKind::ContigSummary => Self::ContigSummary(serde_json::from_value(v)?),
@@ -256,6 +274,7 @@ impl TaskParameters {
             TaskKind::TreeCollapse => Self::TreeCollapse(serde_json::from_value(v)?),
             TaskKind::TreeConvert => Self::TreeConvert(serde_json::from_value(v)?),
             TaskKind::TreeDistance => Self::TreeDistance(serde_json::from_value(v)?),
+            TaskKind::TreeEdit => Self::TreeEdit(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeRename => Self::TreeRename(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
@@ -273,6 +292,7 @@ impl TaskParameters {
             Self::AlignFilter(p) => serde_json::to_value(p),
             Self::AlignSplit(p) => serde_json::to_value(p),
             Self::AlignTrim(p) => serde_json::to_value(p),
+            Self::AlignEdit(p) => serde_json::to_value(p),
             Self::AlignUnalign(p) => serde_json::to_value(p),
             Self::PartitionConvert(p) => serde_json::to_value(p),
             Self::ContigSummary(p) => serde_json::to_value(p),
@@ -291,6 +311,7 @@ impl TaskParameters {
             Self::TreeCollapse(p) => serde_json::to_value(p),
             Self::TreeConvert(p) => serde_json::to_value(p),
             Self::TreeDistance(p) => serde_json::to_value(p),
+            Self::TreeEdit(p) => serde_json::to_value(p),
             Self::TreeInfer(p) => serde_json::to_value(p),
             Self::TreeRename(p) => serde_json::to_value(p),
             Self::TreeSummary(p) => serde_json::to_value(p),
@@ -310,7 +331,19 @@ pub struct FigureComposeParams {
     /// Primary inputs each source reads, by source id.
     #[serde(default)]
     pub sources: BTreeMap<String, FigureSourceInputs>,
+    /// Set for a tree or chart exported alone, without a page around it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub standalone: Option<StandaloneFigure>,
     pub figure: FigureRecipe,
+}
+
+/// A figure of the first source alone. The recipe holds its theme,
+/// background, and format.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Serialize, Deserialize)]
+pub struct StandaloneFigure {
+    /// Width in millimeters; none sizes it to the content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width_mm: Option<f64>,
 }
 
 /// Primary inputs of one figure source, by index.
@@ -514,6 +547,94 @@ where
         OneOrMany::One(criterion) => vec![criterion],
         OneOrMany::Many(criteria) => criteria,
     })
+}
+
+/// The file edits were made to. They only fit that file.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditedSource {
+    /// None when checksums were off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sha256: Option<String>,
+    pub size_bytes: u64,
+    /// Whether the edited file took its place.
+    pub is_replaced: bool,
+}
+
+/// An alignment after edits, as the rows and sites kept from its file.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AlignEditParams {
+    pub source: EditedSource,
+    pub input_format: String,
+    pub datatype: String,
+    pub output_format: String,
+    pub file_name: String,
+    /// Format of the partitions written, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub partition_format: Option<String>,
+    /// Partitions of the file before the edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub partitions: Vec<EditPartition>,
+    pub source_taxa: usize,
+    pub source_sites: usize,
+    /// Rows kept, from the top. None when every row stayed as it was.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub taxa: Option<Vec<EditedTaxon>>,
+    /// First and last of each run of sites kept, counted from 1.
+    pub kept_sites: Vec<(usize, usize)>,
+    /// Trimming used for some of the edits.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trimming: Vec<EditTrimming>,
+}
+
+/// A row kept from the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditedTaxon {
+    /// Place in the file, counted from 1.
+    pub row: usize,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_name: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EditPartition {
+    pub name: String,
+    /// First site, last site, and step of each range, counted from 1.
+    pub ranges: Vec<(usize, usize, usize)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model: Option<String>,
+}
+
+/// Settings of a trimming applied while editing.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct EditTrimming {
+    pub criteria: Vec<AlignTrimCriterion>,
+    #[serde(default)]
+    pub codon: bool,
+    #[serde(default)]
+    pub ends_only: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_block: Option<usize>,
+}
+
+/// A tree after edits.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TreeEditParams {
+    pub source: EditedSource,
+    pub output_format: String,
+    pub file_name: String,
+    #[serde(default)]
+    pub gzip: bool,
+    /// Place of the edited tree in the file, counted from 0.
+    pub tree_index: usize,
+    /// Writes the other trees of the file too.
+    pub all_trees: bool,
+    /// Root, clade order, and collapsed branches, as a tree view records
+    /// them.
+    pub view: Value,
+    /// New tip names by the name in the file.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub tip_names: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

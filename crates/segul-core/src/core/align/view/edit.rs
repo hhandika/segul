@@ -12,9 +12,10 @@ use anyhow::{Context, bail};
 use rayon::prelude::*;
 
 use super::{AlignmentView, PartitionTrack, Store};
-use crate::core::align::trim::{SiteRecord, TrimPlan};
+use crate::core::align::trim::{SiteRecord, TrimOptions, TrimPlan};
 use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
 use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, PartitionFmt};
+use crate::report::spec::EditTrimming;
 use crate::writer::partition::PartWriter;
 use crate::writer::sequences::{RowSource, write_rows};
 
@@ -31,6 +32,8 @@ pub(super) struct Layout {
     runs: Vec<(usize, usize)>,
     // First edited site of each run.
     starts: Vec<usize>,
+    // Trimming that removed some of the sites.
+    trimming: Vec<EditTrimming>,
 }
 
 impl Layout {
@@ -46,6 +49,7 @@ impl Layout {
             names,
             starts: starts_of(&runs),
             runs,
+            trimming: Vec::new(),
         }
     }
 
@@ -135,7 +139,38 @@ impl Layout {
             names: self.names.clone(),
             starts: starts_of(&runs),
             runs,
+            trimming: self.trimming.clone(),
         }
+    }
+
+    /// A layout with `runs` of sites sorted and apart.
+    pub(super) fn from_parts(
+        rows: Vec<usize>,
+        names: Vec<String>,
+        runs: Vec<(usize, usize)>,
+        trimming: Vec<EditTrimming>,
+    ) -> Self {
+        Self {
+            rows,
+            names,
+            starts: starts_of(&runs),
+            runs,
+            trimming,
+        }
+    }
+
+    /// File row of edited `row`.
+    pub(super) fn source_row(&self, row: usize) -> usize {
+        self.rows[row]
+    }
+
+    /// First and last of each run of file sites kept, counted from 1.
+    pub(super) fn kept_sites(&self) -> Vec<(usize, usize)> {
+        self.runs.iter().map(|&(s, e)| (s + 1, e)).collect()
+    }
+
+    pub(super) fn trimming(&self) -> &[EditTrimming] {
+        &self.trimming
     }
 
     fn is_every_site(&self, length: usize) -> bool {
@@ -161,6 +196,11 @@ impl History {
             future: Vec::new(),
             saved,
         }
+    }
+
+    /// Names in the open file.
+    pub(super) fn saved_names(&self) -> &[String] {
+        &self.saved.names
     }
 }
 
@@ -351,6 +391,39 @@ impl AlignmentView {
         self.delete_sites(&ranges)
     }
 
+    /// Like [`Self::apply_trim`] for a plan made with `options`, which are
+    /// named in the report of the saved file.
+    pub fn apply_trim_with(
+        &mut self,
+        plan: &TrimPlan,
+        options: &TrimOptions,
+    ) -> anyhow::Result<usize> {
+        if plan.length != self.length {
+            bail!("The alignment changed since this trimming was planned");
+        }
+        let ranges: Vec<(usize, usize)> = plan.removed.iter().map(|r| (r.start, r.end)).collect();
+        self.delete_trimmed_sites(&ranges, options)
+    }
+
+    /// Like [`Self::delete_sites`] for sites that trimming with `options`
+    /// removes.
+    pub fn delete_trimmed_sites(
+        &mut self,
+        ranges: &[(usize, usize)],
+        options: &TrimOptions,
+    ) -> anyhow::Result<usize> {
+        let count = self.delete_sites(ranges)?;
+        if count > 0 {
+            self.layout.trimming.push(EditTrimming {
+                criteria: options.criteria.clone(),
+                codon: options.codon,
+                ends_only: options.ends_only,
+                min_block: options.min_block,
+            });
+        }
+        Ok(count)
+    }
+
     /// Undoes the last edit. Returns whether there was one.
     pub fn undo(&mut self) -> bool {
         let Some(layout) = self.edits.past.pop() else {
@@ -407,6 +480,16 @@ impl AlignmentView {
         output_fmt: &OutputFmt,
         partitions: Option<(&PartitionTrack, &PartitionFmt)>,
     ) -> anyhow::Result<()> {
+        self.write_copy(path, output_fmt, partitions).map(|_| ())
+    }
+
+    // Saves as [`Self::save_as`] does. Returns the files written.
+    pub(super) fn write_copy(
+        &self,
+        path: &Path,
+        output_fmt: &OutputFmt,
+        partitions: Option<(&PartitionTrack, &PartitionFmt)>,
+    ) -> anyhow::Result<Vec<PathBuf>> {
         if is_same_file(path, &self.path) {
             bail!("Failed to save to {}: it is the open file", path.display());
         }
@@ -432,10 +515,35 @@ impl AlignmentView {
                 renames.push((part_temp, part_path));
             }
         }
+        let mut files = Vec::with_capacity(renames.len());
         for (from, to) in renames {
             fs::rename(&from, &to).with_context(|| format!("Failed to save {}", to.display()))?;
+            files.push(to);
         }
-        Ok(())
+        Ok(files)
+    }
+
+    /// Format [`Self::save`] writes, that of the open file.
+    pub(super) fn own_format(&self) -> anyhow::Result<OutputFmt> {
+        Ok(match self.input_fmt {
+            InputFmt::Fasta => OutputFmt::Fasta,
+            InputFmt::Nexus => OutputFmt::Nexus,
+            InputFmt::Phylip => OutputFmt::Phylip,
+            _ => bail!("Failed to save {}: unknown format", self.path.display()),
+        })
+    }
+
+    /// Format [`Self::save`] writes `track` in, or none when it leaves the
+    /// partitions as they are.
+    pub(super) fn own_partition_format(&self, track: &PartitionTrack) -> Option<PartitionFmt> {
+        self.edited_partitions(track)?;
+        if track.is_embedded {
+            Some(PartitionFmt::Charset)
+        } else if self.layout.is_every_site(self.source_length()) {
+            None
+        } else {
+            infer_partition_fmt(&track.source).ok()
+        }
     }
 
     /// Saves the edits over the open file, in its format, then reopens it.
@@ -447,12 +555,7 @@ impl AlignmentView {
         track: Option<&PartitionTrack>,
     ) -> anyhow::Result<Option<PartitionTrack>> {
         let path = self.path.clone();
-        let output_fmt = match self.input_fmt {
-            InputFmt::Fasta => OutputFmt::Fasta,
-            InputFmt::Nexus => OutputFmt::Nexus,
-            InputFmt::Phylip => OutputFmt::Phylip,
-            _ => bail!("Failed to save {}: unknown format", path.display()),
-        };
+        let output_fmt = self.own_format()?;
         let temp = temp_path(&path);
         self.write_to(&temp, &output_fmt)?;
         let mut renames = vec![(temp, path.clone())];
@@ -507,7 +610,7 @@ impl AlignmentView {
     }
 
     // Applies an edit, keeping the one before it for undo.
-    fn edit(&mut self, layout: Layout) {
+    pub(super) fn edit(&mut self, layout: Layout) {
         let previous = std::mem::replace(&mut self.layout, layout);
         self.edits.past.push(previous);
         if self.edits.past.len() > MAX_UNDO {
@@ -543,7 +646,7 @@ impl AlignmentView {
         }
     }
 
-    fn source_length(&self) -> usize {
+    pub(super) fn source_length(&self) -> usize {
         self.source_lengths.iter().copied().max().unwrap_or(0)
     }
 

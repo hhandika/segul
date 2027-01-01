@@ -34,6 +34,7 @@ New Features:
 - Trimming reports with removed sites and statistics before and after trimming.
 - Preview trimming in the alignment viewer.
 - Reports for figures composed in SEGUI, which can be drawn again and verified.
+- Reports for figures exported and data edited in viewers, which can repeat them.
 - Hex color codes in figure recipes and reports.
 - Quarto examples with editable Typst figures.
 - Reuse the look of a composed figure in the library.

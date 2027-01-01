@@ -4,11 +4,11 @@
 //! changes state, so it can be tested without a terminal.
 
 use std::collections::BTreeSet;
-use std::fs;
 use std::path::{Path, PathBuf};
 
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
 use ratatui::layout::Rect;
+use segul_core::report::ReportContext;
 
 use crate::cli::view::count;
 use crate::core::align::view::{
@@ -16,6 +16,7 @@ use crate::core::align::view::{
 };
 use crate::helper::types::{DataType, GeneticCodes, InputFmt};
 
+use super::edit::with_report_note;
 use super::palette::{ColorMode, Translation};
 use super::trim::{TrimPanel, TrimSettings};
 
@@ -171,6 +172,8 @@ pub(super) struct App<'a> {
     pub(super) mode: Mode,
     /// Site where a range marked for deletion starts.
     pub(super) site_mark: Option<usize>,
+    /// How reports of saved files are written.
+    pub(super) report_context: ReportContext,
     /// Last choices in the trim panel.
     pub(super) trim_settings: TrimSettings,
     pub(super) row: usize,
@@ -244,6 +247,7 @@ impl<'a> App<'a> {
             partitions,
             mode: Mode::View,
             site_mark: None,
+            report_context: ReportContext::default(),
             trim_settings: TrimSettings::default(),
             row: 0,
             site: 0,
@@ -804,9 +808,15 @@ impl<'a> App<'a> {
             self.message = Some(format!("{} already exists", output.display()));
             return;
         }
-        self.message = Some(match fs::write(&output, self.view.fasta(&rows)) {
-            Ok(()) => format!("Saved {} sequence(s) to {}", rows.len(), output.display()),
-            Err(e) => format!("Failed saving {}: {}", output.display(), e),
+        let saved = self
+            .view
+            .save_rows_with_report(&rows, &output, &self.report_context);
+        self.message = Some(match saved {
+            Ok(saved) => with_report_note(
+                format!("Saved {} sequence(s) to {}", rows.len(), output.display()),
+                &saved,
+            ),
+            Err(e) => e.to_string(),
         });
     }
 

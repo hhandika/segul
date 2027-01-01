@@ -42,7 +42,7 @@ pub fn parse_cli() {
     // Viewers take over the screen, and machine-readable report commands emit
     // clean stdout, so skip the banner and log file for them.
     if let MainSubcommand::View(subcommand) = &args.subcommand {
-        commands::match_view_subcommand(subcommand);
+        commands::match_view_subcommand(subcommand, &report_context(&args));
         return;
     }
     #[cfg(feature = "mcp")]
@@ -72,11 +72,7 @@ pub fn parse_cli() {
             ReportSubcommand::Workflow(_) => {}
         }
     }
-    let report_ctx = ReportContext::new(
-        FrontendInfo::cli(clap::crate_version!()),
-        ChecksumMode::resolve(args.checksum),
-    )
-    .with_history(history::active_store(args.no_history));
+    let report_ctx = report_context(&args);
     logger::init_logger(&args.log).expect("Failed setting up a log file.");
     utils::print_welcome_text(clap::crate_version!());
     commands::match_cli_subcommand(&args.subcommand, &report_ctx);
@@ -84,6 +80,14 @@ pub fn parse_cli() {
     let duration = time.elapsed();
     println!();
     utils::print_execution_time(duration);
+}
+
+fn report_context(args: &Cli) -> ReportContext {
+    ReportContext::new(
+        FrontendInfo::cli(clap::crate_version!()),
+        ChecksumMode::resolve(args.checksum),
+    )
+    .with_history(history::active_store(args.no_history))
 }
 
 /// Run time in milliseconds, seconds, or minutes.

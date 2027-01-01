@@ -5,6 +5,7 @@ pub mod compare;
 pub mod convert;
 pub mod density;
 pub mod distance;
+pub mod edit;
 pub mod estimate;
 pub mod figure;
 pub mod overview;

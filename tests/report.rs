@@ -4,12 +4,14 @@ use std::env;
 use std::fs;
 use std::path::PathBuf;
 
+use segul_core::core::align::view::{AlignmentView, PartitionTrack};
 use segul_core::core::figure::export::{FigureExport, read_figure};
+use segul_core::helper::types::{DataType, InputFmt};
 use segul_core::plot::fonts::PlotFonts;
 use segul_core::plot::typst::recipe::RecipeFormat;
 use segul_core::report::checksum::ENV_CHECKSUM_MODE;
 use segul_core::report::verify::VerifyReport;
-use segul_core::report::{ChecksumMode, RunReport};
+use segul_core::report::{ChecksumMode, ReportContext, RunReport};
 
 fn fixture_dir(name: &str) -> PathBuf {
     env::current_dir().unwrap().join("tests/files").join(name)
@@ -362,4 +364,49 @@ fn test_cli_draws_figure_from_report() {
             .success()
             .stdout(predicates::str::contains(expected));
     }
+}
+
+#[test]
+fn test_cli_repeats_edits_with_the_original() {
+    let tmp = utils::create_tmp_dir().unwrap();
+    let path = tmp.path().join("edit.fas");
+    let original = tmp.path().join("original.fas");
+    let partition = tmp.path().join("edit_partition.txt");
+    fs::copy(fixture_dir("edit.fas"), &path).unwrap();
+    fs::copy(fixture_dir("edit.fas"), &original).unwrap();
+    fs::copy(fixture_dir("edit_partition.txt"), &partition).unwrap();
+
+    let mut view = AlignmentView::open(&path, &InputFmt::Auto, &DataType::Ignore).unwrap();
+    let track = PartitionTrack::detect(&path, view.length()).unwrap();
+    view.delete_rows(&[0]).unwrap();
+    view.delete_sites(&[(1, 3)]).unwrap();
+    let context = ReportContext::default();
+    let (_, saved) = view.save_with_report(track.as_ref(), &context).unwrap();
+    let report = saved.report.unwrap().path;
+
+    let run = |out: &str| {
+        let mut cmd = utils::segul(tmp.path());
+        cmd.arg("run").arg(&report).arg("-o").arg(out);
+        cmd
+    };
+    run("first").assert().failure();
+    assert!(!tmp.path().join("first").join("edit.fas").exists());
+    run("second")
+        .arg("--input")
+        .arg(&original)
+        .assert()
+        .success();
+    let out = tmp.path().join("second");
+    for name in ["edit.fas", "edit_partition.txt"] {
+        assert_eq!(
+            fs::read_to_string(out.join(name)).unwrap(),
+            fs::read_to_string(tmp.path().join(name)).unwrap(),
+            "{name}"
+        );
+    }
+    utils::segul(tmp.path())
+        .args(["report", "methods"])
+        .arg(&report)
+        .assert()
+        .success();
 }

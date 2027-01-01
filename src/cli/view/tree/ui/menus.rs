@@ -104,7 +104,7 @@ pub(super) const HELP: &[(&str, &str, &str)] = &[
     (
         "Ctrl+PgUp / PgDn, Ctrl+P",
         "Ctrl+fn+↑ / ↓, Ctrl+P",
-        "Previous / next / pick file",
+        "Previous / next / select file",
     ),
     (
         "Mouse",

@@ -35,6 +35,8 @@ pub enum ReportStatistics {
     Concat(ConcatStats),
     Filter(FilterStats),
     Trim(TrimStats),
+    AlignEdit(AlignEditStats),
+    TreeEdit(TreeEditStats),
     TreeInfer(TreeInferStats),
     TreeSummary(TreeSummaryStats),
     TreeDistance(TreeDistanceStats),
@@ -60,6 +62,8 @@ impl ReportStatistics {
             TaskKind::AlignConcat => Self::Concat(serde_json::from_value(v)?),
             TaskKind::AlignFilter => Self::Filter(serde_json::from_value(v)?),
             TaskKind::AlignTrim => Self::Trim(serde_json::from_value(v)?),
+            TaskKind::AlignEdit => Self::AlignEdit(serde_json::from_value(v)?),
+            TaskKind::TreeEdit => Self::TreeEdit(serde_json::from_value(v)?),
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
             TaskKind::TreeDistance => Self::TreeDistance(serde_json::from_value(v)?),
@@ -87,6 +91,8 @@ impl ReportStatistics {
             Self::Concat(r) => serde_json::to_value(r),
             Self::Filter(r) => serde_json::to_value(r),
             Self::Trim(r) => serde_json::to_value(r),
+            Self::AlignEdit(r) => serde_json::to_value(r),
+            Self::TreeEdit(r) => serde_json::to_value(r),
             Self::TreeInfer(r) => serde_json::to_value(r),
             Self::TreeSummary(r) => serde_json::to_value(r),
             Self::TreeDistance(r) => serde_json::to_value(r),
@@ -114,6 +120,27 @@ pub struct FilterStats {
     pub dropped_loci: usize,
     pub resolved_min_taxa: Option<usize>,
     pub resolved_min_pinf: Option<usize>,
+}
+
+/// What edits changed in an alignment.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AlignEditStats {
+    pub taxa: usize,
+    pub sites: usize,
+    pub taxa_removed: usize,
+    pub taxa_renamed: usize,
+    pub is_reordered: bool,
+    pub sites_removed: usize,
+}
+
+/// What edits changed in a tree.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TreeEditStats {
+    pub tips: usize,
+    pub trees_written: usize,
+    pub tips_renamed: usize,
+    pub is_rerooted: bool,
+    pub branches_collapsed: usize,
 }
 
 /// Trimming result for a single alignment file.

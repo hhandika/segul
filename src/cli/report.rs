@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use segul_core::report::batch::{collect_step_files, discover_samples, rerun_recipe_batch};
+use segul_core::report::edit::OriginalFileNeeded;
 use segul_core::report::methods::render_methods_from_path;
 use segul_core::report::rerun::{RerunOptions, rerun_recipe, rerun_report, workflow_output_dir};
 use segul_core::report::verify::{FileVerifyStatus, verify_report};
@@ -59,10 +60,25 @@ impl<'a> RunCliParser<'a> {
     }
 
     fn run_report(&self, opts: &RerunOptions) -> Result<()> {
-        if self.args.batch.is_some() || !self.args.inputs.is_empty() {
-            bail!("--input and --batch need a workflow file");
+        if self.args.batch.is_some() {
+            bail!("--batch needs a workflow file");
         }
-        let report = rerun_report(&self.args.file, opts)?;
+        let input_file = match self.args.inputs.as_slice() {
+            [] => None,
+            [file] => Some(PathBuf::from(file)),
+            _ => bail!("A report uses one --input"),
+        };
+        let opts = RerunOptions {
+            input_file,
+            ..opts.clone()
+        };
+        let report = rerun_report(&self.args.file, &opts).map_err(|err| {
+            if err.is::<OriginalFileNeeded>() {
+                err.context("The original file was replaced or moved. Select it with --input")
+            } else {
+                err
+            }
+        })?;
         log::info!("{}", "Rerun Complete".yellow());
         log::info!("{:18}: {}", "Task", report.kind);
         log::info!("{:18}: {}", "Output dir", report.outputs.output_dir);

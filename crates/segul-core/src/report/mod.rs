@@ -4,6 +4,7 @@
 pub mod batch;
 pub mod checksum;
 pub mod compat;
+pub mod edit;
 mod format;
 pub mod history;
 pub mod lineage;
@@ -507,6 +508,7 @@ pub struct RunReportBuilder {
     outputs: Vec<(String, PathBuf)>,
     statistics: Option<Value>,
     compute_device: Option<ComputeDeviceInfo>,
+    links_same_folder: bool,
 }
 
 impl RunReportBuilder {
@@ -522,6 +524,7 @@ impl RunReportBuilder {
             outputs: Vec::new(),
             statistics: None,
             compute_device: None,
+            links_same_folder: false,
         }
     }
 
@@ -636,12 +639,13 @@ impl RunReportBuilder {
             build_output_records(&output_pairs, &self.output_dir, hash_outputs)?;
         output_records.sort_by(|a, b| alphanumeric_sort::compare_str(&a.path, &b.path));
 
-        let parent_reports = lineage::discover_parent_reports(
+        let parent_reports = lineage::find_parent_reports(
             &self.primary,
             &aux_paths,
             &self.output_dir,
             &base_dir,
             &input_hash_map,
+            self.links_same_folder,
         );
 
         let inputs = InputManifest {
@@ -714,6 +718,75 @@ impl RunReportBuilder {
         Ok(WrittenReport {
             path: report_path.to_path_buf(),
             report,
+        })
+    }
+}
+
+/// A report whose inputs were read, and its outputs not yet written, for
+/// tasks that replace their input.
+#[cfg(any(feature = "align", feature = "tree"))]
+pub(crate) struct PendingReport {
+    report: RunReport,
+    output_dir: PathBuf,
+    history: Option<HistoryStore>,
+    started_at: Instant,
+}
+
+#[cfg(any(feature = "align", feature = "tree"))]
+impl RunReportBuilder {
+    /// Links earlier reports in the output folder too, for tasks that save
+    /// beside their input.
+    pub(crate) fn link_same_folder(mut self) -> Self {
+        self.links_same_folder = true;
+        self
+    }
+
+    /// Reads the inputs now. The outputs go in `output_dir`.
+    pub(crate) fn read_inputs(mut self, output_dir: &Path) -> Result<PendingReport> {
+        self.output_dir = output_dir.to_path_buf();
+        let history = self.ctx.history.clone();
+        let started_at = self.started_at;
+        Ok(PendingReport {
+            report: self.build()?,
+            output_dir: output_dir.to_path_buf(),
+            history,
+            started_at,
+        })
+    }
+}
+
+#[cfg(any(feature = "align", feature = "tree"))]
+impl PendingReport {
+    /// The first input as the source of edits.
+    pub(crate) fn source(&self, is_replaced: bool) -> spec::EditedSource {
+        let file = self.report.inputs.primary.first();
+        spec::EditedSource {
+            sha256: file.and_then(|f| f.sha256.clone()),
+            size_bytes: file.map_or(0, |f| f.size_bytes),
+            is_replaced,
+        }
+    }
+
+    /// Adds the outputs and writes the report to `report_path`.
+    pub(crate) fn finish<P: Serialize, S: Serialize>(
+        mut self,
+        params: &P,
+        stats: &S,
+        outputs: &[(&str, PathBuf)],
+        report_path: &Path,
+    ) -> Result<WrittenReport> {
+        self.report.parameters =
+            serde_json::to_value(params).context("Failed serializing parameters")?;
+        self.report.statistics =
+            Some(serde_json::to_value(stats).context("Failed serializing stats")?);
+        self.report.append_outputs(outputs, &self.output_dir)?;
+        self.report.run.elapsed_ms = self.started_at.elapsed().as_millis() as u64;
+        self.report.write(report_path)?;
+        let total = self.started_at.elapsed();
+        record_history(self.history, &self.report, report_path, total);
+        Ok(WrittenReport {
+            path: report_path.to_path_buf(),
+            report: self.report,
         })
     }
 }

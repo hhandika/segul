@@ -146,8 +146,8 @@ pub(crate) struct RunArgs {
     pub(crate) verify_inputs: bool,
     #[arg(
         long = "input",
-        value_name = "STEP=PATH",
-        help = "Use new input files or a folder for a workflow step"
+        value_name = "PATH",
+        help = "Use another input file, or STEP=PATH for a workflow step"
     )]
     pub(crate) inputs: Vec<String>,
     #[arg(

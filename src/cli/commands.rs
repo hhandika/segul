@@ -62,7 +62,7 @@ pub(crate) fn match_cli_subcommand(subcommand: &MainSubcommand, ctx: &ReportCont
         MainSubcommand::History(_) => {
             unreachable!("History subcommands are dispatched before CLI logger setup")
         }
-        MainSubcommand::View(subcommand) => match_view_subcommand(subcommand),
+        MainSubcommand::View(subcommand) => match_view_subcommand(subcommand, ctx),
         #[cfg(feature = "mcp")]
         MainSubcommand::Mcp(_) | MainSubcommand::McpWorker(_) => {
             unreachable!("MCP subcommands are dispatched before CLI logger setup")
@@ -133,9 +133,9 @@ fn match_sequence_subcommand(subcommand: &SequenceSubcommand, ctx: &ReportContex
     };
 }
 
-pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand) {
+pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand, ctx: &ReportContext) {
     match subcommand {
-        ViewSubcommand::Align(args) => AlignViewParser::new(args).view(),
+        ViewSubcommand::Align(args) => AlignViewParser::new(args).view(ctx),
         ViewSubcommand::Maf(args) => MafViewParser::new(args).view(),
         ViewSubcommand::Summary(args) => SummaryViewParser::new(args).view(),
         ViewSubcommand::Tree(args) => TreeViewParser::new(args).view(),

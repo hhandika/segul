@@ -5,16 +5,24 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
+use segul_plot::color::{Rgb, Theme};
 use segul_plot::fonts::PlotFonts;
 use segul_plot::spec::PlotFormat;
 use segul_plot::typst::TypstPdfStandard;
-use segul_plot::typst::recipe::{FigureRecipe, RecipeFormat, RecipeSource};
+use segul_plot::typst::compose::PageSize;
+use segul_plot::typst::recipe::{
+    FigureRecipe, RecipeExport, RecipeFormat, RecipePage, RecipePanel, RecipeSource,
+};
 
 use super::colors::with_hex_colors;
 use super::render::FigureRenderer;
 use super::settings::{TANGLEGRAM_SOURCE, TanglegramSourceSettings};
+use super::standalone::StandaloneDrawing;
+use crate::report::edit::report_path_beside;
 use crate::report::paths::{resolve_base_dir, resolve_portable_path};
-use crate::report::spec::{FigureComposeParams, FigureSourceInputs, TaskKind, TaskParameters};
+use crate::report::spec::{
+    FigureComposeParams, FigureSourceInputs, StandaloneFigure, TaskKind, TaskParameters,
+};
 use crate::report::stats::TaskCounts;
 use crate::report::{ReportContext, RunReport, RunReportBuilder, WrittenReport, report_path};
 
@@ -32,6 +40,7 @@ pub struct FigureExport<'a> {
     renderer: FigureRenderer<'a>,
     fonts: &'a PlotFonts,
     font_family: Option<&'a str>,
+    standalone: Option<StandaloneFigure>,
     context: ReportContext,
 }
 
@@ -44,6 +53,7 @@ impl<'a> FigureExport<'a> {
             renderer: FigureRenderer::new(),
             fonts,
             font_family: None,
+            standalone: None,
             context: ReportContext::default(),
         }
     }
@@ -61,6 +71,14 @@ impl<'a> FigureExport<'a> {
     /// Draws text in `family` when the recipe names no font.
     pub fn with_font_family(mut self, family: Option<&'a str>) -> Self {
         self.font_family = family;
+        self
+    }
+
+    /// Draws the only source of the recipe alone, without a page around it.
+    /// The recipe still gives its theme, background, and format. Use
+    /// [`standalone_recipe`] to make one.
+    pub fn with_standalone(mut self, figure: Option<StandaloneFigure>) -> Self {
+        self.standalone = figure;
         self
     }
 
@@ -82,43 +100,22 @@ impl<'a> FigureExport<'a> {
             .map(|s| s.to_string_lossy().into_owned())
             .context("Failed reading the figure file name")?;
         let builder = RunReportBuilder::new(TaskKind::FigureCompose, &self.context);
-        let mut composition = self.renderer.compose(self.recipe)?;
-        if composition.layout.font_family.is_none() {
-            composition.layout.font_family = self.font_family.map(str::to_string);
-        }
-        check()?;
-        let export = &self.recipe.export;
-        let pdf_standard = if export.archival && export.format == RecipeFormat::Pdf {
-            TypstPdfStandard::PdfA2b
-        } else {
-            TypstPdfStandard::Default
+        let drawn = match &self.standalone {
+            Some(figure) => self.draw_alone(figure, output, &check)?,
+            None => self.draw_pages(output, &check)?,
         };
-        let files = composition.render(
-            output,
-            &plot_format(export.format),
-            self.fonts,
-            pdf_standard,
-            export.png_scale.clamp(0.5, 8.0) as f32,
-        )?;
-        // Compiling cannot stop midway.
-        if let Err(err) = check() {
-            for file in &files {
-                let _ = fs::remove_file(file);
-            }
-            return Err(err);
-        }
-
+        let files = drawn.files;
         let (inputs, sources) = self.inputs();
         let params = FigureComposeParams {
             file_name: output
                 .file_name()
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default(),
-            font_family: composition
-                .layout
+            font_family: drawn
                 .font_family
                 .or_else(|| self.fonts.family().map(str::to_string)),
             sources,
+            standalone: self.standalone,
             figure: with_hex_colors(self.recipe),
         };
         let counts = TaskCounts {
@@ -131,13 +128,75 @@ impl<'a> FigureExport<'a> {
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or(Path::new("."));
+        // Trees and their edits are often saved beside each other.
+        let path = match self.standalone {
+            Some(_) => report_path_beside(output, false)?,
+            None => report_path(dir, Some(&name)),
+        };
         let report = builder
             .primary_inputs(&inputs)
             .parameters(&params)?
             .statistics(&counts)?
             .outputs(dir, files.iter().map(|f| ("figure", f.clone())))
-            .write_report(&report_path(dir, Some(&name)))?;
+            .write_report(&path)?;
         Ok(FigureFiles { files, report })
+    }
+
+    // Writes the only source of the recipe.
+    fn draw_alone(
+        &self,
+        figure: &StandaloneFigure,
+        output: &Path,
+        check: &impl Fn() -> Result<()>,
+    ) -> Result<DrawnFigure> {
+        let source = only_source(self.recipe)?;
+        let drawing = StandaloneDrawing {
+            recipe: self.recipe,
+            renderer: &self.renderer,
+            fonts: self.fonts,
+            font_family: self.font_family,
+            width_mm: figure.width_mm,
+        };
+        let bytes = drawing.render(source, check)?;
+        // Compiling cannot stop midway.
+        check()?;
+        if let Some(parent) = output.parent().filter(|p| !p.as_os_str().is_empty()) {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Failed creating {}", parent.display()))?;
+        }
+        fs::write(output, bytes).with_context(|| format!("Failed writing {}", output.display()))?;
+        Ok(DrawnFigure {
+            files: vec![output.to_path_buf()],
+            font_family: self.font_family.map(str::to_string),
+        })
+    }
+
+    // Writes the pages of the recipe.
+    fn draw_pages(&self, output: &Path, check: &impl Fn() -> Result<()>) -> Result<DrawnFigure> {
+        let mut composition = self.renderer.compose(self.recipe)?;
+        if composition.layout.font_family.is_none() {
+            composition.layout.font_family = self.font_family.map(str::to_string);
+        }
+        check()?;
+        let export = &self.recipe.export;
+        let files = composition.render(
+            output,
+            &plot_format(export.format),
+            self.fonts,
+            pdf_standard(export),
+            export.png_scale.clamp(0.5, 8.0) as f32,
+        )?;
+        // Compiling cannot stop midway.
+        if let Err(err) = check() {
+            for file in &files {
+                let _ = fs::remove_file(file);
+            }
+            return Err(err);
+        }
+        Ok(DrawnFigure {
+            files,
+            font_family: composition.layout.font_family,
+        })
     }
 
     // Every file the figure reads, in report order, and which of them each
@@ -198,7 +257,52 @@ fn right_tree(source: &RecipeSource, path: &Path) -> Option<PathBuf> {
     Some(settings.right_path(path))
 }
 
-fn plot_format(format: RecipeFormat) -> PlotFormat {
+// Files of a figure and the font it names, if any.
+struct DrawnFigure {
+    files: Vec<PathBuf>,
+    font_family: Option<String>,
+}
+
+/// A recipe of `source` alone, for [`FigureExport::with_standalone`]. The
+/// composer opens it as one panel on a page that fits it.
+pub fn standalone_recipe(
+    source: RecipeSource,
+    theme: Theme,
+    background: Option<Rgb>,
+    export: RecipeExport,
+) -> FigureRecipe {
+    let id = format!("{}-1", source.kind);
+    let mut panel = RecipePanel::new(id.clone());
+    panel.slot.hide_label = true;
+    let mut recipe = FigureRecipe {
+        export,
+        ..FigureRecipe::default()
+    };
+    recipe.layout.page = PageSize::Fit;
+    recipe.layout.theme = theme;
+    recipe.layout.background = background;
+    recipe.pages = vec![RecipePage::new(1, 1, vec![panel])];
+    recipe.sources.insert(id, source);
+    recipe
+}
+
+fn only_source(recipe: &FigureRecipe) -> Result<&RecipeSource> {
+    let mut sources = recipe.sources.values();
+    match (sources.next(), sources.next()) {
+        (Some(source), None) => Ok(source),
+        _ => bail!("A figure without a page needs one source"),
+    }
+}
+
+pub(super) fn pdf_standard(export: &RecipeExport) -> TypstPdfStandard {
+    if export.archival && export.format == RecipeFormat::Pdf {
+        TypstPdfStandard::PdfA2b
+    } else {
+        TypstPdfStandard::Default
+    }
+}
+
+pub(super) fn plot_format(format: RecipeFormat) -> PlotFormat {
     match format {
         RecipeFormat::Pdf => PlotFormat::Pdf,
         RecipeFormat::Svg => PlotFormat::Svg,
@@ -226,8 +330,12 @@ pub fn redraw(
     let name = Path::new(&params.file_name)
         .file_name()
         .context("Failed reading the figure file name")?;
+    // Exports in the usual font name none, so their Typst source stays the
+    // same.
+    let is_usual = params.standalone.is_some() && family == fonts.family();
     let files = FigureExport::new(&recipe, &fonts)
-        .with_font_family(family.filter(|_| is_installed))
+        .with_font_family(family.filter(|_| is_installed && !is_usual))
+        .with_standalone(params.standalone)
         .with_report_context(context.clone())
         .write(&output_dir.join(name))?;
     Ok(files.report.report)
@@ -431,5 +539,71 @@ mod test {
         assert!(result.is_err());
         assert!(!out.join("figure.typ").exists());
         assert!(!out.join("figure_report.json").exists());
+    }
+
+    // A source of the fixture drawn alone in Typst.
+    fn alone(recipe: &FigureRecipe, id: &str, width_mm: Option<f64>) -> FigureRecipe {
+        let export = RecipeExport {
+            format: RecipeFormat::Typst,
+            ..RecipeExport::default()
+        };
+        let (theme, background) = match width_mm {
+            Some(_) => (Theme::Dark, Some(Rgb::new(10, 20, 30))),
+            None => (Theme::Light, None),
+        };
+        standalone_recipe(recipe.sources[id].clone(), theme, background, export)
+    }
+
+    #[test]
+    fn test_figure_alone_reruns_the_same() {
+        let dir = TempDir::new().unwrap();
+        let recipe = copied(dir.path());
+        let fonts = PlotFonts::system();
+        for id in ["tree-1", "tree-4", "tanglegram-1", "chart-1"] {
+            for width_mm in [None, Some(120.0)] {
+                let source = alone(&recipe, id, width_mm);
+                let name = format!("{id}-{}.typ", width_mm.is_some());
+                let output = dir.path().join("out").join(&name);
+                let written = FigureExport::new(&source, &fonts)
+                    .with_standalone(Some(StandaloneFigure { width_mm }))
+                    .with_report_context(context())
+                    .write(&output)
+                    .unwrap();
+                // Its source names no font, as the page around it would.
+                let text = fs::read_to_string(&output).unwrap();
+                assert!(text.contains("#set page"), "{name}");
+                let again = dir.path().join("again");
+                let options = RerunOptions {
+                    output_dir: Some(again.clone()),
+                    ..RerunOptions::default()
+                };
+                rerun_report(&written.report.path, &options).unwrap();
+                assert_eq!(fs::read_to_string(again.join(&name)).unwrap(), text);
+                // The composer opens it as a page.
+                let page = read_figure(&written.report.path).unwrap();
+                assert_eq!(page.pages[0].panels.len(), 1);
+                assert!(FigureRenderer::new().compose(&page).is_ok());
+            }
+        }
+    }
+
+    #[test]
+    fn test_figure_alone_keeps_other_reports() {
+        let dir = TempDir::new().unwrap();
+        let recipe = copied(dir.path());
+        let source = alone(&recipe, "tree-1", None);
+        let fonts = PlotFonts::new();
+        let export = FigureExport::new(&source, &fonts)
+            .with_standalone(Some(StandaloneFigure::default()))
+            .with_report_context(context());
+        let out = dir.path().join("out");
+        let report = |name: &str| export.write(&out.join(name)).unwrap().report.path;
+        assert_eq!(report("a.typ"), out.join("a_report.json"));
+        // The same figure again takes the place of its report.
+        assert_eq!(report("a.typ"), out.join("a_report.json"));
+        assert_eq!(report("a.txt"), out.join("a-2_report.json"));
+        let stopped = export.write_unless(&out.join("b.typ"), || bail!("Stopped"));
+        assert!(stopped.is_err());
+        assert!(!out.join("b.typ").exists() && !out.join("b_report.json").exists());
     }
 }

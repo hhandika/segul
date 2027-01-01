@@ -104,7 +104,7 @@ impl<'a> FigureRenderer<'a> {
     }
 
     // Scene and style of a tree panel `width_pt` wide, or sized to the tree.
-    fn tree_panel(
+    pub(super) fn tree_panel(
         &self,
         source: &RecipeSource,
         theme: Theme,
@@ -127,7 +127,7 @@ impl<'a> FigureRenderer<'a> {
 
     // Scene and style of a tanglegram panel `width_pt` wide, or sized to
     // the trees.
-    fn tanglegram_panel(
+    pub(super) fn tanglegram_panel(
         &self,
         source: &RecipeSource,
         theme: Theme,

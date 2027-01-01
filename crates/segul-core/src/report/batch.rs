@@ -133,6 +133,12 @@ pub fn rerun_recipe_batch(
     if samples.is_empty() {
         bail!("No samples to run");
     }
+    if let Some(step) = recipe.steps.iter().find(|s| s.kind.is_edit()) {
+        bail!(
+            "Step '{}' repeats edits of one file, so it cannot run on samples",
+            step.id
+        );
+    }
     for sample in samples {
         check_sample_name(&sample.name)?;
     }

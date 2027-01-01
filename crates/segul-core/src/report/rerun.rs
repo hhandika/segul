@@ -21,6 +21,8 @@ pub struct RerunOptions {
     pub input_base: Option<PathBuf>,
     /// Override the output directory.
     pub output_dir: Option<PathBuf>,
+    /// Replace the input of a single report that reads one file.
+    pub input_file: Option<PathBuf>,
     /// Verify recorded input SHA-256 / sizes before executing.
     pub verify_inputs: bool,
     /// Override checksum mode for the newly generated `report.json`.
@@ -37,9 +39,17 @@ pub struct RerunOptions {
 }
 
 /// Rerun a single `report.json`, returning the newly written [`RunReport`].
+///
+/// Edits fail with [`OriginalFileNeeded`](super::edit::OriginalFileNeeded)
+/// when the file they were made to was replaced or is missing. Pass it in
+/// [`RerunOptions::input_file`].
 pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport> {
     let report = RunReport::from_path(report_path)?;
-    if opts.verify_inputs {
+    if opts.input_file.is_some() && report.inputs.primary.len() != 1 {
+        bail!("Only a report with one input file can use another input");
+    }
+    // Edits always check their input.
+    if opts.verify_inputs && opts.input_file.is_none() && !report.kind.is_edit() {
         let verification = verify_report(
             report_path,
             opts.input_base.as_deref(),
@@ -64,12 +74,15 @@ pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport
         Some(dir) => dir.clone(),
         None => resolve_portable_path(Path::new("."), &report.outputs.output_dir),
     };
-    let primary: Vec<PathBuf> = report
-        .inputs
-        .primary
-        .iter()
-        .map(|f| resolve_portable_path(&base_dir, &f.path))
-        .collect();
+    let primary: Vec<PathBuf> = match &opts.input_file {
+        Some(file) => vec![file.clone()],
+        None => report
+            .inputs
+            .primary
+            .iter()
+            .map(|f| resolve_portable_path(&base_dir, &f.path))
+            .collect(),
+    };
     let auxiliary: Vec<(String, PathBuf)> = report
         .inputs
         .auxiliary
@@ -401,6 +414,22 @@ pub fn execute_task(
             AlignmentSplitting::new(input_path, &datatype, &input_fmt, output_dir, &output_fmt)
                 .with_report_context(ctx.clone())
                 .try_split_with_report(&part_path, &part_fmt, &p.prefix, p.skip_checking)
+                .map(|written| written.report)
+        }
+        #[cfg(feature = "align")]
+        (TaskKind::AlignEdit, TaskParameters::AlignEdit(p)) => {
+            let file = primary
+                .first()
+                .context("Missing primary input for align.edit")?;
+            crate::core::align::view::AlignmentView::repeat_edits(p, file, output_dir, ctx)
+                .map(|written| written.report)
+        }
+        #[cfg(feature = "tree")]
+        (TaskKind::TreeEdit, TaskParameters::TreeEdit(p)) => {
+            let file = primary
+                .first()
+                .context("Missing primary input for tree.edit")?;
+            crate::core::tree::edit::TreeEdits::repeat(p, file, output_dir, ctx)
                 .map(|written| written.report)
         }
         #[cfg(feature = "align")]
