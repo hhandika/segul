@@ -1,11 +1,11 @@
-//! Concurrent, resumable download job orchestration for GenBank, ENA, and UCSC.
+//! Concurrent, resumable download job orchestration for all databases.
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::Result;
 use chrono::Utc;
@@ -14,11 +14,15 @@ use reqwest::Url;
 use std::sync::LazyLock;
 
 use super::client::{ArchiveClient, CancelSignal};
+use super::report::DownloadSummary;
 use super::types::{
     CompletedDownload, DownloadConfig, DownloadContent, DownloadError, DownloadFailure,
     DownloadOptions, DownloadProgressReporter, DownloadRecord, DownloadReport, SequenceGrouping,
     safe_name,
 };
+use crate::report::paths::to_posix_string;
+use crate::report::rerun::SOURCES_FILE;
+use crate::report::{DEFAULT_REPORT_NAME, ReportContext, record_history};
 
 mod fetch;
 mod progress;
@@ -37,7 +41,7 @@ static MAF_EXT_RE: LazyLock<Regex> =
 static WHITESPACE_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\s").expect("Valid whitespace regex"));
 
-const SOURCE_COLUMNS: [&str; 8] = [
+const SOURCE_COLUMNS: [&str; 11] = [
     "database",
     "accession",
     "file",
@@ -46,6 +50,9 @@ const SOURCE_COLUMNS: [&str; 8] = [
     "trimmed_bases",
     "url",
     "downloaded",
+    "reference",
+    "doi",
+    "license",
 ];
 
 #[derive(Debug, Clone)]
@@ -59,6 +66,8 @@ pub(super) struct Endpoints {
     pub(super) ena_report_base: String,
     pub(super) ucsc_api: String,
     pub(super) ucsc_files: String,
+    pub(super) zenodo_api: String,
+    pub(super) open_tree_api: String,
 }
 
 impl Default for Endpoints {
@@ -75,11 +84,13 @@ impl Default for Endpoints {
             ena_report_base: "https://ftp.ebi.ac.uk/pub/databases/ena/assembly".to_string(),
             ucsc_api: "https://api.genome.ucsc.edu".to_string(),
             ucsc_files: "https://hgdownload.soe.ucsc.edu".to_string(),
+            zenodo_api: "https://zenodo.org/api".to_string(),
+            open_tree_api: "https://api.opentreeoflife.org/v3".to_string(),
         }
     }
 }
 
-/// Manages a staged download of selected GenBank and ENA records.
+/// Manages a staged download of selected records.
 ///
 /// [`DownloadJob::run`] can be repeated to retry only failed records. Output files
 /// remain hidden in a temporary staging folder until [`DownloadJob::commit`].
@@ -98,10 +109,17 @@ pub struct DownloadJob {
     used_names: HashSet<String>,
     file_names: Vec<String>,
     name_of: HashMap<String, String>,
-    sources: Vec<[String; 8]>,
+    sources: Vec<[String; 11]>,
     single_name: Option<String>,
     has_unknown_residues: bool,
     temporary_seq: u64,
+    ctx: ReportContext,
+    /// Records that were looked up and not found.
+    missing: Vec<DownloadFailure>,
+    failures: Vec<DownloadFailure>,
+    files_without_md5: Vec<String>,
+    /// Time spent downloading, without waiting for the user.
+    elapsed: Duration,
 }
 
 impl DownloadJob {
@@ -158,7 +176,24 @@ impl DownloadJob {
             single_name: None,
             has_unknown_residues: false,
             temporary_seq: 0,
+            ctx: ReportContext::default(),
+            missing: Vec::new(),
+            failures: Vec::new(),
+            files_without_md5: Vec::new(),
+            elapsed: Duration::ZERO,
         }
+    }
+
+    /// Set the frontend, checksums, and history of the report.
+    pub fn with_report_context(mut self, ctx: ReportContext) -> Self {
+        self.ctx = ctx;
+        self
+    }
+
+    /// Accessions that were not found, to list in the report.
+    pub fn with_missing(mut self, missing: Vec<DownloadFailure>) -> Self {
+        self.missing = missing;
+        self
     }
 
     /// Executes the download for all pending records, reporting live progress.
@@ -168,7 +203,17 @@ impl DownloadJob {
     ) -> Result<DownloadReport> {
         let cancel = CancelSignal::new();
         let watcher = spawn_cancel_watcher(reporter.clone(), &cancel);
+        let started = Instant::now();
         let outcome = self.run_inner(reporter, &cancel).await;
+        self.elapsed += started.elapsed();
+        if let Ok(report) = &outcome {
+            self.failures = self
+                .missing
+                .iter()
+                .chain(&report.failures)
+                .cloned()
+                .collect();
+        }
         if let Some(handle) = watcher {
             handle.abort();
         }
@@ -199,7 +244,8 @@ impl DownloadJob {
         self.commit_to(&target)
     }
 
-    /// Finalizes `sources.tsv` and moves the files to `target`.
+    /// Finalizes `sources.tsv`, writes `report.json`, and moves the files to
+    /// `target`.
     ///
     /// `target` must be missing or empty, and on the same disk as `root`.
     pub fn commit_to(&mut self, target: &Path) -> Result<CompletedDownload> {
@@ -209,7 +255,7 @@ impl DownloadJob {
         if self.file_names.is_empty() {
             return Err(DownloadError("Nothing was downloaded.".to_string()).into());
         }
-        let sources_path = staging.join("sources.tsv");
+        let sources_path = staging.join(SOURCES_FILE);
         {
             let mut writer = BufWriter::new(File::create(&sources_path)?);
             writeln!(writer, "{}", SOURCE_COLUMNS.join("\t"))?;
@@ -222,12 +268,23 @@ impl DownloadJob {
             }
             writer.flush()?;
         }
+        let mut report = self.summary().report(staging, &self.ctx)?;
+        report.outputs.output_dir = to_posix_string(target);
+        report.run.elapsed_ms = self.elapsed.as_millis() as u64;
+        report.write(&staging.join(DEFAULT_REPORT_NAME))?;
         if target.is_dir() {
             // Windows cannot rename over a folder. This fails if it has files.
             fs::remove_dir(target)?;
         }
         fs::rename(staging, target)?;
         self.staging = None;
+        let report_path = target.join(DEFAULT_REPORT_NAME);
+        record_history(
+            self.ctx.history.clone(),
+            &report,
+            &report_path,
+            self.elapsed,
+        );
 
         let files = self.file_names.iter().map(|n| target.join(n)).collect();
         let data_type = match self.records.first().map(|r| r.content) {
@@ -236,7 +293,26 @@ impl DownloadJob {
             Some(DownloadContent::Protein) => Some("AA".to_string()),
             _ => Some("DNA".to_string()),
         };
-        Ok(CompletedDownload { files, data_type })
+        Ok(CompletedDownload {
+            files,
+            data_type,
+            report: report_path,
+        })
+    }
+
+    fn summary(&self) -> DownloadSummary<'_> {
+        DownloadSummary {
+            saved: self
+                .records
+                .iter()
+                .filter(|record| self.done.contains(&record.key()))
+                .collect(),
+            failures: &self.failures,
+            options: &self.options,
+            trims_to_frame: self.trims_to_frame,
+            files: &self.file_names,
+            files_without_md5: &self.files_without_md5,
+        }
     }
 
     /// Removes the staging directory and clears job state.
@@ -249,6 +325,8 @@ impl DownloadJob {
         self.name_of.clear();
         self.sources.clear();
         self.single_name = None;
+        self.failures.clear();
+        self.files_without_md5.clear();
         if let Some(dir) = staging {
             let _ = fs::remove_dir_all(dir);
         }
@@ -366,6 +444,7 @@ impl DownloadJob {
             }
             let name = self.unique_name(&stem_of(record), ".fasta", "_");
             self.file_names.push(name.clone());
+            self.files_without_md5.push(name.clone());
             self.name_of.insert(key, name.clone());
             return name;
         }
@@ -382,6 +461,7 @@ impl DownloadJob {
         let clean = safe_name(stem).replace('.', "_");
         let name = self.unique_name(&clean, ".fasta", "_");
         self.file_names.push(name.clone());
+        self.files_without_md5.push(name.clone());
         self.single_name = Some(name.clone());
         name
     }
@@ -397,6 +477,21 @@ impl DownloadJob {
         }
         self.used_names.insert(candidate.to_lowercase());
         format!("{candidate}{extension}")
+    }
+
+    // Keeps `name`, apart from what file systems reject.
+    fn unique_file_name(&mut self, name: &str) -> String {
+        let name = safe_file_name(name);
+        let (stem, extension) = split_extension(&name);
+        let mut candidate = name.clone();
+        let mut idx = 2u32;
+        while self.taken_names.contains(&candidate.to_lowercase())
+            || !self.used_names.insert(candidate.to_lowercase())
+        {
+            candidate = format!("{stem}-{idx}{extension}");
+            idx += 1;
+        }
+        candidate
     }
 
     fn add_source(
@@ -418,6 +513,9 @@ impl DownloadJob {
             trimmed.to_string(),
             url.to_string(),
             stamp,
+            record.citation.reference.clone(),
+            record.citation.doi.clone(),
+            record.citation.license.clone(),
         ]);
     }
 
@@ -479,6 +577,47 @@ fn stem_of(record: &DownloadRecord) -> String {
     safe_name(&record.accession).replace('.', "_")
 }
 
+/// Removes folders and characters that some systems reject.
+fn safe_file_name(name: &str) -> String {
+    let clean: String = name
+        .chars()
+        .map(|c| match c {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '_',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .collect();
+    let clean = clean
+        .trim_start_matches(['.', ' '])
+        .trim_end_matches(['.', ' ']);
+    // Windows reserves these names, with any extension.
+    let stem = clean.split('.').next().unwrap_or_default().to_uppercase();
+    let is_port = |prefix| {
+        stem.strip_prefix(prefix)
+            .is_some_and(|n: &str| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()))
+    };
+    let is_reserved = matches!(&*stem, "CON" | "PRN" | "AUX" | "NUL");
+    if clean.is_empty() {
+        "file".to_string()
+    } else if is_reserved || is_port("COM") || is_port("LPT") {
+        format!("_{clean}")
+    } else {
+        clean.to_string()
+    }
+}
+
+/// Splits a name before its extension, and before the one under `.gz`.
+fn split_extension(name: &str) -> (&str, &str) {
+    let is_gzip = name.to_ascii_lowercase().ends_with(".gz");
+    let inner = if is_gzip {
+        &name[..name.len() - 3]
+    } else {
+        name
+    };
+    let end = inner.rfind('.').filter(|&i| i > 0).unwrap_or(inner.len());
+    name.split_at(end)
+}
+
 fn endpoint_host(url: &str) -> Option<String> {
     Url::parse(url)
         .ok()
@@ -488,8 +627,10 @@ fn endpoint_host(url: &str) -> Option<String> {
 fn known_bytes(pending: &[DownloadRecord]) -> u64 {
     // The size of other files is only known once they download.
     let has_sizes =
-        |r: &DownloadRecord| matches!(r.content, DownloadContent::Reads | DownloadContent::Maf);
-    if !pending.iter().all(has_sizes) {
+        |r: &DownloadRecord| !r.files.is_empty() && r.files.iter().all(|f| f.bytes.is_some());
+    let is_saved_whole =
+        |r: &DownloadRecord| !r.content.is_sequence() && r.content != DownloadContent::Assembly;
+    if !pending.iter().all(|r| is_saved_whole(r) && has_sizes(r)) {
         return 0;
     }
     pending.iter().filter_map(|r| r.estimated_bytes()).sum()
@@ -581,6 +722,7 @@ mod tests {
             title: String::new(),
             length: Some(4),
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         };
@@ -673,14 +815,17 @@ mod tests {
             title: String::new(),
             length: None,
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: vec![
                 RemoteFile {
+                    name: None,
                     url: format!("{base}/SRR1_1.fastq.gz"),
                     bytes: Some(fastq1.len() as u64),
                     md5: Some(md5_1),
                 },
                 RemoteFile {
+                    name: None,
                     url: format!("{base}/SRR1_2.fastq.gz"),
                     bytes: Some(fastq2.len() as u64),
                     md5: Some(md5_2),
@@ -709,6 +854,7 @@ mod tests {
             title: String::new(),
             length: Some(8),
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         };
@@ -802,6 +948,7 @@ mod tests {
                 title: String::new(),
                 length: Some(4),
                 codon_start: 1,
+                citation: Default::default(),
                 gene: String::new(),
                 files: Vec::new(),
             },
@@ -813,6 +960,7 @@ mod tests {
                 title: String::new(),
                 length: Some(4),
                 codon_start: 1,
+                citation: Default::default(),
                 gene: String::new(),
                 files: Vec::new(),
             },
@@ -924,8 +1072,10 @@ mod tests {
             title: String::new(),
             length: None,
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: vec![RemoteFile {
+                name: None,
                 url,
                 bytes: Some(gz_len as u64),
                 md5: None,

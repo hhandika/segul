@@ -6,15 +6,17 @@ use std::sync::atomic::AtomicBool;
 use anyhow::{Context, Result, bail};
 use colored::Colorize;
 use segul_core::core::download::{
-    AccessionDownload, ConcurrencyProfile, ConsoleProgress, DatabaseSource, DownloadConfig,
-    DownloadContent, DownloadOptions, DownloadOutcome, MafAlignment, MafDownload, SequenceGrouping,
-    SequenceNaming, find_maf_alignments, is_cancelled, parse_accessions,
+    AccessionDownload, ConcurrencyProfile, ConsoleProgress, DatabaseSource, Dataset,
+    DatasetDownload, DatasetFinder, DatasetQuery, DownloadConfig, DownloadContent, DownloadOptions,
+    DownloadOutcome, FileKind, MafAlignment, MafDownload, SequenceGrouping, SequenceNaming,
+    find_maf_alignments, is_cancelled, parse_accessions,
 };
+use segul_core::report::ReportContext;
 
 use crate::cli::OutputCli;
 use crate::cli::args::download::{
     AssemblyDownloadArgs, DownloadIOArgs, DownloadSaveArgs, MafDownloadArgs, ReadDownloadArgs,
-    SequenceDownloadArgs,
+    SequenceDownloadArgs, TreeDownloadArgs, ZenodoDownloadArgs,
 };
 use crate::helper::utils;
 
@@ -84,11 +86,11 @@ impl<'a> DownloadParser<'a> {
         }
     }
 
-    pub(in crate::cli) fn download(&self) {
-        exit_on_failure(self.run());
+    pub(in crate::cli) fn download(&self, ctx: &ReportContext) {
+        exit_on_failure(self.run(ctx));
     }
 
-    fn run(&self) -> Result<DownloadOutcome> {
+    fn run(&self, ctx: &ReportContext) -> Result<DownloadOutcome> {
         let is_coding = self.content == DownloadContent::Coding;
         if !is_coding && (self.trims_to_frame || !self.options.gene.is_empty()) {
             bail!("--gene and --trim need --type coding");
@@ -107,6 +109,7 @@ impl<'a> DownloadParser<'a> {
                 .with_options(self.options.clone())
                 .with_trimming(self.trims_to_frame)
                 .with_interrupt_flag(interrupted)
+                .with_report_context(ctx.clone())
                 .run(progress.clone());
         progress.finish();
         let outcome = result?;
@@ -148,11 +151,11 @@ impl<'a> MafDownloadParser<'a> {
         Self { args }
     }
 
-    pub(in crate::cli) fn download(&self) {
-        exit_on_failure(self.run());
+    pub(in crate::cli) fn download(&self, ctx: &ReportContext) {
+        exit_on_failure(self.run(ctx));
     }
 
-    fn run(&self) -> Result<DownloadOutcome> {
+    fn run(&self, ctx: &ReportContext) -> Result<DownloadOutcome> {
         let config = build_config(&self.args.save);
         let spin = utils::set_spinner();
         spin.set_message("Looking up alignments...");
@@ -185,6 +188,7 @@ impl<'a> MafDownloadParser<'a> {
         let progress = Arc::new(ConsoleProgress::new(Arc::clone(&interrupted)));
         let result = MafDownload::new(alignment, &self.args.output, config)
             .with_interrupt_flag(interrupted)
+            .with_report_context(ctx.clone())
             .run(progress.clone());
         progress.finish();
         let outcome = result?;
@@ -239,6 +243,180 @@ impl<'a> MafDownloadParser<'a> {
     }
 }
 
+/// Downloads the files of Zenodo records, or published trees.
+pub(in crate::cli) struct DatasetDownloadParser<'a> {
+    query: DatasetQuery,
+    /// Names of the files to keep. Empty keeps all.
+    names: &'a [String],
+    list: bool,
+    save: &'a DownloadSaveArgs,
+    output: &'a Path,
+}
+
+impl OutputCli for DatasetDownloadParser<'_> {}
+
+impl<'a> DatasetDownloadParser<'a> {
+    pub(in crate::cli) fn zenodo(args: &'a ZenodoDownloadArgs) -> Self {
+        let kinds = args
+            .kinds
+            .iter()
+            .filter_map(|name| FileKind::from_name(name))
+            .collect();
+        Self {
+            query: DatasetQuery::new(DatabaseSource::Zenodo, &args.record).with_kinds(kinds),
+            names: &args.file,
+            list: args.list,
+            save: &args.save,
+            output: &args.output,
+        }
+    }
+
+    pub(in crate::cli) fn tree(args: &'a TreeDownloadArgs) -> Self {
+        let source = match args.source.as_str() {
+            "opentree" => DatabaseSource::OpenTree,
+            "ucsc" => DatabaseSource::Ucsc,
+            _ => unreachable!("Unknown tree database"),
+        };
+        Self {
+            query: DatasetQuery::new(source, &args.query).with_kinds(vec![FileKind::Tree]),
+            names: &args.tree,
+            list: args.list,
+            save: &args.save,
+            output: &args.output,
+        }
+    }
+
+    pub(in crate::cli) fn download(&self, ctx: &ReportContext) {
+        exit_on_failure(self.run(ctx));
+    }
+
+    fn run(&self, ctx: &ReportContext) -> Result<DownloadOutcome> {
+        let config = build_config(self.save);
+        let spin = utils::set_spinner();
+        spin.set_message("Looking up files...");
+        let found = DatasetFinder::new(&config).and_then(|f| f.find_blocking(&self.query));
+        spin.finish_and_clear();
+        let datasets = self.keep_files(found?.datasets)?;
+        if self.list {
+            print_datasets(&datasets);
+            return Ok(DownloadOutcome::default());
+        }
+        if self.query.source == DatabaseSource::Zenodo && datasets.len() > 1 {
+            print_datasets(&datasets);
+            bail!(
+                "{} has several records. Use a record number",
+                self.query.text
+            );
+        }
+
+        let file_count: usize = datasets.iter().map(|d| d.files.len()).sum();
+        let bytes: u64 = datasets.iter().map(Dataset::bytes).sum();
+        log::info!("{:18}: {}", "Source", self.query.source.label());
+        if let [dataset] = datasets.as_slice() {
+            log::info!("{:18}: {}", "Title", dataset.title);
+            print_citation(dataset);
+        } else {
+            log::info!("{:18}: {}", "Studies", utils::fmt_num(&datasets.len()));
+        }
+        log::info!("{:18}: {}", "Files", utils::fmt_num(&file_count));
+        if bytes > 0 {
+            log::info!("{:18}: {}", "Size", format_size(bytes));
+        }
+        log::info!("{:18}: {}\n", "Task", self.task());
+        self.check_output_dir_exist(self.output, self.save.force);
+
+        let interrupted = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(ConsoleProgress::new(Arc::clone(&interrupted)));
+        let result = DatasetDownload::new(&datasets, self.output, config)
+            .with_interrupt_flag(interrupted)
+            .with_report_context(ctx.clone())
+            .run(progress.clone());
+        progress.finish();
+        let outcome = result?;
+        print_outcome(&outcome, self.output);
+        Ok(outcome)
+    }
+
+    /// Keep the files that were asked for. Fails when one is missing.
+    fn keep_files(&self, mut datasets: Vec<Dataset>) -> Result<Vec<Dataset>> {
+        let (source, text) = (self.query.source.label(), &self.query.text);
+        if datasets.is_empty() {
+            bail!("{source} has nothing for {text}");
+        }
+        if !self.names.is_empty() {
+            let has = |name: &String| {
+                let mut files = datasets.iter().flat_map(|dataset| &dataset.files);
+                files.any(|file| file.name == *name || file.id == *name)
+            };
+            let missing: Vec<&str> = self
+                .names
+                .iter()
+                .filter(|name| !has(name))
+                .map(String::as_str)
+                .collect();
+            if !missing.is_empty() {
+                bail!(
+                    "{text} has no {}. See its files with --list",
+                    missing.join(", ")
+                );
+            }
+            for dataset in &mut datasets {
+                dataset
+                    .retain_files(|f| self.names.contains(&f.name) || self.names.contains(&f.id));
+            }
+        }
+        if datasets.iter().all(|dataset| dataset.files.is_empty()) {
+            bail!("{text} has no files that SEGUL reads");
+        }
+        datasets.retain(|dataset| !dataset.files.is_empty());
+        Ok(datasets)
+    }
+
+    fn task(&self) -> &'static str {
+        match self.query.source {
+            DatabaseSource::Zenodo => "Dataset download",
+            _ => "Tree download",
+        }
+    }
+}
+
+fn print_datasets(datasets: &[Dataset]) {
+    for dataset in datasets {
+        log::info!("{}", dataset.title.yellow());
+        log::info!("{:18}: {}", "ID", dataset.id);
+        if let Some(year) = dataset.year {
+            log::info!("{:18}: {year}", "Year");
+        }
+        print_citation(dataset);
+        for file in &dataset.files {
+            let size = file.bytes.map(format_size);
+            let details: Vec<&str> = [file.label.as_str(), size.as_deref().unwrap_or_default()]
+                .into_iter()
+                .filter(|detail| !detail.is_empty())
+                .collect();
+            if details.is_empty() {
+                log::info!("  {}", file.id);
+            } else {
+                log::info!("  {} ({})", file.id, details.join(", "));
+            }
+        }
+        match dataset.other_files {
+            0 => log::info!(""),
+            1 => log::info!("  1 other file\n"),
+            count => log::info!("  {} other files\n", utils::fmt_num(&count)),
+        }
+    }
+}
+
+fn print_citation(dataset: &Dataset) {
+    let citation = &dataset.citation;
+    for (label, value) in [("DOI", &citation.doi), ("License", &citation.license)] {
+        if !value.is_empty() {
+            log::info!("{:18}: {value}", label);
+        }
+    }
+}
+
 fn build_config(args: &DownloadSaveArgs) -> DownloadConfig {
     DownloadConfig {
         ncbi_api_key: std::env::var(API_KEY_VAR).ok(),
@@ -271,7 +449,11 @@ fn print_outcome(outcome: &DownloadOutcome, output: &Path) {
         log::info!("{}", "Output".yellow());
         log::info!("{:18}: {}", "Output dir", output.display());
         log::info!("{:18}: {}", "Records", utils::fmt_num(&outcome.completed));
-        log::info!("{:18}: {}\n", "Files", utils::fmt_num(&outcome.files.len()));
+        log::info!("{:18}: {}", "Files", utils::fmt_num(&outcome.files.len()));
+        if let Some(report) = &outcome.report {
+            log::info!("{:18}: {}", "Report", report.display());
+        }
+        log::info!("");
     }
     for failure in &outcome.failures {
         log::warn!("{:18}: {}", failure.accession, failure.reason);

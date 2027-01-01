@@ -33,25 +33,17 @@ fn record(accession: &str, content: DownloadContent) -> DownloadRecord {
         title: String::new(),
         length: None,
         codon_start: 1,
+        citation: Default::default(),
         gene: String::new(),
         files: Vec::new(),
     }
 }
 
+#[derive(Default)]
 struct Setup {
     options: DownloadOptions,
     trims_to_frame: bool,
     taken_names: HashSet<String>,
-}
-
-impl Default for Setup {
-    fn default() -> Self {
-        Self {
-            options: DownloadOptions::default(),
-            trims_to_frame: false,
-            taken_names: HashSet::new(),
-        }
-    }
 }
 
 async fn job(
@@ -153,6 +145,7 @@ async fn test_coding_sequences_are_trimmed_only_when_asked() {
     let ena = DownloadRecord {
         source: DatabaseSource::Ena,
         codon_start: 3,
+        citation: Default::default(),
         ..record("AAA98665.1", DownloadContent::Coding)
     };
     let setup = Setup {
@@ -284,6 +277,7 @@ async fn test_damaged_or_missing_reads_fail() {
         let mut run = record("SRR1", DownloadContent::Reads);
         if bytes.is_some() {
             run.files = vec![RemoteFile {
+                name: None,
                 url: format!("{}/SRR1.fastq.gz", server.base()),
                 bytes,
                 md5,

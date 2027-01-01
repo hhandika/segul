@@ -25,7 +25,7 @@ use super::args::sequence::SequenceSubcommand;
 use super::args::tree::TreeSubcommand;
 use super::args::view::ViewSubcommand;
 use super::contig::summarize::ContigCliParser;
-use super::download::{DownloadParser, MafDownloadParser};
+use super::download::{DatasetDownloadParser, DownloadParser, MafDownloadParser};
 use super::maf::convert::MafConvertParser;
 use super::maf::summary::MafSummaryParser;
 use super::report::{ReportCliParser, RunCliParser};
@@ -52,7 +52,7 @@ pub(crate) fn match_cli_subcommand(subcommand: &MainSubcommand, ctx: &ReportCont
         MainSubcommand::Partition(subcommand) => match_partition_subcommand(subcommand, ctx),
         MainSubcommand::Sequence(subcommand) => match_sequence_subcommand(subcommand, ctx),
         MainSubcommand::Tree(subcommand) => match_tree_subcommand(subcommand, ctx),
-        MainSubcommand::Download(subcommand) => match_download_subcommand(subcommand),
+        MainSubcommand::Download(subcommand) => match_download_subcommand(subcommand, ctx),
         MainSubcommand::Run(args) => RunCliParser::new(args).run(ctx),
         MainSubcommand::Report(sub) => match sub {
             super::args::ReportSubcommand::Verify(args) => ReportCliParser::verify(args),
@@ -142,12 +142,14 @@ pub(crate) fn match_view_subcommand(subcommand: &ViewSubcommand, ctx: &ReportCon
     };
 }
 
-fn match_download_subcommand(subcommand: &DownloadSubcommand) {
+fn match_download_subcommand(subcommand: &DownloadSubcommand, ctx: &ReportContext) {
     match subcommand {
-        DownloadSubcommand::Reads(args) => DownloadParser::reads(args).download(),
-        DownloadSubcommand::Assembly(args) => DownloadParser::assembly(args).download(),
-        DownloadSubcommand::Sequence(args) => DownloadParser::sequence(args).download(),
-        DownloadSubcommand::Maf(args) => MafDownloadParser::new(args).download(),
+        DownloadSubcommand::Reads(args) => DownloadParser::reads(args).download(ctx),
+        DownloadSubcommand::Assembly(args) => DownloadParser::assembly(args).download(ctx),
+        DownloadSubcommand::Sequence(args) => DownloadParser::sequence(args).download(ctx),
+        DownloadSubcommand::Maf(args) => MafDownloadParser::new(args).download(ctx),
+        DownloadSubcommand::Tree(args) => DatasetDownloadParser::tree(args).download(ctx),
+        DownloadSubcommand::Zenodo(args) => DatasetDownloadParser::zenodo(args).download(ctx),
     };
 }
 

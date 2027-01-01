@@ -1792,7 +1792,7 @@ mod test {
                 assert_eq!((width_pt, height_pt), (width, height));
                 assert!(typst.starts_with("#block("));
             }
-            PanelContent::Chart(_) => panic!("Tree panels are blocks"),
+            _ => panic!("Tree panels are blocks"),
         }
     }
 }

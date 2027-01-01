@@ -1,15 +1,17 @@
 //! Turns figure recipes into pages.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
 use anyhow::{Context, Result, bail};
 use segul_plot::color::{Rgb, Theme};
+use segul_plot::fonts::PlotFonts;
 use segul_plot::typst::compose::{Composition, PanelBox, PanelContent};
+use segul_plot::typst::import::TypstImport;
 use segul_plot::typst::items::ImageAsset;
-use segul_plot::typst::recipe::{FigureRecipe, RecipeSource};
+use segul_plot::typst::recipe::{FigureRecipe, IMAGE_SOURCE, RecipeSource, TYPST_SOURCE};
 use serde_json::Value;
 
 use super::chart::chart_panel;
@@ -33,6 +35,8 @@ const CACHED_ROWS: usize = 4_000_000;
 pub struct FigureRenderer<'a> {
     recipe_dir: Option<&'a Path>,
     cache: Option<&'a FigureCache>,
+    fonts: Option<&'a PlotFonts>,
+    font_family: Option<&'a str>,
 }
 
 impl<'a> FigureRenderer<'a> {
@@ -52,10 +56,35 @@ impl<'a> FigureRenderer<'a> {
         self
     }
 
+    /// Draws imported Typst files with `fonts`. Uses the system fonts
+    /// otherwise.
+    pub fn with_fonts(mut self, fonts: &'a PlotFonts) -> Self {
+        self.fonts = Some(fonts);
+        self
+    }
+
+    /// Family of text in Typst files when neither they nor the recipe name
+    /// a font.
+    pub fn with_font_family(mut self, family: Option<&'a str>) -> Self {
+        self.font_family = family;
+        self
+    }
+
     /// The pages of `recipe` with every source drawn.
     pub fn compose(&self, recipe: &FigureRecipe) -> Result<Composition> {
+        // Pages are measured before they are drawn, so keep what is read.
+        let read = FigureCache::new();
+        let this = match self.cache {
+            Some(_) => *self,
+            None => self.with_cache(&read),
+        };
+        this.compose_cached(recipe)
+    }
+
+    fn compose_cached(&self, recipe: &FigureRecipe) -> Result<Composition> {
+        let pictures = self.pictures(recipe)?;
         let fitted = self.fit_pages(recipe)?;
-        let composition = fitted.to_composition(|_, source, b| {
+        let composition = fitted.to_composition(|id, source, b| {
             // Trees take the theme and background of their own page.
             let (theme, background) = recipe.pages.get(b.page).map_or(
                 (recipe.layout.theme, recipe.layout.background),
@@ -76,19 +105,27 @@ impl<'a> FigureRenderer<'a> {
                     draw_tanglegram(&scene, style, b, background)
                 }
                 CHART_SOURCE => chart_panel(source),
+                IMAGE_SOURCE | TYPST_SOURCE => {
+                    let picture = pictures.get(id).context("Failed finding the image")?;
+                    Ok(PanelContent::Image {
+                        source: id.to_string(),
+                        width_pt: picture.width_pt,
+                        height_pt: picture.height_pt,
+                    })
+                }
                 other => bail!("Unknown figure source {other}"),
             }
         })?;
-        let images = self.images(recipe)?;
-        Ok(images
-            .into_iter()
-            .fold(composition, |c, (id, image)| c.with_image(id, image)))
+        Ok(pictures.into_iter().fold(composition, |c, (id, picture)| {
+            c.with_image(id, picture.image.clone())
+        }))
     }
 
     /// `recipe` with fit pages sized to their panels.
     pub fn fit_pages(&self, recipe: &FigureRecipe) -> Result<FigureRecipe> {
         // The theme changes colors only, never the size.
         let theme = recipe.layout.theme;
+        let family = recipe.layout.font_family.as_deref();
         recipe.fit_pages(|_, source| match source.kind.as_str() {
             TREE_SOURCE => {
                 let (scene, style) = self.tree_panel(source, theme, None)?;
@@ -99,6 +136,10 @@ impl<'a> FigureRenderer<'a> {
                 Ok(TanglegramFigure::new(&scene, &style).size_pt())
             }
             CHART_SOURCE => Ok(chart_panel(source)?.natural_size_pt()),
+            IMAGE_SOURCE | TYPST_SOURCE => {
+                let picture = self.picture(source, family)?;
+                Ok((picture.width_pt, picture.height_pt))
+            }
             other => bail!("Unknown figure source {other}"),
         })
     }
@@ -149,19 +190,52 @@ impl<'a> FigureRenderer<'a> {
     }
 
     // Images of the recipe by source id.
-    fn images(&self, recipe: &FigureRecipe) -> Result<Vec<(String, ImageAsset)>> {
-        let sources: Vec<(String, PathBuf)> = recipe
+    fn pictures(&self, recipe: &FigureRecipe) -> Result<BTreeMap<String, Arc<Picture>>> {
+        let family = recipe.layout.font_family.as_deref();
+        let pictures = recipe
             .image_sources()
             .into_iter()
-            .map(|(id, source)| (id.to_string(), self.path(source)))
-            .collect();
-        match self.cache {
-            Some(cache) => cache.images(sources),
-            None => sources
-                .into_iter()
-                .map(|(id, path)| Ok((id, ImageAsset::read(&path)?)))
-                .collect(),
+            .map(|(id, source)| Ok((id.to_string(), self.picture(source, family)?)))
+            .collect::<Result<BTreeMap<_, _>>>()?;
+        if let Some(cache) = self.cache {
+            cache.keep_pictures(pictures.values());
         }
+        Ok(pictures)
+    }
+
+    /// Draws an image or Typst `source`. Text in Typst files takes `family`
+    /// unless they name a font.
+    pub fn picture(&self, source: &RecipeSource, family: Option<&str>) -> Result<Arc<Picture>> {
+        let path = self.path(source);
+        let family = family.or(self.font_family);
+        let is_typst = source.kind == TYPST_SOURCE;
+        let key = if is_typst {
+            format!("{}\n{}\n{family:?}", path.display(), source.page())
+        } else {
+            path.display().to_string()
+        };
+        if let Some(picture) = self.cache.and_then(|cache| cache.picture(&key)) {
+            return Ok(picture);
+        }
+        check_file(&path)?;
+        let picture = if is_typst {
+            let system;
+            let fonts = match self.fonts {
+                Some(fonts) => fonts,
+                None => {
+                    system = PlotFonts::system();
+                    &system
+                }
+            };
+            Picture::typst(&path, source.page(), fonts, family)?
+        } else {
+            Picture::image(&path)?
+        };
+        let picture = Arc::new(picture);
+        if let Some(cache) = self.cache {
+            cache.add_picture(key, &picture);
+        }
+        Ok(picture)
     }
 
     pub(super) fn path(&self, source: &RecipeSource) -> PathBuf {
@@ -178,7 +252,63 @@ impl<'a> FigureRenderer<'a> {
 pub struct FigureCache {
     trees: SceneCache<TreeScene>,
     pairs: SceneCache<TanglegramScene>,
-    images: Mutex<HashMap<PathBuf, (FileStamp, ImageAsset)>>,
+    pictures: Mutex<HashMap<String, Arc<Picture>>>,
+}
+
+/// An image or a page of a Typst file, with its size as a panel.
+#[derive(Debug)]
+pub struct Picture {
+    pub image: ImageAsset,
+    pub width_pt: f64,
+    pub height_pt: f64,
+    /// Pages in the file.
+    pub page_count: usize,
+    files: Vec<(PathBuf, FileStamp)>,
+}
+
+impl Picture {
+    fn image(path: &Path) -> Result<Self> {
+        let stamp = FileStamp::of(path)?;
+        let image = ImageAsset::read(path)?;
+        let (width_pt, height_pt) = image
+            .panel_size_pt()
+            .with_context(|| format!("Failed reading {}", path.display()))?;
+        Ok(Self {
+            image,
+            width_pt,
+            height_pt,
+            page_count: 1,
+            files: vec![(path.to_path_buf(), stamp)],
+        })
+    }
+
+    fn typst(path: &Path, page: usize, fonts: &PlotFonts, family: Option<&str>) -> Result<Self> {
+        let import = TypstImport::read(path, page, fonts, family)?;
+        let files = import
+            .files
+            .into_iter()
+            .map(|file| FileStamp::of(&file).map(|stamp| (file, stamp)))
+            .collect::<Result<_>>()?;
+        Ok(Self {
+            image: import.image,
+            width_pt: import.width_pt,
+            height_pt: import.height_pt,
+            page_count: import.page_count,
+            files,
+        })
+    }
+
+    /// Files the picture was read from: one, or a Typst file and those it
+    /// reads.
+    pub fn files(&self) -> impl Iterator<Item = &Path> {
+        self.files.iter().map(|(path, _)| path.as_path())
+    }
+
+    fn is_current(&self) -> bool {
+        self.files
+            .iter()
+            .all(|(path, stamp)| FileStamp::of(path).is_ok_and(|now| now == *stamp))
+    }
 }
 
 impl FigureCache {
@@ -186,30 +316,23 @@ impl FigureCache {
         Self::default()
     }
 
-    // Images at the paths of `sources`. Only those of the last recipe are
-    // kept, while their files stay the same.
-    fn images(&self, sources: Vec<(String, PathBuf)>) -> Result<Vec<(String, ImageAsset)>> {
-        let mut kept = HashMap::new();
-        let mut images = Vec::with_capacity(sources.len());
-        for (id, path) in sources {
-            let stamp = FileStamp::of(&path)?;
-            let known = self
-                .images
-                .lock()
-                .ok()
-                .and_then(|c| c.get(&path).cloned())
-                .filter(|(known, _)| *known == stamp);
-            let image = match known {
-                Some((_, image)) => image,
-                None => ImageAsset::read(&path)?,
-            };
-            kept.insert(path, (stamp, image.clone()));
-            images.push((id, image));
+    // The picture of `key`, while its files stay the same.
+    fn picture(&self, key: &str) -> Option<Arc<Picture>> {
+        let picture = self.pictures.lock().ok()?.get(key).cloned()?;
+        picture.is_current().then_some(picture)
+    }
+
+    fn add_picture(&self, key: String, picture: &Arc<Picture>) {
+        if let Ok(mut pictures) = self.pictures.lock() {
+            pictures.insert(key, Arc::clone(picture));
         }
-        if let Ok(mut cache) = self.images.lock() {
-            *cache = kept;
+    }
+
+    // Drops pictures the last recipe does not use.
+    fn keep_pictures<'p>(&self, used: impl Iterator<Item = &'p Arc<Picture>> + Clone) {
+        if let Ok(mut pictures) = self.pictures.lock() {
+            pictures.retain(|_, picture| used.clone().any(|p| Arc::ptr_eq(p, picture)));
         }
-        Ok(images)
     }
 }
 

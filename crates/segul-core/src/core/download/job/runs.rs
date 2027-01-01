@@ -61,7 +61,7 @@ impl DownloadJob {
             let host = match source {
                 DatabaseSource::GenBank => endpoint_host(&self.endpoints.genbank_efetch),
                 DatabaseSource::Ena => endpoint_host(&self.endpoints.ena_fasta_base),
-                DatabaseSource::Ucsc => continue,
+                _ => continue,
             }
             .unwrap_or_else(|| "eutils.ncbi.nlm.nih.gov".to_string());
             let concurrency = self.client.limiter().max_limit(&host);
@@ -354,16 +354,19 @@ impl DownloadJob {
             match outcome {
                 Ok(saved) => {
                     for (part, remote, size) in saved {
-                        let remote_name = Url::parse(&remote.url)
-                            .ok()
-                            .and_then(|u| {
-                                u.path_segments()
-                                    .and_then(|mut s| s.next_back().map(str::to_string))
-                            })
-                            .unwrap_or_else(|| record.accession.clone());
-                        let (stem, extension) = split_file_name(&remote_name, record.content);
-                        let name = self.unique_name(&safe_name(stem), extension, "-");
+                        let name = match &remote.name {
+                            Some(name) => self.unique_file_name(name),
+                            None => {
+                                let name = url_file_name(&remote.url)
+                                    .unwrap_or_else(|| record.accession.clone());
+                                let (stem, extension) = split_file_name(&name, record.content);
+                                self.unique_name(&safe_name(stem), extension, "-")
+                            }
+                        };
                         fs::rename(&part, staging.join(&name))?;
+                        if remote.md5.is_none() {
+                            self.files_without_md5.push(name.clone());
+                        }
                         self.file_names.push(name.clone());
                         self.add_source(&record, &name, &remote.url, "", "", 0);
                         tracker.add_completed_bytes(size);
@@ -453,10 +456,13 @@ impl DownloadJob {
         while let Some(joined) = handles.join_next().await {
             let (record, ready, outcome) = joined??;
             match outcome {
-                Ok((url, raw_size)) => {
+                Ok((url, raw_size, has_md5)) => {
                     let stem = stem_of(&record);
                     let name = self.unique_name(&stem, ".fna", "_");
                     fs::rename(&ready, staging.join(&name))?;
+                    if !has_md5 {
+                        self.files_without_md5.push(name.clone());
+                    }
                     self.file_names.push(name.clone());
                     self.add_source(&record, &name, &url, "", "", 0);
                     self.done.insert(record.key());
@@ -476,6 +482,11 @@ impl DownloadJob {
         }
         Ok(())
     }
+}
+
+fn url_file_name(url: &str) -> Option<String> {
+    let url = Url::parse(url).ok()?;
+    url.path_segments()?.next_back().map(str::to_string)
 }
 
 /// Splits a file name into its stem and the extension to save it with.

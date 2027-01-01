@@ -12,6 +12,10 @@ pub(crate) enum DownloadSubcommand {
     Sequence(SequenceDownloadArgs),
     #[command(about = "Download multi-genome alignments from UCSC", name = "maf")]
     Maf(MafDownloadArgs),
+    #[command(about = "Download published trees", name = "tree")]
+    Tree(TreeDownloadArgs),
+    #[command(about = "Download files of Zenodo records", name = "zenodo")]
+    Zenodo(ZenodoDownloadArgs),
 }
 
 #[derive(Args)]
@@ -68,6 +72,70 @@ pub(crate) struct MafDownloadArgs {
     #[command(flatten)]
     pub(crate) save: DownloadSaveArgs,
     #[arg(short, long, help = "Output path", default_value = "Download-MAF")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(after_help = "See the trees with --list first. A large group can have hundreds.")]
+pub(crate) struct TreeDownloadArgs {
+    #[arg(
+        value_name = "TAXON|STUDY|DOI|GENOME",
+        help = "Taxon, study ID, or DOI in Open Tree of Life, or a UCSC genome"
+    )]
+    pub(crate) query: String,
+    #[arg(
+        long,
+        help = "Database to download from",
+        default_value = "opentree",
+        value_parser = builder::PossibleValuesParser::new(["opentree", "ucsc"]),
+    )]
+    pub(crate) source: String,
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        help = "Download only these trees (comma-separated)"
+    )]
+    pub(crate) tree: Vec<String>,
+    #[arg(long, help = "List trees without downloading")]
+    pub(crate) list: bool,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Tree")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(after_help = "Archives are saved as they are. Check file sizes with --list first.")]
+pub(crate) struct ZenodoDownloadArgs {
+    #[arg(
+        value_name = "RECORD|DOI|LINK",
+        help = "Record number, DOI of the record or its paper, or link"
+    )]
+    pub(crate) record: String,
+    #[arg(
+        short = 't',
+        long = "type",
+        value_name = "TYPE",
+        value_delimiter = ',',
+        help = "Download only these file types (comma-separated)",
+        value_parser = builder::PossibleValuesParser::new([
+            "sequence", "tree", "reads", "contigs", "maf", "bed", "partition", "archive",
+        ]),
+    )]
+    pub(crate) kinds: Vec<String>,
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        help = "Download only these files (comma-separated)"
+    )]
+    pub(crate) file: Vec<String>,
+    #[arg(long, help = "List files and their size without downloading")]
+    pub(crate) list: bool,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Zenodo")]
     pub(crate) output: PathBuf,
 }
 

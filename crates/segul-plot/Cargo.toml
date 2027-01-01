@@ -20,6 +20,7 @@ typst = [
     "dep:typst-svg",
     "dep:typst-render",
     "dep:fontdb",
+    "dep:image",
     "dep:log",
 ]
 
@@ -30,6 +31,7 @@ serde.workspace = true
 serde_json.workspace = true
 log = { workspace = true, optional = true }
 fontdb = { workspace = true, optional = true }
+image = { workspace = true, optional = true }
 typst = { workspace = true, optional = true }
 typst-layout = { workspace = true, optional = true }
 typst-pdf = { workspace = true, optional = true }

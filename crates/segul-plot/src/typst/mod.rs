@@ -8,6 +8,8 @@
 mod compile;
 pub mod compose;
 mod emit;
+#[cfg(feature = "typst")]
+pub mod import;
 pub mod items;
 pub mod markup;
 pub mod recipe;

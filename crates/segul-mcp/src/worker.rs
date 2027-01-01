@@ -230,6 +230,7 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
                 input_dir: None,
                 history: None,
             };
+            refuse_download(kind)?;
             let report = execute_task(kind, &params, &primary, &auxiliary, &output_dir, &ctx)?;
             let rpath = find_written_report_path(&output_dir, prefix.as_deref());
             Ok(WorkerResponse::TaskOk {
@@ -245,6 +246,9 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             frontend_version,
             ..
         } => {
+            for step in &recipe.steps {
+                refuse_download(step.kind)?;
+            }
             fs::create_dir_all(&output_dir)?;
             let recipe_file = output_dir.join("segul-workflow.json");
             recipe.write(&recipe_file)?;
@@ -305,6 +309,14 @@ fn execute_worker_job(job: WorkerJob) -> Result<WorkerResponse> {
             })
         }
     }
+}
+
+/// Assistants cannot start downloads, and reports can name any file.
+fn refuse_download(kind: TaskKind) -> Result<()> {
+    if kind == TaskKind::Download {
+        bail!("Downloads cannot be repeated here. Use SEGUI or `segul run`");
+    }
+    Ok(())
 }
 
 fn parse_plot_format(raw: &str) -> Result<PlotFormat> {
@@ -445,4 +457,16 @@ fn make_temp_job_dir(scratch_root: &Path) -> Result<PathBuf> {
     let dir = scratch_root.join(format!("job-{}-{}", std::process::id(), stamp));
     fs::create_dir_all(&dir)?;
     Ok(dir)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_downloads_are_refused() {
+        let err = refuse_download(TaskKind::Download).unwrap_err();
+        assert!(err.to_string().contains("cannot be repeated"));
+        assert!(refuse_download(TaskKind::TreeInfer).is_ok());
+    }
 }

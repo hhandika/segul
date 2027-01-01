@@ -48,6 +48,7 @@ assert_cmd = "2.*"
 predicates = "3.*"
 tempfile = "3.27.0"
 fontdb = "0.23.0"
+image = { version = "0.25.10", default-features = false, features = ["png", "tiff"] }
 typst = "0.15.1"
 typst-layout = "0.15.1"
 typst-pdf = "0.15.1"

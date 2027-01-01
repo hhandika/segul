@@ -147,7 +147,7 @@ pub(super) async fn fetch_and_prepare_assembly(
     endpoints: &Endpoints,
     tracker: &Arc<ProgressTracker>,
     cancel: &CancelSignal,
-) -> Result<(String, u64)> {
+) -> Result<(String, u64, bool)> {
     let stream_id = tracker.alloc_stream();
     tracker.set_stage(DownloadStage::Downloading, None, None);
 
@@ -183,6 +183,7 @@ pub(super) async fn fetch_and_prepare_assembly(
         tracker.set_stage(DownloadStage::Verifying, None, None);
         let raw_size = fs::metadata(raw)?.len();
         let remote = RemoteFile {
+            name: None,
             url: first.url.clone(),
             bytes: first.bytes,
             md5: expected,
@@ -197,7 +198,7 @@ pub(super) async fn fetch_and_prepare_assembly(
             decompress_fasta(&raw_path, &ready_path, &cancel_clone)
         })
         .await??;
-        return Ok((first.url.clone(), raw_size));
+        return Ok((first.url.clone(), raw_size, remote.md5.is_some()));
     }
 
     let Some(expected_bases) = record.length else {
@@ -249,7 +250,7 @@ pub(super) async fn fetch_and_prepare_assembly(
     })
     .await??;
 
-    Ok((fasta_url.to_string(), raw_size))
+    Ok((fasta_url.to_string(), raw_size, false))
 }
 
 pub(super) async fn fetch_ncbi_checksum(
@@ -388,9 +389,7 @@ pub(super) fn build_sequence_request(
                 recorded_url: recorded,
             })
         }
-        DatabaseSource::Ucsc => {
-            Err(DownloadError("UCSC has no sequence records.".to_string()).into())
-        }
+        other => Err(DownloadError(format!("{} has no sequence records.", other.label())).into()),
     }
 }
 

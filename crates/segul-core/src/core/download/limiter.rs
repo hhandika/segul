@@ -38,11 +38,13 @@ pub enum HostClass {
     EnaApi,
     EnaBulk,
     Ucsc,
+    Zenodo,
+    OpenTree,
     Other,
 }
 
 impl HostClass {
-    /// Classifies a hostname for NCBI, EMBL-EBI, and UCSC rate and connection limits.
+    /// Classifies a hostname for its rate and connection limits.
     pub fn classify(host: &str) -> Self {
         let lower = host.trim().to_ascii_lowercase();
         if lower == "eutils.ncbi.nlm.nih.gov" || lower.starts_with("eutils.ncbi.") {
@@ -55,6 +57,10 @@ impl HostClass {
             Self::EnaBulk
         } else if lower.ends_with(".ucsc.edu") {
             Self::Ucsc
+        } else if lower == "zenodo.org" {
+            Self::Zenodo
+        } else if lower.ends_with(".opentreeoflife.org") {
+            Self::OpenTree
         } else {
             Self::Other
         }
@@ -74,6 +80,9 @@ impl HostClass {
             Self::EnaApi | Self::EnaBulk => (8, Duration::from_millis(100)),
             // UCSC states no limit, so stay low.
             Self::Ucsc => (2, Duration::from_millis(100)),
+            // Zenodo refuses about 30 searches a minute, and bursts of files.
+            Self::Zenodo => (2, Duration::from_millis(1000)),
+            Self::OpenTree => (2, Duration::from_millis(200)),
             Self::Other => (8, Duration::from_millis(10)),
         }
     }

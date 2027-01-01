@@ -57,7 +57,7 @@ pub struct PreparedBatch {
 pub fn read_header(source: DatabaseSource, header: &str) -> FastaOrigin {
     match source {
         DatabaseSource::GenBank => read_genbank_header(header),
-        DatabaseSource::Ena | DatabaseSource::Ucsc => read_ena_header(header),
+        _ => read_ena_header(header),
     }
 }
 
@@ -394,6 +394,7 @@ mod tests {
             title: String::new(),
             length: Some(12),
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         };

@@ -40,6 +40,7 @@ pub enum ReportStatistics {
     TreeInfer(TreeInferStats),
     TreeSummary(TreeSummaryStats),
     TreeDistance(TreeDistanceStats),
+    Download(DownloadStats),
     Counts(TaskCounts),
     Raw(Value),
 }
@@ -67,6 +68,7 @@ impl ReportStatistics {
             TaskKind::TreeInfer => Self::TreeInfer(serde_json::from_value(v)?),
             TaskKind::TreeSummary => Self::TreeSummary(serde_json::from_value(v)?),
             TaskKind::TreeDistance => Self::TreeDistance(serde_json::from_value(v)?),
+            TaskKind::Download => Self::Download(serde_json::from_value(v)?),
             _ => match serde_json::from_value::<TaskCounts>(v.clone()) {
                 Ok(counts) => Self::Counts(counts),
                 Err(_) => Self::Raw(v),
@@ -96,6 +98,7 @@ impl ReportStatistics {
             Self::TreeInfer(r) => serde_json::to_value(r),
             Self::TreeSummary(r) => serde_json::to_value(r),
             Self::TreeDistance(r) => serde_json::to_value(r),
+            Self::Download(r) => serde_json::to_value(r),
             Self::Counts(r) => serde_json::to_value(r),
             Self::Raw(v) => Ok(v.clone()),
         };
@@ -493,6 +496,32 @@ pub struct TreeDistanceStats {
     pub allow_partial_taxa: bool,
     pub mean_shared_taxa: Option<f64>,
     pub metrics: Vec<TreeDistanceMetricSummary>,
+}
+
+/// Result of a download.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadStats {
+    /// Records asked for.
+    pub records: usize,
+    pub records_saved: usize,
+    pub files: usize,
+    pub size_bytes: u64,
+    /// Records that were not saved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<DownloadFailureStats>,
+    /// Saved files that the database gives no MD5 for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files_without_md5: Vec<String>,
+    /// Files that differ from those of the run this one repeats.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub changed_files: Vec<String>,
+}
+
+/// A record that was not saved.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadFailureStats {
+    pub accession: String,
+    pub reason: String,
 }
 
 /// Concise counts for transform and utility tasks.

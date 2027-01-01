@@ -11,7 +11,7 @@ use segul_plot::spec::PlotFormat;
 use segul_plot::typst::TypstPdfStandard;
 use segul_plot::typst::compose::PageSize;
 use segul_plot::typst::recipe::{
-    FigureRecipe, RecipeExport, RecipeFormat, RecipePage, RecipePanel, RecipeSource,
+    FigureRecipe, RecipeExport, RecipeFormat, RecipePage, RecipePanel, RecipeSource, TYPST_SOURCE,
 };
 
 use super::colors::with_hex_colors;
@@ -105,7 +105,7 @@ impl<'a> FigureExport<'a> {
             None => self.draw_pages(output, &check)?,
         };
         let files = drawn.files;
-        let (inputs, sources) = self.inputs();
+        let (inputs, sources) = self.inputs()?;
         let params = FigureComposeParams {
             file_name: output
                 .file_name()
@@ -142,6 +142,12 @@ impl<'a> FigureExport<'a> {
         Ok(FigureFiles { files, report })
     }
 
+    fn renderer(&self) -> FigureRenderer<'_> {
+        self.renderer
+            .with_fonts(self.fonts)
+            .with_font_family(self.font_family)
+    }
+
     // Writes the only source of the recipe.
     fn draw_alone(
         &self,
@@ -173,7 +179,7 @@ impl<'a> FigureExport<'a> {
 
     // Writes the pages of the recipe.
     fn draw_pages(&self, output: &Path, check: &impl Fn() -> Result<()>) -> Result<DrawnFigure> {
-        let mut composition = self.renderer.compose(self.recipe)?;
+        let mut composition = self.renderer().compose(self.recipe)?;
         if composition.layout.font_family.is_none() {
             composition.layout.font_family = self.font_family.map(str::to_string);
         }
@@ -201,7 +207,7 @@ impl<'a> FigureExport<'a> {
 
     // Every file the figure reads, in report order, and which of them each
     // source reads.
-    fn inputs(&self) -> (Vec<PathBuf>, BTreeMap<String, FigureSourceInputs>) {
+    fn inputs(&self) -> Result<(Vec<PathBuf>, BTreeMap<String, FigureSourceInputs>)> {
         let used = self.used_sources();
         let mut files: Vec<PathBuf> = used
             .values()
@@ -210,6 +216,15 @@ impl<'a> FigureExport<'a> {
             .filter(|path| path.is_file())
             .cloned()
             .collect();
+        // Typst files may read others in their folder.
+        let family = self.recipe.layout.font_family.as_deref();
+        let renderer = self.renderer();
+        for source in self.recipe.image_sources().into_values() {
+            if source.kind == TYPST_SOURCE {
+                let picture = renderer.picture(source, family)?;
+                files.extend(picture.files().map(Path::to_path_buf));
+            }
+        }
         files.sort();
         files.dedup();
         alphanumeric_sort::sort_path_slice(&mut files);
@@ -224,7 +239,7 @@ impl<'a> FigureExport<'a> {
                 Some((id.to_string(), inputs))
             })
             .collect();
-        (files, sources)
+        Ok((files, sources))
     }
 
     // Path of each source on a page, and of its right tree.
@@ -462,6 +477,59 @@ mod test {
         let again = dir.path().join("again").join("figure.typ");
         write(&read, &again);
         assert_eq!(fs::read_to_string(&again).unwrap(), expected());
+    }
+
+    #[test]
+    fn test_imported_files_are_inputs() {
+        let dir = TempDir::new().unwrap();
+        let data = dir.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let svg = "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"80\" height=\"40\">\
+            <rect width=\"80\" height=\"40\" fill=\"#1b9e77\"/></svg>";
+        fs::write(data.join("plot.svg"), svg).unwrap();
+        fs::write(data.join("style.typ"), "#let width = 90pt").unwrap();
+        fs::write(
+            data.join("figure.typ"),
+            "#import \"style.typ\": width\n\
+             #set page(width: width, height: 45pt, margin: 0pt)\nA#pagebreak()B",
+        )
+        .unwrap();
+        let mut recipe = FigureRecipe::default();
+        recipe.layout.page = PageSize::Fit;
+        recipe.export.format = RecipeFormat::Typst;
+        let mut typst = RecipeSource::new(TYPST_SOURCE, data.join("figure.typ"));
+        typst.settings = serde_json::json!({ "page": 2 });
+        recipe.sources.insert("typst-1".into(), typst);
+        let svg = RecipeSource::new("image", data.join("plot.svg"));
+        recipe.sources.insert("image-1".into(), svg);
+        let panels = vec![RecipePanel::new("typst-1"), RecipePanel::new("image-1")];
+        recipe.pages.push(RecipePage::new(2, 1, panels));
+
+        let fonts = PlotFonts::system();
+        let files = FigureExport::new(&recipe, &fonts)
+            .with_report_context(context())
+            .write(&dir.path().join("out").join("figure.typ"))
+            .unwrap();
+        // The source and two images.
+        assert_eq!(files.files.len(), 3);
+        let report = &files.report.report;
+        assert_eq!(report.inputs.primary.len(), 3);
+
+        // Folders that move together draw the same figure.
+        let moved = dir.path().join("moved");
+        fs::rename(&data, &moved).unwrap();
+        let opts = RerunOptions {
+            input_base: Some(moved.clone()),
+            output_dir: Some(dir.path().join("again")),
+            verify_inputs: true,
+            ..RerunOptions::default()
+        };
+        rerun_report(&files.report.path, &opts).unwrap();
+        let text =
+            |folder: &str| fs::read_to_string(dir.path().join(folder).join("figure.typ")).unwrap();
+        assert_eq!(text("out"), text("again"));
+        fs::write(moved.join("style.typ"), "#let width = 10pt").unwrap();
+        assert!(rerun_report(&files.report.path, &opts).is_err());
     }
 
     #[test]

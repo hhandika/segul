@@ -39,6 +39,8 @@ pub enum TaskKind {
     ReadSummary,
     #[serde(rename = "figure.compose")]
     FigureCompose,
+    #[serde(rename = "download")]
+    Download,
     #[serde(rename = "maf.summary")]
     MafSummary,
     #[serde(rename = "maf.convert")]
@@ -92,6 +94,7 @@ impl TaskKind {
             Self::ContigSummary => "contig.summary",
             Self::ReadSummary => "read.summary",
             Self::FigureCompose => "figure.compose",
+            Self::Download => "download",
             Self::MafSummary => "maf.summary",
             Self::MafConvert => "maf.convert",
             Self::SequenceAdd => "sequence.add",
@@ -128,6 +131,7 @@ impl TaskKind {
             Self::ContigSummary => "Contig summary",
             Self::ReadSummary => "Read summary",
             Self::FigureCompose => "Figure composition",
+            Self::Download => "Download",
             Self::MafSummary => "MAF summary",
             Self::MafConvert => "MAF conversion",
             Self::SequenceAdd => "Sequence addition",
@@ -186,6 +190,7 @@ impl FromStr for TaskKind {
             "contig.summary" => Ok(Self::ContigSummary),
             "read.summary" => Ok(Self::ReadSummary),
             "figure.compose" => Ok(Self::FigureCompose),
+            "download" => Ok(Self::Download),
             "maf.summary" => Ok(Self::MafSummary),
             "maf.convert" => Ok(Self::MafConvert),
             "sequence.add" => Ok(Self::SequenceAdd),
@@ -208,7 +213,7 @@ impl FromStr for TaskKind {
     }
 }
 
-/// Typed parameters for all 30 SEGUL tasks, dispatched explicitly by [`TaskKind`].
+/// Typed parameters for all SEGUL tasks, dispatched explicitly by [`TaskKind`].
 #[derive(Debug, Clone, PartialEq)]
 pub enum TaskParameters {
     AlignSummary(AlignSummaryParams),
@@ -224,6 +229,7 @@ pub enum TaskParameters {
     ContigSummary(ContigSummaryParams),
     ReadSummary(ReadSummaryParams),
     FigureCompose(Box<FigureComposeParams>),
+    Download(DownloadParams),
     MafSummary(MafSummaryParams),
     MafConvert(MafConvertParams),
     SequenceAdd(SequenceAddParams),
@@ -261,6 +267,7 @@ impl TaskParameters {
             TaskKind::ContigSummary => Self::ContigSummary(serde_json::from_value(v)?),
             TaskKind::ReadSummary => Self::ReadSummary(serde_json::from_value(v)?),
             TaskKind::FigureCompose => Self::FigureCompose(serde_json::from_value(v)?),
+            TaskKind::Download => Self::Download(serde_json::from_value(v)?),
             TaskKind::MafSummary => Self::MafSummary(serde_json::from_value(v)?),
             TaskKind::MafConvert => Self::MafConvert(serde_json::from_value(v)?),
             TaskKind::SequenceAdd => Self::SequenceAdd(serde_json::from_value(v)?),
@@ -298,6 +305,7 @@ impl TaskParameters {
             Self::ContigSummary(p) => serde_json::to_value(p),
             Self::ReadSummary(p) => serde_json::to_value(p),
             Self::FigureCompose(p) => serde_json::to_value(p),
+            Self::Download(p) => serde_json::to_value(p),
             Self::MafSummary(p) => serde_json::to_value(p),
             Self::MafConvert(p) => serde_json::to_value(p),
             Self::SequenceAdd(p) => serde_json::to_value(p),
@@ -318,6 +326,65 @@ impl TaskParameters {
         };
         v.context("Failed serializing task parameters")
     }
+}
+
+/// Records saved from public databases, and how they were written.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadParams {
+    pub records: Vec<DownloadRecordSpec>,
+    /// How sequences are split across files, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grouping: Option<String>,
+    /// How sequences are named, when not the default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub naming: Option<String>,
+    /// Gene the coding sequences were filtered by.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gene: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub file_name: String,
+    /// Whether coding sequences start at their first complete codon.
+    #[serde(default)]
+    pub trim_to_frame: bool,
+}
+
+/// One saved record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadRecordSpec {
+    pub database: String,
+    pub content: String,
+    pub accession: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub organism: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub title: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+    #[serde(default)]
+    pub codon_start: u32,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub gene: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub reference: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub doi: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub license: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<DownloadFileSpec>,
+}
+
+/// A remote file of a record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadFileSpec {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<u64>,
+    /// MD5 from the database.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub md5: Option<String>,
 }
 
 /// A composed figure and everything that draws it again.

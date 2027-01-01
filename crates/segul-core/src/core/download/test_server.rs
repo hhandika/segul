@@ -69,6 +69,8 @@ impl TestServer {
             ena_report_base: format!("{base}/assembly"),
             ucsc_api: base.clone(),
             ucsc_files: base.clone(),
+            zenodo_api: format!("{base}/zenodo"),
+            open_tree_api: format!("{base}/opentree"),
         }
     }
 }

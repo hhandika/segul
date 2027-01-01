@@ -18,6 +18,7 @@ use super::types::{
     DatabaseSource, DownloadConfig, DownloadContent, DownloadError, DownloadOptions,
     DownloadProgressReporter, DownloadRecord, RemoteFile,
 };
+use crate::report::ReportContext;
 
 static GENOME_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"^[A-Za-z][A-Za-z0-9_]{1,40}$").expect("Valid genome regex"));
@@ -52,7 +53,7 @@ pub struct MafAlignment {
     /// Number of genomes, with the reference.
     pub genome_count: usize,
     pub files: Vec<MafFile>,
-    checksum_urls: Vec<String>,
+    pub(super) checksum_urls: Vec<String>,
 }
 
 impl MafAlignment {
@@ -104,12 +105,23 @@ pub fn find_maf_alignments(genome: &str, config: &DownloadConfig) -> Result<Vec<
     ))
 }
 
-async fn find_alignments(
+pub(super) async fn find_alignments(
     genome: &str,
     client: &ArchiveClient,
     endpoints: &Endpoints,
     cancel: &CancelSignal,
 ) -> Result<Vec<MafAlignment>> {
+    let files = list_files(genome, client, endpoints, cancel).await?;
+    Ok(group_files(genome, &files, &endpoints.ucsc_files))
+}
+
+/// Files of a UCSC genome, with their path and size.
+pub(super) async fn list_files(
+    genome: &str,
+    client: &ArchiveClient,
+    endpoints: &Endpoints,
+    cancel: &CancelSignal,
+) -> Result<Vec<Value>> {
     if !GENOME_RE.is_match(genome) {
         bail!("{genome} is not a UCSC genome name, such as mm39");
     }
@@ -123,9 +135,11 @@ async fn find_alignments(
     if status != 200 {
         return Err(unreadable().into());
     }
-    let json: Value = serde_json::from_str(&body).map_err(|_| unreadable())?;
-    let files = json["urlList"].as_array().ok_or_else(unreadable)?;
-    Ok(group_files(genome, files, &endpoints.ucsc_files))
+    let mut json: Value = serde_json::from_str(&body).map_err(|_| unreadable())?;
+    match json["urlList"].take() {
+        Value::Array(files) => Ok(files),
+        _ => Err(unreadable().into()),
+    }
 }
 
 fn group_files(genome: &str, files: &[Value], base: &str) -> Vec<MafAlignment> {
@@ -192,6 +206,7 @@ pub struct MafDownload<'a> {
     output: &'a Path,
     config: DownloadConfig,
     interrupted: Option<Arc<AtomicBool>>,
+    ctx: ReportContext,
 }
 
 impl<'a> MafDownload<'a> {
@@ -201,7 +216,14 @@ impl<'a> MafDownload<'a> {
             output,
             config,
             interrupted: None,
+            ctx: ReportContext::default(),
         }
+    }
+
+    /// Set the frontend, checksums, and history of the report.
+    pub fn with_report_context(mut self, ctx: ReportContext) -> Self {
+        self.ctx = ctx;
+        self
     }
 
     /// Set `interrupted` on Ctrl+C instead of ending the program, so the
@@ -228,7 +250,8 @@ impl<'a> MafDownload<'a> {
         reporter: Arc<dyn DownloadProgressReporter>,
     ) -> Result<DownloadOutcome> {
         ensure_empty(self.output)?;
-        let checksums = self.read_checksums(&client).await?;
+        let cancel = CancelSignal::new();
+        let checksums = read_checksums(&client, &self.alignment.checksum_urls, &cancel).await?;
         let records: Vec<DownloadRecord> = self
             .alignment
             .files
@@ -247,24 +270,11 @@ impl<'a> MafDownload<'a> {
             false,
             self.output,
             Endpoints::default(),
+            Vec::new(),
+            self.ctx.clone(),
             reporter,
         )
         .await
-    }
-
-    /// MD5 of each file name. Files can lack one, but a list must be readable.
-    async fn read_checksums(&self, client: &ArchiveClient) -> Result<HashMap<String, String>> {
-        let mut checksums = HashMap::new();
-        for url in &self.alignment.checksum_urls {
-            let (status, body) = client
-                .read_text(&Url::parse(url)?, None, &CancelSignal::new(), &|_, _| {})
-                .await?;
-            if status != 200 {
-                bail!("UCSC did not return its checksums. Try again");
-            }
-            checksums.extend(parse_checksums(&body));
-        }
-        Ok(checksums)
     }
 
     fn record(&self, file: &MafFile, checksums: &HashMap<String, String>) -> DownloadRecord {
@@ -277,14 +287,35 @@ impl<'a> MafDownload<'a> {
             title: format!("{} {}", self.alignment.genome, self.alignment.name),
             length: None,
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: vec![RemoteFile {
+                name: None,
                 url: file.url.clone(),
                 bytes: Some(file.bytes),
                 md5: checksums.get(file_name).cloned(),
             }],
         }
     }
+}
+
+/// MD5 of each file name. Files can lack one, but a list must be readable.
+pub(super) async fn read_checksums(
+    client: &ArchiveClient,
+    urls: &[String],
+    cancel: &CancelSignal,
+) -> Result<HashMap<String, String>> {
+    let mut checksums = HashMap::new();
+    for url in urls {
+        let (status, body) = client
+            .read_text(&Url::parse(url)?, None, cancel, &|_, _| {})
+            .await?;
+        if status != 200 {
+            bail!("UCSC did not return its checksums. Try again");
+        }
+        checksums.extend(parse_checksums(&body));
+    }
+    Ok(checksums)
 }
 
 fn parse_checksums(text: &str) -> HashMap<String, String> {

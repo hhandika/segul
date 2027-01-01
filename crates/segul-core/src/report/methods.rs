@@ -9,9 +9,13 @@ use anyhow::Result;
 
 use super::RunReport;
 use super::spec::{
-    AlignEditParams, AlignTrimCriterion, AlignTrimParams, TaskParameters, TreeEditParams,
+    AlignEditParams, AlignTrimCriterion, AlignTrimParams, DownloadParams, TaskParameters,
+    TreeEditParams,
 };
 use super::workflow::{WorkflowRecipe, collect_chain_with_paths};
+
+/// Accessions listed in the text. Reports hold all.
+const MAX_ACCESSIONS: usize = 20;
 
 /// Output format for generated Methods text.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -199,6 +203,9 @@ fn render_workflow_methods(workflow: &WorkflowRecipe, format: MethodsFormat) -> 
 
 fn describe_report_step(report: &RunReport) -> String {
     let param_summary = summarize_params(report);
+    if let Ok(TaskParameters::Download(params)) = report.typed_parameters() {
+        return describe_download(report, &params);
+    }
     format!(
         "Processed {} primary input file(s) producing {} output file(s) ({}; checksum mode: {}).",
         report.inputs.primary.len(),
@@ -206,6 +213,59 @@ fn describe_report_step(report: &RunReport) -> String {
         param_summary,
         report.run.checksum_mode
     )
+}
+
+// Downloads have no input files, and name their source instead.
+fn describe_download(report: &RunReport, params: &DownloadParams) -> String {
+    let outputs = &report.outputs.files;
+    let files = outputs.iter().filter(|f| f.role != "sources").count();
+    let mut text = format!(
+        "Downloaded {} record(s) as {} file(s) from {} on {} ({}; checksum mode: {}).",
+        params.records.len(),
+        files,
+        databases(params).join(", "),
+        report
+            .run
+            .timestamp_utc
+            .split('T')
+            .next()
+            .unwrap_or_default(),
+        describe_value_params(report.kind, &report.parameters),
+        report.run.checksum_mode
+    );
+    let mut cited: Vec<String> = Vec::new();
+    for record in &params.records {
+        let doi = match &*record.doi {
+            "" => String::new(),
+            doi => format!(" https://doi.org/{doi}"),
+        };
+        let source = format!("{}{doi}", record.reference);
+        if !source.is_empty() && !cited.contains(&source) {
+            cited.push(source);
+        }
+    }
+    if !cited.is_empty() {
+        let _ = write!(text, " Data: {}", cited.join("; "));
+    }
+    text
+}
+
+fn databases(params: &DownloadParams) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for record in &params.records {
+        let name = match &*record.database {
+            "genbank" => "GenBank",
+            "ena" => "ENA",
+            "ucsc" => "UCSC",
+            "zenodo" => "Zenodo",
+            "opentree" => "Open Tree of Life",
+            other => other,
+        };
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
 }
 
 fn summarize_params(report: &RunReport) -> String {
@@ -381,6 +441,19 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
                 .sum::<usize>(),
             p.file_name
         ),
+        TaskParameters::Download(p) => {
+            let mut accessions: Vec<&str> = p.records.iter().map(|r| &*r.accession).collect();
+            let rest = accessions.len().saturating_sub(MAX_ACCESSIONS);
+            accessions.truncate(MAX_ACCESSIONS);
+            let mut text = format!("records={}", accessions.join(", "));
+            if rest > 0 {
+                let _ = write!(text, ", and {rest} more");
+            }
+            if !p.gene.is_empty() {
+                let _ = write!(text, "; gene={}", p.gene);
+            }
+            text
+        }
         TaskParameters::MafSummary(p) => format!(
             "naming={}, ref_species={}",
             p.naming,

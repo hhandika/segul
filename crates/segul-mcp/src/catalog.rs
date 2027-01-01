@@ -166,6 +166,7 @@ fn summary_of(kind: TaskKind) -> &'static str {
         TaskKind::AlignEdit => "Repeat the edits of an alignment from its report",
         TaskKind::TreeEdit => "Repeat the edits of a tree from its report",
         TaskKind::FigureCompose => "Draw a composed figure again from its report",
+        TaskKind::Download => "Download records again from a report, outside this server",
         TaskKind::MafSummary => "Summarize whole-genome MAF alignments across files and species",
         TaskKind::MafConvert => "Extract and filter MAF blocks or BED loci into alignments",
         TaskKind::SequenceAdd => "Add sequences from source files into destination files",
@@ -202,7 +203,9 @@ fn cli_subcommand_of(kind: TaskKind) -> &'static str {
         TaskKind::PartitionConvert => "partition convert",
         TaskKind::ContigSummary => "contig summary",
         TaskKind::ReadSummary => "read summary",
-        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose => "run",
+        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose | TaskKind::Download => {
+            "run"
+        }
         TaskKind::MafSummary => "maf summary",
         TaskKind::MafConvert => "maf convert",
         TaskKind::SequenceAdd => "sequence add",
@@ -419,7 +422,7 @@ fn schema_of(kind: TaskKind) -> Value {
                 "prefix": opt_str()
             }
         }),
-        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose => {
+        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose | TaskKind::Download => {
             json!({ "type": "object" })
         }
         TaskKind::MafSummary => json!({
@@ -743,7 +746,9 @@ pub fn example_of(kind: TaskKind) -> Value {
             "qc_profile": "auto",
             "prefix": null
         }),
-        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose => json!({}),
+        TaskKind::AlignEdit | TaskKind::TreeEdit | TaskKind::FigureCompose | TaskKind::Download => {
+            json!({})
+        }
         TaskKind::MafSummary => json!({
             "naming": "assembly_prefix",
             "ref_species": null,

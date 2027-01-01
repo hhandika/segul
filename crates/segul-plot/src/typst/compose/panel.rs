@@ -30,6 +30,13 @@ pub enum PanelContent {
         width_pt: f64,
         height_pt: f64,
     },
+    /// The image of the composition named `source`. It shrinks to fit its
+    /// cell and is centered across it.
+    Image {
+        source: String,
+        width_pt: f64,
+        height_pt: f64,
+    },
 }
 
 impl PanelContent {
@@ -41,6 +48,11 @@ impl PanelContent {
                 f64::from(spec.style.height.max(1)) * PX_TO_PT,
             ),
             Self::Block {
+                width_pt,
+                height_pt,
+                ..
+            }
+            | Self::Image {
                 width_pt,
                 height_pt,
                 ..
@@ -368,6 +380,7 @@ pub(super) fn emit_panel(
     b: &PanelBox,
     layout: &CompositionLayout,
     tokens: &ChartTokens,
+    image_path: impl Fn(&str) -> Option<String>,
 ) {
     let label = layout.panel_label(&panel.slot, b.number);
     let _ = writeln!(out, "// Panel {}", b.index + 1);
@@ -409,6 +422,31 @@ pub(super) fn emit_panel(
                 let _ = writeln!(out, "  {}", line);
             }
             let _ = writeln!(out, "])");
+            height_pt * scale
+        }
+        PanelContent::Image {
+            source,
+            width_pt,
+            height_pt,
+        } => {
+            let scale = (b.width_pt / width_pt)
+                .min(b.height_pt / height_pt)
+                .min(1.0);
+            let alt = panel
+                .slot
+                .title()
+                .map(|title| format!(", alt: {}", string(title)))
+                .unwrap_or_default();
+            let _ = writeln!(
+                out,
+                "#place(top + left, dx: {}pt, dy: {}pt, image({}, width: {}pt, height: {}pt{}))",
+                num(b.x_pt + (b.width_pt - width_pt * scale) / 2.0),
+                num(b.y_pt),
+                string(&image_path(source).unwrap_or_default()),
+                num(width_pt * scale),
+                num(height_pt * scale),
+                alt
+            );
             height_pt * scale
         }
     };

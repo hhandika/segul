@@ -22,8 +22,12 @@ static EDGE_PUNCT_RE: LazyLock<Regex> =
 pub enum DatabaseSource {
     GenBank,
     Ena,
-    /// Multi-genome alignments only.
+    /// Multi-genome alignments and their trees.
     Ucsc,
+    /// Files of published records.
+    Zenodo,
+    /// Trees of published studies.
+    OpenTree,
 }
 
 impl DatabaseSource {
@@ -33,7 +37,35 @@ impl DatabaseSource {
             Self::GenBank => "GenBank",
             Self::Ena => "ENA",
             Self::Ucsc => "UCSC",
+            Self::Zenodo => "Zenodo",
+            Self::OpenTree => "Open Tree of Life",
         }
+    }
+}
+
+impl DatabaseSource {
+    /// Every database, in display order.
+    pub const ALL: [Self; 5] = [
+        Self::GenBank,
+        Self::Ena,
+        Self::Ucsc,
+        Self::Zenodo,
+        Self::OpenTree,
+    ];
+
+    /// Lowercase name in reports.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::GenBank => "genbank",
+            Self::Ena => "ena",
+            Self::Ucsc => "ucsc",
+            Self::Zenodo => "zenodo",
+            Self::OpenTree => "opentree",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|source| source.key() == key)
     }
 }
 
@@ -47,6 +79,9 @@ pub enum DownloadContent {
     Assembly,
     /// Multi-genome alignment.
     Maf,
+    Tree,
+    /// A file of a published record, of any type.
+    Dataset,
 }
 
 impl DownloadContent {
@@ -59,6 +94,32 @@ impl DownloadContent {
             Self::Reads => "reads",
             Self::Assembly => "assembly",
             Self::Maf => "maf",
+            Self::Tree => "tree",
+            Self::Dataset => "dataset",
+        }
+    }
+
+    pub fn from_key_prefix(key: &str) -> Option<Self> {
+        [
+            Self::Nucleotide,
+            Self::Coding,
+            Self::Protein,
+            Self::Reads,
+            Self::Assembly,
+            Self::Maf,
+            Self::Tree,
+            Self::Dataset,
+        ]
+        .into_iter()
+        .find(|content| content.key_prefix() == key)
+    }
+
+    /// Role of the files in reports.
+    pub(super) fn role(self) -> &'static str {
+        match self {
+            Self::Nucleotide | Self::Coding | Self::Protein => "sequence",
+            Self::Maf => "alignment",
+            other => other.key_prefix(),
         }
     }
 
@@ -71,6 +132,8 @@ impl DownloadContent {
             Self::Reads => "Reads",
             Self::Assembly => "Assembly",
             Self::Maf => "Alignment",
+            Self::Tree => "Trees",
+            Self::Dataset => "Dataset",
         }
     }
 
@@ -114,12 +177,23 @@ pub enum RecordDownloadStatus {
     Failed,
 }
 
-/// A remote file associated with a read run or assembly.
+/// A remote file of a record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RemoteFile {
+    /// Name to save the file with, when its address has none.
+    pub name: Option<String>,
     pub url: String,
     pub bytes: Option<u64>,
     pub md5: Option<String>,
+}
+
+/// Where published data comes from.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Citation {
+    /// Authors, year, title, and publisher or journal.
+    pub reference: String,
+    pub doi: String,
+    pub license: String,
 }
 
 /// A selected archive record queued for download.
@@ -133,12 +207,20 @@ pub struct DownloadRecord {
     pub length: Option<u64>,
     pub codon_start: u32,
     pub gene: String,
+    pub citation: Citation,
     pub files: Vec<RemoteFile>,
 }
 
 impl DownloadRecord {
     /// Unique selection key matching SEGUI's `DatabaseRecord.key`.
     pub fn key(&self) -> String {
+        // These are names, which can end in what looks like a version.
+        if matches!(
+            self.content,
+            DownloadContent::Tree | DownloadContent::Dataset
+        ) {
+            return format!("{}:{}", self.content.key_prefix(), self.accession);
+        }
         format!(
             "{}:{}",
             self.content.key_prefix(),
@@ -259,6 +341,8 @@ impl DownloadReport {
 pub struct CompletedDownload {
     pub files: Vec<PathBuf>,
     pub data_type: Option<String>,
+    /// The `report.json` of the download.
+    pub report: PathBuf,
 }
 
 /// Error returned when a download is cancelled via [`DownloadProgressReporter`].
@@ -379,6 +463,7 @@ mod tests {
             title: String::new(),
             length,
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         }

@@ -43,6 +43,9 @@ pub const RECIPE_VERSION: u32 = 1;
 pub const RECIPE_EXTENSION: &str = "segul-figure.json";
 /// Source kind of image files.
 pub const IMAGE_SOURCE: &str = "image";
+/// Source kind of Typst files. Its settings hold the `page` to draw,
+/// counting from 1.
+pub const TYPST_SOURCE: &str = "typst";
 
 /// Export format remembered in a recipe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -145,6 +148,18 @@ impl RecipeSource {
             name: None,
             settings: serde_json::Value::Null,
         }
+    }
+
+    /// Whether the source is drawn as an image: an image or Typst file.
+    pub fn is_image(&self) -> bool {
+        matches!(self.kind.as_str(), IMAGE_SOURCE | TYPST_SOURCE)
+    }
+
+    /// Page of a Typst file to draw, counting from 1.
+    pub fn page(&self) -> usize {
+        self.settings["page"]
+            .as_u64()
+            .map_or(1, |page| page as usize)
     }
 }
 
@@ -382,10 +397,17 @@ impl FigureRecipe {
         })
     }
 
-    /// Sources the image items of all pages draw, by id.
+    /// Sources drawn as images by the panels and items of all pages, by id.
     pub fn image_sources(&self) -> BTreeMap<&str, &RecipeSource> {
+        let panels = self
+            .pages
+            .iter()
+            .flat_map(|p| &p.panels)
+            .filter_map(|p| Some((p.source.as_str(), self.sources.get(&p.source)?)))
+            .filter(|(_, source)| source.is_image());
         self.item_sources()
             .filter_map(|id| Some((id, self.sources.get(id)?)))
+            .chain(panels)
             .collect()
     }
 

@@ -67,6 +67,14 @@ pub struct WorkflowStep {
     pub output_subdir: String,
 }
 
+impl WorkflowStep {
+    /// Whether the step reads primary files from outside the workflow.
+    /// Downloads read none.
+    pub fn reads_files(&self) -> bool {
+        matches!(&self.inputs, WorkflowInputSource::Files { .. }) && self.kind != TaskKind::Download
+    }
+}
+
 impl WorkflowRecipe {
     /// Load a workflow recipe from `path`.
     pub fn from_path(path: &Path) -> Result<Self> {
@@ -90,16 +98,14 @@ impl WorkflowRecipe {
     /// Steps that read files from outside the workflow, as primary or
     /// auxiliary inputs. These are the inputs a frontend can swap.
     pub fn input_steps(&self) -> impl Iterator<Item = &WorkflowStep> {
-        self.steps.iter().filter(|step| {
-            matches!(step.inputs, WorkflowInputSource::Files { .. }) || !step.auxiliary.is_empty()
-        })
+        self.steps
+            .iter()
+            .filter(|step| step.reads_files() || !step.auxiliary.is_empty())
     }
 
     /// First step that reads external primary files, used for batch samples.
     pub fn first_file_step(&self) -> Option<&WorkflowStep> {
-        self.steps
-            .iter()
-            .find(|step| matches!(step.inputs, WorkflowInputSource::Files { .. }))
+        self.steps.iter().find(|step| step.reads_files())
     }
 
     /// Check that step ids and output folders are unique, every step reads

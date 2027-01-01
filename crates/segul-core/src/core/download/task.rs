@@ -16,6 +16,7 @@ use super::types::{
     DownloadOptions, DownloadProgress, DownloadProgressReporter, DownloadRecord, DownloadStage,
 };
 use crate::helper::utils;
+use crate::report::ReportContext;
 
 /// Result of [`AccessionDownload::run`].
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -26,6 +27,8 @@ pub struct DownloadOutcome {
     pub completed: usize,
     /// Accessions that were not found or not downloaded.
     pub failures: Vec<DownloadFailure>,
+    /// The `report.json` of the download, when anything was saved.
+    pub report: Option<PathBuf>,
 }
 
 /// Looks up accessions and downloads them to an output folder.
@@ -42,6 +45,7 @@ pub struct AccessionDownload<'a> {
     trims_to_frame: bool,
     interrupted: Option<Arc<AtomicBool>>,
     endpoints: Endpoints,
+    ctx: ReportContext,
 }
 
 impl<'a> AccessionDownload<'a> {
@@ -62,6 +66,7 @@ impl<'a> AccessionDownload<'a> {
             trims_to_frame: false,
             interrupted: None,
             endpoints: Endpoints::default(),
+            ctx: ReportContext::default(),
         }
     }
 
@@ -74,6 +79,12 @@ impl<'a> AccessionDownload<'a> {
     /// Start coding sequences at their first complete codon.
     pub fn with_trimming(mut self, trims_to_frame: bool) -> Self {
         self.trims_to_frame = trims_to_frame;
+        self
+    }
+
+    /// Set the frontend, checksums, and history of the report.
+    pub fn with_report_context(mut self, ctx: ReportContext) -> Self {
+        self.ctx = ctx;
         self
     }
 
@@ -147,6 +158,8 @@ impl<'a> AccessionDownload<'a> {
             self.trims_to_frame,
             self.output,
             self.endpoints.clone(),
+            missing.clone(),
+            self.ctx.clone(),
             reporter,
         )
         .await?;
@@ -183,23 +196,22 @@ pub(super) async fn download_records(
     trims_to_frame: bool,
     output: &Path,
     endpoints: Endpoints,
+    missing: Vec<DownloadFailure>,
+    ctx: ReportContext,
     reporter: Arc<dyn DownloadProgressReporter>,
 ) -> Result<DownloadOutcome> {
-    // Partial files stay next to the output, so finishing is a rename.
-    let parent = match output.parent() {
-        Some(parent) if !parent.as_os_str().is_empty() => parent,
-        _ => Path::new("."),
-    };
     let mut job = DownloadJob::with_client(
         client,
         records,
         options,
         config,
         trims_to_frame,
-        parent.to_path_buf(),
+        output_parent(output).to_path_buf(),
         Default::default(),
         endpoints,
-    );
+    )
+    .with_missing(missing)
+    .with_report_context(ctx);
     let report = job.run(Some(reporter)).await?;
     let mut outcome = DownloadOutcome {
         completed: report.completed as usize,
@@ -211,13 +223,24 @@ pub(super) async fn download_records(
         return Ok(outcome);
     }
     match job.commit_to(output) {
-        Ok(completed) => outcome.files = completed.files,
+        Ok(completed) => {
+            outcome.files = completed.files;
+            outcome.report = Some(completed.report);
+        }
         Err(err) => {
             job.discard();
             return Err(err);
         }
     }
     Ok(outcome)
+}
+
+/// Folder next to `output` for partial files, so finishing is a rename.
+pub(super) fn output_parent(output: &Path) -> &Path {
+    match output.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent,
+        _ => Path::new("."),
+    }
 }
 
 /// Splits text such as an accession list into accessions.

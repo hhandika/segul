@@ -3,6 +3,7 @@
 //! PDF, SVG, and PNG draw text with the fonts held here: font files supplied
 //! by the caller (for example, a font bundled with an app), the system fonts,
 //! or both. Fonts added by the caller take precedence over system fonts.
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Arc;
 use std::sync::OnceLock;
@@ -10,7 +11,7 @@ use std::sync::OnceLock;
 use anyhow::{Context, Result, bail};
 use fontdb::{self, Database};
 use typst::foundations::Bytes;
-use typst::text::{Font, FontBook};
+use typst::text::{Font, FontBook, FontInfo};
 use typst::utils::LazyHash;
 
 // Common sans-serif families, tried in order when only system fonts are loaded.
@@ -27,7 +28,35 @@ const SYSTEM_SANS_SERIF: [&str; 7] = [
 #[derive(Debug)]
 pub(crate) struct TypstFontSet {
     pub(crate) book: LazyHash<FontBook>,
-    pub(crate) fonts: Vec<Font>,
+    fonts: Vec<FontSlot>,
+}
+
+impl TypstFontSet {
+    pub(crate) fn font(&self, index: usize) -> Option<Font> {
+        self.fonts.get(index)?.font()
+    }
+}
+
+// A font, read from its file when first used.
+#[derive(Debug)]
+struct FontSlot {
+    db: Arc<Database>,
+    id: fontdb::ID,
+    font: OnceLock<Option<Font>>,
+}
+
+impl FontSlot {
+    fn font(&self) -> Option<Font> {
+        self.font
+            .get_or_init(|| {
+                self.db
+                    .with_face_data(self.id, |data, index| {
+                        Font::new(Bytes::new(data.to_vec()), index)
+                    })
+                    .flatten()
+            })
+            .clone()
+    }
 }
 
 /// Fonts used to draw text in charts and figures.
@@ -48,6 +77,7 @@ pub struct PlotFonts {
     // Family used for text.
     family: Option<String>,
     typst_cache: Arc<OnceLock<Arc<TypstFontSet>>>,
+    all_cache: Arc<OnceLock<Arc<TypstFontSet>>>,
 }
 
 impl PlotFonts {
@@ -88,7 +118,7 @@ impl PlotFonts {
                 if self.family.is_none() {
                     self.family = Some(family);
                 }
-                self.typst_cache = Arc::new(OnceLock::new());
+                self.clear_caches();
                 Ok(())
             }
             None => bail!("Failed reading font data. Use a TrueType or OpenType font"),
@@ -120,7 +150,12 @@ impl PlotFonts {
                 });
             self.family = family;
         }
+        self.clear_caches();
+    }
+
+    fn clear_caches(&mut self) {
         self.typst_cache = Arc::new(OnceLock::new());
+        self.all_cache = Arc::new(OnceLock::new());
     }
 
     pub fn is_empty(&self) -> bool {
@@ -153,9 +188,32 @@ impl PlotFonts {
         Ok(Arc::new(self.build_typst_fonts(requested_family)?))
     }
 
+    /// Every loaded font, for files that name their own. Those used for plot
+    /// text come first.
+    pub(crate) fn all_typst_fonts(&self) -> Result<Arc<TypstFontSet>> {
+        if let Some(cached) = self.all_cache.get() {
+            return Ok(Arc::clone(cached));
+        }
+        let (mut selected, mut seen) = self.select_fonts(None);
+        for face in self.db.faces() {
+            push_unique_id(&mut selected, &mut seen, face.id);
+        }
+        let built = Arc::new(self.font_set(selected)?);
+        let _ = self.all_cache.set(Arc::clone(&built));
+        Ok(built)
+    }
+
     fn build_typst_fonts(&self, requested_family: Option<&str>) -> Result<TypstFontSet> {
+        self.font_set(self.select_fonts(requested_family).0)
+    }
+
+    // Fonts for plot text in `requested_family`.
+    fn select_fonts(
+        &self,
+        requested_family: Option<&str>,
+    ) -> (Vec<fontdb::ID>, HashSet<fontdb::ID>) {
         let mut selected = Vec::new();
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
 
         for face in self.db.faces() {
             if matches!(face.source, fontdb::Source::Binary(_)) {
@@ -200,17 +258,22 @@ impl PlotFonts {
                 }
             }
         }
+        (selected, seen)
+    }
 
+    fn font_set(&self, selected: Vec<fontdb::ID>) -> Result<TypstFontSet> {
         let mut book = FontBook::new();
         let mut fonts = Vec::new();
         for id in selected {
-            self.db.with_face_data(id, |data, face_index| {
-                let bytes = Bytes::new(data.to_vec());
-                if let Some(font) = Font::new(bytes, face_index) {
-                    book.push(font.info().clone());
-                    fonts.push(font);
-                }
-            });
+            let info = self.db.with_face_data(id, FontInfo::new).flatten();
+            if let Some(info) = info {
+                book.push(info);
+                fonts.push(FontSlot {
+                    db: Arc::clone(&self.db),
+                    id,
+                    font: OnceLock::new(),
+                });
+            }
         }
 
         if fonts.is_empty() {
@@ -224,11 +287,7 @@ impl PlotFonts {
     }
 }
 
-fn push_unique_id(
-    selected: &mut Vec<fontdb::ID>,
-    seen: &mut std::collections::HashSet<fontdb::ID>,
-    id: fontdb::ID,
-) {
+fn push_unique_id(selected: &mut Vec<fontdb::ID>, seen: &mut HashSet<fontdb::ID>, id: fontdb::ID) {
     if seen.insert(id) {
         selected.push(id);
     }
@@ -267,7 +326,10 @@ mod test {
         let fonts = PlotFonts::system();
         if !fonts.is_empty() {
             assert!(fonts.family().is_some());
-            assert!(!fonts.typst_fonts(None).unwrap().fonts.is_empty());
+            let plot = fonts.typst_fonts(None).unwrap();
+            assert!(plot.font(0).is_some());
+            let all = fonts.all_typst_fonts().unwrap();
+            assert!(all.fonts.len() >= plot.fonts.len());
         }
     }
 }

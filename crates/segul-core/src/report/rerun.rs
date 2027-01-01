@@ -10,9 +10,13 @@ use anyhow::{Context, Result, bail};
 use super::checksum::ChecksumMode;
 use super::paths::{resolve_base_dir, resolve_portable_path};
 use super::spec::{TaskKind, TaskParameters};
+use super::stats::DownloadStats;
 use super::verify::{VerifyScope, verify_report};
 use super::workflow::{WorkflowInputSource, WorkflowRecipe, WorkflowStep};
 use super::{FrontendInfo, HistoryStore, ReportContext, RunReport, SourceMode};
+
+/// File that lists where downloaded files came from.
+pub(crate) const SOURCES_FILE: &str = "sources.tsv";
 
 /// Options controlling how a `report.json` or `segul-workflow.json` is rerun.
 #[derive(Debug, Clone, Default)]
@@ -99,14 +103,43 @@ pub fn rerun_report(report_path: &Path, opts: &RerunOptions) -> Result<RunReport
         history: opts.history.clone(),
     };
 
-    execute_task(
+    let rerun = execute_task(
         report.kind,
         &params,
         &primary,
         &auxiliary,
         &output_dir,
         &ctx,
-    )
+    )?;
+    if report.kind == TaskKind::Download {
+        return list_changes(rerun, &report, &output_dir);
+    }
+    Ok(rerun)
+}
+
+/// Lists downloaded files that changed since `before` in the new report.
+pub(crate) fn list_changes(
+    mut rerun: RunReport,
+    before: &RunReport,
+    output_dir: &Path,
+) -> Result<RunReport> {
+    let changed: Vec<String> = rerun
+        .changed_outputs(before)
+        .into_iter()
+        // Lists when each file was downloaded.
+        .filter(|name| name != SOURCES_FILE)
+        .collect();
+    if changed.is_empty() {
+        return Ok(rerun);
+    }
+    log::warn!("Changed since the last download: {}", changed.join(", "));
+    if let Some(stats) = rerun.statistics.take() {
+        let mut stats: DownloadStats = serde_json::from_value(stats)?;
+        stats.changed_files = changed;
+        rerun.statistics = Some(serde_json::to_value(stats)?);
+        rerun.write(&output_dir.join(super::DEFAULT_REPORT_NAME))?;
+    }
+    Ok(rerun)
 }
 
 /// Rerun every step of a `segul-workflow.json` sequentially, chaining outputs
@@ -1050,6 +1083,10 @@ pub fn execute_task(
         #[cfg(feature = "figure")]
         (TaskKind::FigureCompose, TaskParameters::FigureCompose(p)) => {
             crate::core::figure::export::redraw(p, primary, output_dir, ctx)
+        }
+        #[cfg(feature = "download")]
+        (TaskKind::Download, TaskParameters::Download(p)) => {
+            crate::core::download::report::repeat(p, output_dir, ctx)
         }
         _ => bail!("Task '{}' is not enabled in this build of segul-core", kind),
     }

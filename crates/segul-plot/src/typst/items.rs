@@ -27,9 +27,15 @@ use serde::{Deserialize, Serialize};
 
 use crate::color::Rgb;
 use crate::color::ui::ChartTokens;
+#[cfg(feature = "typst")]
+use crate::layout::PX_TO_PT;
 use crate::typst::compose::PT_PER_MM;
 use crate::typst::markup::{num, rgb, rgba, string};
 use crate::typst::silhouette::{Silhouette, SilhouetteLook};
+
+/// Longest side of a photo or screenshot as a panel.
+#[cfg(feature = "typst")]
+const MAX_RASTER_MM: f64 = 180.0;
 
 /// Pattern of a line or border.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -722,10 +728,17 @@ pub struct ImageAsset {
 }
 
 impl ImageAsset {
-    /// Wraps the contents of a PNG, JPEG, GIF, WebP, or SVG file.
+    /// Wraps the contents of a PNG, JPEG, GIF, WebP, or SVG file. The first
+    /// page of a TIFF file is converted to PNG.
     pub fn new(bytes: Vec<u8>) -> Result<Self> {
-        let format =
-            ImageFormat::detect(&bytes).context("Not a PNG, JPEG, GIF, WebP, or SVG image")?;
+        #[cfg(feature = "typst")]
+        let bytes = if is_tiff(&bytes) {
+            tiff_to_png(&bytes)?
+        } else {
+            bytes
+        };
+        let format = ImageFormat::detect(&bytes)
+            .context("Not a PNG, JPEG, TIFF, GIF, WebP, or SVG image. Export it as SVG")?;
         Ok(Self {
             bytes: bytes.into(),
             format,
@@ -734,6 +747,9 @@ impl ImageAsset {
 
     /// Reads the image at `path`.
     pub fn read(path: &Path) -> Result<Self> {
+        if let Some(name) = path.file_name().filter(|_| is_page_format(path)) {
+            bail!("{} cannot be placed. Export it as SVG", name.display());
+        }
         let bytes = fs::read(path).with_context(|| format!("Failed reading {}", path.display()))?;
         Self::new(bytes).with_context(|| format!("Failed reading {}", path.display()))
     }
@@ -752,10 +768,57 @@ impl ImageAsset {
         crate::typst::compile::image_size(self.shared_bytes())
     }
 
+    /// Width and height as a figure panel, in points. Photos hold many more
+    /// pixels than they need, so their longest side is limited.
+    #[cfg(feature = "typst")]
+    pub fn panel_size_pt(&self) -> Result<(f64, f64)> {
+        let (width, height) = self.size_px()?;
+        let scale = match self.format {
+            ImageFormat::Svg => PX_TO_PT,
+            _ => PX_TO_PT.min(MAX_RASTER_MM * PT_PER_MM / width.max(height).max(1.0)),
+        };
+        Ok((width * scale, height * scale))
+    }
+
     #[cfg(feature = "typst")]
     pub(crate) fn shared_bytes(&self) -> Arc<[u8]> {
         Arc::clone(&self.bytes)
     }
+}
+
+// Vector files that Typst does not place, but that drawing programs export
+// as SVG.
+fn is_page_format(path: &Path) -> bool {
+    const EXTENSIONS: [&str; 6] = ["pdf", "eps", "ps", "ai", "emf", "wmf"];
+    path.extension()
+        .is_some_and(|ext| EXTENSIONS.iter().any(|name| ext.eq_ignore_ascii_case(name)))
+}
+
+#[cfg(feature = "typst")]
+fn is_tiff(bytes: &[u8]) -> bool {
+    const MAGIC: [&[u8]; 4] = [b"II*\0", b"MM\0*", b"II+\0", b"MM\0+"];
+    MAGIC.iter().any(|magic| bytes.starts_with(magic))
+}
+
+// Typst reads no TIFF. Channels deeper than 8 bits are scaled to 8.
+#[cfg(feature = "typst")]
+fn tiff_to_png(bytes: &[u8]) -> Result<Vec<u8>> {
+    use image::{DynamicImage, ImageFormat as Format};
+
+    let decoded = image::load_from_memory_with_format(bytes, Format::Tiff)
+        .context("Failed reading the TIFF image. Save it as PNG")?;
+    let color = decoded.color();
+    let small = match (color.has_color(), color.has_alpha()) {
+        (false, false) => DynamicImage::ImageLuma8(decoded.into_luma8()),
+        (false, true) => DynamicImage::ImageLumaA8(decoded.into_luma_alpha8()),
+        (true, false) => DynamicImage::ImageRgb8(decoded.into_rgb8()),
+        (true, true) => DynamicImage::ImageRgba8(decoded.into_rgba8()),
+    };
+    let mut png = std::io::Cursor::new(Vec::new());
+    small
+        .write_to(&mut png, Format::Png)
+        .context("Failed converting the TIFF image")?;
+    Ok(png.into_inner())
 }
 
 impl std::fmt::Debug for ImageAsset {
@@ -939,6 +1002,38 @@ mod test {
         assert!(out.contains("alt: \"Rattus\""));
         let empty = PageItem::Silhouette(SilhouetteItem::default());
         assert!(empty.validate().is_err());
+    }
+
+    #[cfg(feature = "typst")]
+    #[test]
+    fn test_page_formats_need_svg() {
+        for name in ["plot.pdf", "plot.EPS", "plot.emf"] {
+            let error = ImageAsset::read(Path::new(name)).unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                format!("{name} cannot be placed. Export it as SVG")
+            );
+        }
+    }
+
+    #[test]
+    fn test_reads_tiff() {
+        use image::{DynamicImage, ImageFormat as Format};
+
+        for image in [
+            DynamicImage::new_luma8(40, 20),
+            DynamicImage::new_luma16(40, 20),
+            DynamicImage::new_rgb8(40, 20),
+            DynamicImage::new_rgba16(40, 20),
+        ] {
+            let mut tiff = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut tiff, Format::Tiff).unwrap();
+            let asset = ImageAsset::new(tiff.into_inner()).unwrap();
+            assert_eq!(asset.format(), ImageFormat::Png);
+            assert_eq!(asset.size_px().unwrap(), (40.0, 20.0));
+            assert_eq!(asset.panel_size_pt().unwrap(), (30.0, 15.0));
+        }
+        assert!(ImageAsset::new(b"II*\0broken".to_vec()).is_err());
     }
 
     #[test]

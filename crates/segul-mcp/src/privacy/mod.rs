@@ -286,6 +286,16 @@ pub fn sanitize_report_stats(
         ReportStatistics::TreeInfer(r) => sanitize_tree_infer(&r, scope, vault),
         ReportStatistics::TreeSummary(r) => sanitize_tree_summary(&r, scope, vault),
         ReportStatistics::TreeDistance(r) => serde_json::to_value(&r)?,
+        // Accessions, file names, and reasons can name unpublished samples.
+        ReportStatistics::Download(r) => json!({
+            "records": r.records,
+            "records_saved": r.records_saved,
+            "files": r.files,
+            "size_bytes": r.size_bytes,
+            "failures": r.failures.len(),
+            "files_without_md5": r.files_without_md5.len(),
+            "changed_files": r.changed_files.len(),
+        }),
         ReportStatistics::Counts(r) => serde_json::to_value(&r)?,
         ReportStatistics::Raw(v) => match scope {
             DisclosureScope::Identifiers | DisclosureScope::Methods => {

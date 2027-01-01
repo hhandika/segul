@@ -524,7 +524,7 @@ fn matches_tree_extension(path: &Path, fmt: &TreeFmt) -> bool {
         TreeFmt::Newick => {
             matches!(
                 ext,
-                "nwk" | "newick" | "tre" | "tree" | "trees" | "treefile" | "nhx"
+                "nwk" | "newick" | "nh" | "tre" | "tree" | "trees" | "treefile" | "nhx"
             ) || is_iqtree_extension(ext)
         }
         TreeFmt::ExtendedNewick => matches!(
@@ -539,6 +539,7 @@ fn matches_tree_extension(path: &Path, fmt: &TreeFmt) -> bool {
                 ext,
                 "nwk"
                     | "newick"
+                    | "nh"
                     | "enwk"
                     | "enewick"
                     | "net"

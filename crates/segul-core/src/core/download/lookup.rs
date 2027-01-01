@@ -431,8 +431,9 @@ fn split_requests(
             .collect::<Vec<_>>()
     };
     let requests = match (source, content) {
-        (DatabaseSource::Ucsc, _) | (_, DownloadContent::Maf) => {
-            return Err(DownloadError("UCSC alignments have no accessions.".to_string()).into());
+        (DatabaseSource::Ucsc | DatabaseSource::Zenodo | DatabaseSource::OpenTree, _)
+        | (_, DownloadContent::Maf | DownloadContent::Tree | DownloadContent::Dataset) => {
+            return Err(DownloadError(format!("{} has no accessions.", source.label())).into());
         }
         (DatabaseSource::GenBank, DownloadContent::Reads) => {
             return Err(DownloadError("GenBank has no FASTQ files. Use ENA.".to_string()).into());
@@ -540,6 +541,7 @@ fn genbank_records(summaries: &[Row], content: DownloadContent) -> Vec<DownloadR
             title: text(summary, "title"),
             length: number(summary, "slen"),
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         })
@@ -595,6 +597,7 @@ fn assembly_copies(summary: &Row) -> Vec<DownloadRecord> {
                 .captures(&text(summary, "meta"))
                 .and_then(|found| found[1].parse().ok()),
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: assembly_file(summary, &accession).into_iter().collect(),
             accession,
@@ -618,6 +621,7 @@ fn assembly_file(summary: &Row, accession: &str) -> Option<RemoteFile> {
     let folder = folder.trim_end_matches('/');
     let name = folder.rsplit('/').next()?;
     Some(RemoteFile {
+        name: None,
         url: format!("{folder}/{name}_genomic.fna.gz"),
         bytes: None,
         md5: None,
@@ -696,6 +700,7 @@ fn ena_records(rows: &[Row], content: DownloadContent) -> Vec<DownloadRecord> {
                     number(row, "base_count")
                 },
                 codon_start: number(row, "codon_start").map_or(1, |start| start as u32),
+                citation: Default::default(),
                 gene: text(row, "gene"),
                 files: if is_run { run_files(row) } else { Vec::new() },
             }
@@ -716,6 +721,7 @@ fn run_files(row: &Row) -> Vec<RemoteFile> {
         .enumerate()
         .filter(|(_, url)| !url.is_empty())
         .map(|(i, url)| RemoteFile {
+            name: None,
             url: https_url(url),
             bytes: (sizes.len() == urls.len())
                 .then(|| sizes[i].parse().ok())
@@ -819,6 +825,7 @@ mod tests {
         assert_eq!(
             records[0].files[1],
             RemoteFile {
+                name: None,
                 url: "https://ftp.sra.ebi.ac.uk/a_2.fastq.gz".to_string(),
                 bytes: Some(20),
                 md5: Some("bb".to_string()),
@@ -885,6 +892,7 @@ mod tests {
             title: String::new(),
             length: None,
             codon_start: 1,
+            citation: Default::default(),
             gene: String::new(),
             files: Vec::new(),
         };

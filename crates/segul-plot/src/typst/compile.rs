@@ -1,6 +1,9 @@
 //! Embedded Typst compiler and PDF/SVG/PNG exporters (`typst` feature).
 use std::collections::HashMap;
-use std::sync::{Arc, LazyLock};
+use std::fs;
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -18,10 +21,13 @@ use typst_render::RenderOptions;
 use typst_svg::SvgOptions;
 
 use crate::fonts::{PlotFonts, TypstFontSet};
+use crate::typst::markup::string;
 use crate::typst::{
     TypstOptions, TypstPdfStandard, check_png_page, check_png_size, png_pixel_per_pt, png_size,
 };
 
+/// Name of the source that includes a file from disk.
+const MAIN_FILE: &str = "segul-import.typ";
 /// Compiles a memoized Typst result outlives without being used again.
 const KEPT_COMPILES: usize = 3;
 
@@ -36,6 +42,7 @@ struct PlotWorld {
     main_id: FileId,
     source: Source,
     files: HashMap<String, Bytes>,
+    folder: Option<SourceFolder>,
 }
 
 impl PlotWorld {
@@ -51,7 +58,84 @@ impl PlotWorld {
                 .iter()
                 .map(|(path, bytes)| (path.clone(), Bytes::new(Arc::clone(bytes))))
                 .collect(),
+            folder: None,
         }
+    }
+
+    // Bytes of a file other than the main source.
+    fn read(&self, id: FileId) -> FileResult<Bytes> {
+        if let VirtualRoot::Package(package) = id.root() {
+            return Err(FileError::Other(Some(
+                format!("Typst packages such as {package} are not supported").into(),
+            )));
+        }
+        let path = id.vpath().get_without_slash();
+        match (self.files.get(path), &self.folder) {
+            (Some(bytes), _) => Ok(bytes.clone()),
+            (None, Some(folder)) => folder.read(id),
+            (None, None) => Err(FileError::NotFound(path.into())),
+        }
+    }
+}
+
+/// The folder a Typst file on disk may read from, and what it read. Nothing
+/// outside the folder opens, not even through links.
+pub(crate) struct SourceFolder {
+    root: PathBuf,
+    read: Mutex<HashMap<FileId, FileResult<Bytes>>>,
+}
+
+impl SourceFolder {
+    pub(crate) fn new(root: &Path) -> Result<Self> {
+        let root =
+            fs::canonicalize(root).with_context(|| format!("Failed reading {}", root.display()))?;
+        Ok(Self {
+            root,
+            read: Mutex::new(HashMap::new()),
+        })
+    }
+
+    // Each file is read once, so it stays the same while compiling.
+    fn read(&self, id: FileId) -> FileResult<Bytes> {
+        let mut read = self.read.lock().map_err(|_| FileError::Other(None))?;
+        read.entry(id)
+            .or_insert_with(|| {
+                let path = self.path(id)?;
+                fs::read(&path)
+                    .map(Bytes::new)
+                    .map_err(|err| FileError::from_io(err, &path))
+            })
+            .clone()
+    }
+
+    fn path(&self, id: FileId) -> FileResult<PathBuf> {
+        let name = || PathBuf::from(id.vpath().get_without_slash());
+        let path = id
+            .vpath()
+            .realize(&self.root)
+            .map_err(|_| FileError::AccessDenied)?;
+        let path = fs::canonicalize(&path).map_err(|err| match err.kind() {
+            ErrorKind::NotFound => FileError::NotFound(name()),
+            _ => FileError::from_io(err, &name()),
+        })?;
+        if !path.starts_with(&self.root) {
+            return Err(FileError::AccessDenied);
+        }
+        Ok(path)
+    }
+
+    // Paths of the files that opened.
+    fn files(&self, root: &Path) -> Vec<PathBuf> {
+        let Ok(read) = self.read.lock() else {
+            return Vec::new();
+        };
+        let mut files: Vec<PathBuf> = read
+            .iter()
+            .filter(|(_, bytes)| bytes.is_ok())
+            .filter_map(|(id, _)| id.vpath().realize(root).ok())
+            .collect();
+        files.sort();
+        files
     }
 }
 
@@ -70,25 +154,24 @@ impl World for PlotWorld {
 
     fn source(&self, id: FileId) -> FileResult<Source> {
         if id == self.main_id {
-            Ok(self.source.clone())
-        } else {
-            Err(FileError::NotFound(id.vpath().get_without_slash().into()))
+            return Ok(self.source.clone());
         }
+        let bytes = self.read(id)?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| FileError::InvalidUtf8)?;
+        // A byte order mark is not part of the text.
+        let text = text.trim_start_matches('\u{feff}');
+        Ok(Source::new(id, text.to_string()))
     }
 
     fn file(&self, id: FileId) -> FileResult<Bytes> {
         if id == self.main_id {
             return Ok(Bytes::from_string(self.source.text().to_string()));
         }
-        let path = id.vpath().get_without_slash();
-        self.files
-            .get(path)
-            .cloned()
-            .ok_or_else(|| FileError::NotFound(path.into()))
+        self.read(id)
     }
 
     fn font(&self, index: usize) -> Option<Font> {
-        self.fonts.fonts.get(index).cloned()
+        self.fonts.font(index)
     }
 
     fn today(&self, _offset: Option<Duration>) -> Option<Datetime> {
@@ -102,24 +185,62 @@ pub(crate) fn compile_document(
     requested_family: Option<&str>,
     files: &TypstFiles,
 ) -> Result<PagedDocument> {
-    let font_set = fonts.typst_fonts(requested_family)?;
-    let world = PlotWorld::new(source, font_set, files);
-    let warned = typst::compile::<PagedDocument>(&world);
+    // Text in SVG images keeps its own font when it is installed.
+    let font_set = if files.values().any(|bytes| has_svg_text(bytes)) {
+        fonts.all_typst_fonts()?
+    } else {
+        fonts.typst_fonts(requested_family)?
+    };
+    compile_world(&PlotWorld::new(source, font_set, files))
+}
+
+/// Compiles the Typst file `name` in `dir` as it is, and returns it with the
+/// files it read. Text takes `family` unless the file names a font.
+pub(crate) fn compile_file(
+    dir: &Path,
+    name: &str,
+    fonts: &PlotFonts,
+    family: Option<&str>,
+) -> Result<(PagedDocument, Vec<PathBuf>)> {
+    let font = family
+        .or(fonts.family())
+        .map(|f| format!("#set text(font: {})\n", string(f)))
+        .unwrap_or_default();
+    let source = format!("{font}#include {}\n", string(&format!("/{name}")));
+    let mut world = PlotWorld::new(&source, fonts.all_typst_fonts()?, &TypstFiles::new());
+    let path = VirtualPath::new(MAIN_FILE).expect("Valid virtual path");
+    world.main_id = FileId::new(RootedPath::new(VirtualRoot::Project, path));
+    world.source = Source::new(world.main_id, source);
+    world.folder = Some(SourceFolder::new(dir)?);
+    let doc = compile_world(&world)?;
+    let files = world.folder.as_ref().map(|f| f.files(dir));
+    Ok((doc, files.unwrap_or_default()))
+}
+
+fn has_svg_text(bytes: &[u8]) -> bool {
+    matches!(
+        ImageFormat::detect(bytes),
+        Some(ImageFormat::Vector(VectorFormat::Svg))
+    ) && bytes.windows(5).any(|w| w == b"<text")
+}
+
+fn compile_world(world: &PlotWorld) -> Result<PagedDocument> {
+    let warned = typst::compile::<PagedDocument>(world);
     // Keep results the last few compiles used, so editing one part of a
     // figure reuses the rest, and drop older ones so long-running apps do
     // not keep growing.
     typst::comemo::evict(KEPT_COMPILES);
     for warning in &warned.warnings {
-        log::warn!("Typst warning: {}", format_diagnostic(&world, warning));
+        log::warn!("Typst warning: {}", format_diagnostic(world, warning));
     }
     match warned.output {
         Ok(doc) => Ok(doc),
         Err(errors) => {
             let messages: Vec<String> = errors
                 .iter()
-                .map(|diag| format_diagnostic(&world, diag))
+                .map(|diag| format_diagnostic(world, diag))
                 .collect();
-            bail!("Failed compiling Typst plot: {}", messages.join("; "))
+            bail!("Failed compiling Typst: {}", messages.join("; "))
         }
     }
 }
@@ -259,9 +380,16 @@ fn render_options(png_scale: f32) -> RenderOptions {
 
 fn format_diagnostic(world: &PlotWorld, diag: &SourceDiagnostic) -> String {
     if let Some(range) = world.range(diag.span)
-        && let Some((line, col)) = world.source.lines().byte_to_line_column(range.start)
+        && let Some(id) = diag.span.id()
+        && let Ok(source) = world.source(id)
+        && let Some((line, col)) = source.lines().byte_to_line_column(range.start)
     {
-        return format!("line {}:{}: {}", line + 1, col + 1, diag.message);
+        let file = if id == world.main_id {
+            String::new()
+        } else {
+            format!("{} ", id.vpath().get_without_slash())
+        };
+        return format!("{file}line {}:{}: {}", line + 1, col + 1, diag.message);
     }
     diag.message.to_string()
 }

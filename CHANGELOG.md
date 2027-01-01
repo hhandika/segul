@@ -27,6 +27,8 @@ New Features:
 - Run SEGUL tasks from AI assistants.
 - Download reads, genome assemblies, and sequences from GenBank and ENA.
 - Download multi-genome alignments from UCSC.
+- Download published datasets from Zenodo, and published trees from Open Tree of Life and UCSC.
+- Reports for downloads, which can be verified and repeated.
 - Search GenBank and ENA, look up accessions, and suggest organism names.
 - More alignment trimming methods, which can be combined: automatic gap cutoff, singleton sites, and Shannon entropy.
 - Trim whole codons, only the ends of alignments, or short leftover blocks.
@@ -41,6 +43,8 @@ New Features:
 - Reuse the look of a composed figure in the library.
 - PDF and Typst charts, with options for PNG resolution and archival PDF.
 - Text, lines, shapes, images, and panel borders in composed figures.
+- Typst, SVG, and image files as panels in composed figures.
+- TIFF images in composed figures.
 - Fit pages of composed figures to their panels.
 - Separate margins for each side of composed figures.
 - Keep long axis labels of charts readable.
@@ -73,6 +77,7 @@ Breaking Changes:
 - The alignment viewer ignores ambiguity codes when counting variable sites.
 - Keep codon ranges and subset names as written when reading partitions.
 - Trimming by missing data now keeps sites exactly at the threshold.
+- New databases, download types, and task kinds in the library need handling in code that matches every value.
 - Alignments with no sites left after trimming are no longer written.
 - Charts look different, and SVG charts need a font.
 - Library tasks that write a report now also return where it was saved.

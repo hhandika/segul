@@ -79,7 +79,7 @@ pub struct Composition {
     #[serde(default)]
     pub layout: CompositionLayout,
     pub pages: Vec<ComposedPage>,
-    /// Images the items draw, by source id.
+    /// Images the panels and items draw, by source id.
     #[serde(skip)]
     pub images: BTreeMap<String, ImageAsset>,
 }
@@ -98,7 +98,7 @@ impl Composition {
         self
     }
 
-    /// Adds the image that items with source `id` draw.
+    /// Adds the image that panels and items with source `id` draw.
     pub fn with_image(mut self, id: impl Into<String>, image: ImageAsset) -> Self {
         self.images.insert(id.into(), image);
         self
@@ -221,6 +221,18 @@ impl Composition {
                         bail!("Panel blocks need a size above zero");
                     }
                 }
+                PanelContent::Image {
+                    source,
+                    width_pt,
+                    height_pt,
+                } => {
+                    if !self.images.contains_key(source) {
+                        bail!("The figure has no image named {source}");
+                    }
+                    if !(*width_pt > 0.0 && *height_pt > 0.0) {
+                        bail!("Panel images need a size above zero");
+                    }
+                }
             }
         }
         Ok(())
@@ -286,6 +298,11 @@ impl Composition {
     fn source(&self, family: Option<&str>, image_dir: &str) -> Result<String> {
         self.validate()?;
         let image_names = image_names(&self.images);
+        let image_path = |id: &str| {
+            image_names
+                .get(id)
+                .map(|name| format!("{image_dir}/{name}"))
+        };
         let boxes = self.panel_boxes()?;
         let layout = &self.layout;
         let tokens = ChartTokens::with_background(&layout.theme, layout.background);
@@ -337,14 +354,10 @@ impl Composition {
                 let _ = writeln!(out, "#box()");
             }
             for (panel, b) in page.panels.iter().zip(page_boxes) {
-                emit_panel(&mut out, panel, b, &layout, &tokens);
+                emit_panel(&mut out, panel, b, &layout, &tokens, image_path);
             }
             for item in &page.items {
-                item.emit(&mut out, &tokens, |id| {
-                    image_names
-                        .get(id)
-                        .map(|name| format!("{image_dir}/{name}"))
-                });
+                item.emit(&mut out, &tokens, image_path);
             }
             let _ = writeln!(out, "]");
         }
@@ -954,6 +967,29 @@ mod test {
     }
 
     #[cfg(feature = "typst")]
+    #[test]
+    fn test_image_panels() {
+        let content = PanelContent::Image {
+            source: "photo".into(),
+            width_pt: 2000.0,
+            height_pt: 1000.0,
+        };
+        let page = ComposedPage::new(1, 1, vec![Panel::new(content).with_title("Habitat")]);
+        let composition = Composition::new(vec![page]);
+        assert!(composition.to_typst().is_err());
+        let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" width="20" height="10"/>"#;
+        let image = ImageAsset::new(svg.to_vec()).unwrap();
+        let composition = composition.with_image("photo", image);
+        let b = composition.panel_boxes().unwrap()[0][0].clone();
+        let typst = composition.to_typst().unwrap();
+        let size = format!(
+            "image(\"images/image-1.svg\", width: {}pt, height: {}pt, alt: \"Habitat\")",
+            num(b.width_pt),
+            num(b.width_pt / 2.0)
+        );
+        assert!(typst.contains(&size), "{typst}");
+    }
+
     #[test]
     fn test_render_items() {
         let fonts = PlotFonts::system();

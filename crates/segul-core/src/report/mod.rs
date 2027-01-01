@@ -448,6 +448,29 @@ impl RunReport {
         Ok(())
     }
 
+    /// Names of output files that differ from those of `other`.
+    pub(crate) fn changed_outputs(&self, other: &Self) -> Vec<String> {
+        let before: HashMap<&str, &OutputFileRecord> = other
+            .outputs
+            .files
+            .iter()
+            .map(|file| (file.path.as_str(), file))
+            .collect();
+        self.outputs
+            .files
+            .iter()
+            .filter(|file| {
+                before
+                    .get(file.path.as_str())
+                    .is_none_or(|old| match (&file.sha256, &old.sha256) {
+                        (Some(new), Some(old)) => new != old,
+                        _ => file.size_bytes != old.size_bytes,
+                    })
+            })
+            .map(|file| file.path.clone())
+            .collect()
+    }
+
     /// Check whether `path` is a `RunReport` JSON file (schema v2 or later).
     pub fn is_run_report_file(path: &Path) -> bool {
         Self::from_path(path).is_ok()
@@ -792,7 +815,7 @@ impl PendingReport {
 }
 
 /// Add a run to `history`, if any. The run is done, so a failure only warns.
-fn record_history(
+pub(crate) fn record_history(
     history: Option<HistoryStore>,
     report: &RunReport,
     report_path: &Path,

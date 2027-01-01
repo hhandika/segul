@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use md5::{Digest, Md5};
-use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, LOCATION, RANGE, RETRY_AFTER};
+use reqwest::header::{ACCEPT_RANGES, CONTENT_LENGTH, CONTENT_TYPE, LOCATION, RANGE, RETRY_AFTER};
 use reqwest::{Client, StatusCode, Url};
 use tokio::sync::Notify;
 use tokio::task::JoinSet;
@@ -68,7 +68,17 @@ pub struct SaveResult {
 /// Hosts of UCSC files and of its API.
 const UCSC_HOSTS: [&str; 2] = ["hgdownload.soe.ucsc.edu", "api.genome.ucsc.edu"];
 
-/// Whether `url` is an HTTPS address hosted by NCBI, EMBL-EBI, or UCSC.
+/// Hosts of published records and trees.
+const PUBLISHED_HOSTS: [&str; 2] = ["zenodo.org", "api.opentreeoflife.org"];
+
+/// Content of a request.
+#[derive(Clone, Copy)]
+enum RequestBody<'a> {
+    Form(&'a [(String, String)]),
+    Json(&'a str),
+}
+
+/// Whether `url` is an HTTPS address of a supported database.
 pub fn is_archive_url(url: &Url) -> bool {
     if url.scheme() != "https" {
         return false;
@@ -79,6 +89,7 @@ pub fn is_archive_url(url: &Url) -> bool {
     host.ends_with(".ncbi.nlm.nih.gov")
         || host.ends_with(".ebi.ac.uk")
         || UCSC_HOSTS.contains(&host)
+        || PUBLISHED_HOSTS.contains(&host)
 }
 
 /// Builds a `reqwest::ClientBuilder` using `rustls` with the `ring` crypto provider.
@@ -182,9 +193,32 @@ impl ArchiveClient {
         cancel: &CancelSignal,
         on_retry: &(dyn Fn(u32, u32) + Send + Sync),
     ) -> Result<(u16, String)> {
+        self.read_body(url, form.map(RequestBody::Form), cancel, on_retry)
+            .await
+    }
+
+    /// Sends `json` and reads the response as [`ArchiveClient::read_text`] does.
+    pub async fn post_json(
+        &self,
+        url: &Url,
+        json: &serde_json::Value,
+        cancel: &CancelSignal,
+    ) -> Result<(u16, String)> {
+        let json = json.to_string();
+        self.read_body(url, Some(RequestBody::Json(&json)), cancel, &|_, _| {})
+            .await
+    }
+
+    async fn read_body(
+        &self,
+        url: &Url,
+        body: Option<RequestBody<'_>>,
+        cancel: &CancelSignal,
+        on_retry: &(dyn Fn(u32, u32) + Send + Sync),
+    ) -> Result<(u16, String)> {
         self.with_retry(url, MAX_ATTEMPTS, cancel, on_retry, |is_last| async move {
             let (response, active_host, _permit) =
-                self.send_request(url, form, None, true, cancel).await?;
+                self.send_request(url, body, None, true, cancel).await?;
             let status = response.status();
             if !is_last && is_busy(status) {
                 let retry_after = parse_retry_after(&response);
@@ -480,7 +514,13 @@ impl ArchiveClient {
             };
             let range_header = (existing > 0).then(|| format!("bytes={existing}-"));
             let (mut response, active_host, _permit) = self
-                .send_request(url, form, range_header.as_deref(), true, cancel)
+                .send_request(
+                    url,
+                    form.map(RequestBody::Form),
+                    range_header.as_deref(),
+                    true,
+                    cancel,
+                )
                 .await?;
             let status = response.status();
 
@@ -635,14 +675,14 @@ impl ArchiveClient {
     async fn send_request(
         &self,
         start: &Url,
-        form: Option<&[(String, String)]>,
+        body: Option<RequestBody<'_>>,
         range: Option<&str>,
         apply_throttle: bool,
         cancel: &CancelSignal,
     ) -> std::result::Result<(reqwest::Response, Option<String>, Option<HostPermit>), AttemptErr>
     {
         let mut url = start.clone();
-        let mut send_form = form;
+        let mut send_body = body;
         for _ in 0..=MAX_REDIRECTS {
             if !(self.is_allowed)(&url) {
                 return Err(AttemptErr::Fatal(
@@ -668,8 +708,13 @@ impl ArchiveClient {
             };
             cancel.throw_if_cancelled().map_err(AttemptErr::classify)?;
 
-            let mut req = match send_form {
-                Some(pairs) => self.http.post(url.clone()).form(pairs),
+            let mut req = match send_body {
+                Some(RequestBody::Form(pairs)) => self.http.post(url.clone()).form(pairs),
+                Some(RequestBody::Json(json)) => self
+                    .http
+                    .post(url.clone())
+                    .header(CONTENT_TYPE, "application/json")
+                    .body(json.to_string()),
                 None => self.http.get(url.clone()),
             };
             if let Some(range_val) = range {
@@ -697,7 +742,7 @@ impl ArchiveClient {
                     )
                 })?;
                 if response.status() == StatusCode::SEE_OTHER {
-                    send_form = None;
+                    send_body = None;
                 }
                 let _ = response.bytes().await;
                 drop(permit);
