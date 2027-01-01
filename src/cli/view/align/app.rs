@@ -17,6 +17,7 @@ use crate::core::align::view::{
 use crate::helper::types::{DataType, GeneticCodes, InputFmt};
 
 use super::palette::{ColorMode, Translation};
+use super::trim::{TrimPanel, TrimSettings};
 
 mod keys;
 
@@ -49,6 +50,8 @@ pub(super) enum Overlay {
     SaveAs(String),
     /// A yes or no question.
     Confirm(Prompt),
+    /// Trimming criteria, with the sites they remove shown in the grid.
+    Trim(Box<TrimPanel>),
 }
 
 /// Questions asked before saving over the file or losing edits.
@@ -168,6 +171,8 @@ pub(super) struct App<'a> {
     pub(super) mode: Mode,
     /// Site where a range marked for deletion starts.
     pub(super) site_mark: Option<usize>,
+    /// Last choices in the trim panel.
+    pub(super) trim_settings: TrimSettings,
     pub(super) row: usize,
     pub(super) site: usize,
     pub(super) top_row: usize,
@@ -239,6 +244,7 @@ impl<'a> App<'a> {
             partitions,
             mode: Mode::View,
             site_mark: None,
+            trim_settings: TrimSettings::default(),
             row: 0,
             site: 0,
             top_row: 0,

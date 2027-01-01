@@ -9,11 +9,12 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
+use rayon::prelude::*;
 
 use super::{AlignmentView, PartitionTrack, Store};
+use crate::core::align::trim::{SiteRecord, TrimPlan};
 use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
-use crate::helper::types::SiteRange;
-use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, Partition, PartitionFmt};
+use crate::helper::types::{DataType, Header, InputFmt, OutputFmt, PartitionFmt};
 use crate::writer::partition::PartWriter;
 use crate::writer::sequences::{RowSource, write_rows};
 
@@ -318,6 +319,38 @@ impl AlignmentView {
         count
     }
 
+    /// Content of every site, to plan trimming with
+    /// [`TrimOptions::plan`](crate::core::align::trim::TrimOptions::plan).
+    pub fn site_records(&self) -> anyhow::Result<Vec<SiteRecord>> {
+        if !self.is_aligned || self.length == 0 {
+            bail!("Trimming needs an alignment; sequences differ in length");
+        }
+        let blocks: Vec<Vec<SiteRecord>> = (0..self.length.div_ceil(super::STAT_BLOCK))
+            .into_par_iter()
+            .map(|block| {
+                let start = block * super::STAT_BLOCK;
+                let width = (self.length - start).min(super::STAT_BLOCK);
+                let mut cells = vec![0u8; self.rows() * width];
+                for (row, cells) in cells.chunks_exact_mut(width).enumerate() {
+                    self.read(row, start, cells);
+                }
+                let rows: Vec<&[u8]> = cells.chunks_exact(width).collect();
+                SiteRecord::tally_block(&rows, self.is_dna, 0, width)
+            })
+            .collect();
+        Ok(blocks.concat())
+    }
+
+    /// Deletes the sites that `plan` removes, as one edit. Returns how many
+    /// were deleted.
+    pub fn apply_trim(&mut self, plan: &TrimPlan) -> anyhow::Result<usize> {
+        if plan.length != self.length {
+            bail!("The alignment changed since this trimming was planned");
+        }
+        let ranges: Vec<(usize, usize)> = plan.removed.iter().map(|r| (r.start, r.end)).collect();
+        self.delete_sites(&ranges)
+    }
+
     /// Undoes the last edit. Returns whether there was one.
     pub fn undo(&mut self) -> bool {
         let Some(layout) = self.edits.past.pop() else {
@@ -361,26 +394,7 @@ impl AlignmentView {
         if self.layout.is_every_site(self.source_length()) {
             return Some(track.clone());
         }
-        let partitions: Vec<Partition> = track
-            .partitions
-            .iter()
-            .filter_map(|partition| {
-                let ranges: Vec<SiteRange> = partition
-                    .effective_ranges()
-                    .iter()
-                    .flat_map(|range| self.edited_ranges(range))
-                    .collect();
-                (!ranges.is_empty()).then(|| {
-                    Partition::from_ranges(&partition.gene, ranges, partition.model.clone())
-                })
-            })
-            .collect();
-        PartitionTrack::new(
-            track.source.clone(),
-            track.is_embedded,
-            partitions,
-            self.length,
-        )
+        track.remap(self.length, |site| self.layout.edited_site(site))
     }
 
     /// Writes the edited alignment to `path`, a new file, in `output_fmt`,
@@ -533,22 +547,6 @@ impl AlignmentView {
         self.source_lengths.iter().copied().max().unwrap_or(0)
     }
 
-    // One-based `range` of file sites as ranges of edited sites. Codon
-    // position ranges keep their step where deletions allow.
-    fn edited_ranges(&self, range: &SiteRange) -> Vec<SiteRange> {
-        let step = range.step.max(1);
-        let mut ranges: Vec<SiteRange> = Vec::new();
-        let sites = (range.start.max(1) - 1..range.end).step_by(step);
-        for site in sites.filter_map(|site| self.layout.edited_site(site)) {
-            let site = site + 1;
-            match ranges.last_mut() {
-                Some(last) if site == last.end + step => last.end = site,
-                _ => ranges.push(SiteRange::with_step(site, site, step)),
-            }
-        }
-        ranges
-    }
-
     // Edited alignment in `output_fmt` at `path`, replacing any file there.
     fn write_to(&self, path: &Path, output_fmt: &OutputFmt) -> anyhow::Result<()> {
         let header = Header {
@@ -647,6 +645,7 @@ fn is_same_file(a: &Path, b: &Path) -> bool {
 #[cfg(test)]
 mod test {
     use super::*;
+    use crate::helper::types::SiteRange;
 
     use tempfile::TempDir;
 
@@ -759,7 +758,9 @@ mod test {
         let (mut view, _dir) = fixture();
         view.delete_sites(&[(1, 2)]).unwrap();
         // Sites 1, 4, 7, and 10 become 1, 3, 6, and 9.
-        let ranges = view.edited_ranges(&SiteRange::with_step(1, 12, 3));
+        let ranges = PartitionTrack::remap_range(&SiteRange::with_step(1, 12, 3), |site| {
+            view.layout.edited_site(site)
+        });
         assert_eq!(
             ranges,
             vec![SiteRange::with_step(1, 1, 3), SiteRange::with_step(3, 9, 3)]

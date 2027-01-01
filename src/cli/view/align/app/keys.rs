@@ -27,10 +27,11 @@ impl<'a> App<'a> {
             Overlay::Files { .. } => self.handle_files_key(key),
             Overlay::Rename(_) | Overlay::SaveAs(_) => self.handle_text_key(key),
             Overlay::Confirm(_) => self.handle_confirm_key(key),
+            Overlay::Trim(_) => self.handle_trim_key(key),
         }
     }
 
-    pub(super) fn handle_view_key(&mut self, key: KeyEvent) {
+    pub(in crate::cli::view::align) fn handle_view_key(&mut self, key: KeyEvent) {
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
         let alt = key.modifiers.contains(KeyModifiers::ALT);
         let shift = key.modifiers.contains(KeyModifiers::SHIFT);
@@ -45,6 +46,7 @@ impl<'a> App<'a> {
                 KeyCode::Char('r' | 'R') => self.cycle_frame(),
                 KeyCode::Char('e' | 'E') => self.toggle_mode(),
                 KeyCode::Char('g' | 'G') if self.mode == Mode::Edit => self.trim_gap_sites(),
+                KeyCode::Char('p' | 'P') if self.mode == Mode::Edit => self.start_trim(),
                 KeyCode::Char('w' | 'W') if self.mode == Mode::Edit => self.start_save_as(),
                 _ => self.message = Some(String::from("Unknown chord")),
             }
@@ -65,8 +67,8 @@ impl<'a> App<'a> {
                          · R frame · E edit"
                     }
                     Mode::Edit => {
-                        "Ctrl+K: E view · G trim gap-only sites · W save as · C color · \
-                         O overview · A translate"
+                        "Ctrl+K: E view · P trim sites · G trim gap-only sites · W save as · \
+                         C color · O overview"
                     }
                 }));
             }

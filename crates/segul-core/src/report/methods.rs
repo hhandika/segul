@@ -8,7 +8,7 @@ use std::str::FromStr;
 use anyhow::Result;
 
 use super::RunReport;
-use super::spec::TaskParameters;
+use super::spec::{AlignTrimCriterion, AlignTrimParams, TaskParameters};
 use super::workflow::{WorkflowRecipe, collect_chain_with_paths};
 
 /// Output format for generated Methods text.
@@ -210,6 +210,53 @@ fn summarize_params(report: &RunReport) -> String {
     describe_value_params(report.kind, &report.parameters)
 }
 
+// Trimming settings in words, with the source of each borrowed method.
+fn describe_trimming(params: &AlignTrimParams) -> String {
+    let mut parts: Vec<String> = params
+        .criteria
+        .iter()
+        .map(|criterion| match criterion {
+            AlignTrimCriterion::MissingData { max_missing } => {
+                format!("sites with at most {}% missing data", percent(*max_missing))
+            }
+            AlignTrimCriterion::ParsInf { min_pars_inf } => {
+                format!("parsimony informative sites with at least {min_pars_inf} shared states")
+            }
+            AlignTrimCriterion::AutoGap => String::from(
+                "sites under an automatic gap cutoff (after Capella-Gutiérrez et al. 2009)",
+            ),
+            AlignTrimCriterion::Singletons => String::from(
+                "parsimony informative and constant sites (after Steenwyk et al. 2020)",
+            ),
+            AlignTrimCriterion::Entropy {
+                max_entropy,
+                window: 0,
+            } => format!("sites with scaled Shannon entropy of at most {max_entropy}"),
+            AlignTrimCriterion::Entropy {
+                max_entropy,
+                window,
+            } => format!(
+                "sites with scaled Shannon entropy of at most {max_entropy}, smoothed over \
+                {window} sites on each side (after Criscuolo and Gribaldo 2010)"
+            ),
+        })
+        .collect();
+    if params.codon {
+        parts.push(String::from("whole codons removed"));
+    }
+    if params.ends_only {
+        parts.push(String::from("only alignment ends trimmed"));
+    }
+    if let Some(min_block) = params.min_block {
+        parts.push(format!("blocks of at least {min_block} sites"));
+    }
+    format!("kept={}", parts.join("; "))
+}
+
+fn percent(share: f64) -> f64 {
+    (share * 1e4).round() / 100.0
+}
+
 fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -> String {
     let Ok(parsed) = TaskParameters::from_json_value(kind, val) else {
         return val.to_string();
@@ -240,8 +287,11 @@ fn describe_value_params(kind: super::spec::TaskKind, val: &serde_json::Value) -
             p.input_format, p.output_format, p.partition_format, p.datatype
         ),
         TaskParameters::AlignTrim(p) => format!(
-            "in={}, out={}, datatype={}, criterion={:?}",
-            p.input_format, p.output_format, p.datatype, p.criterion
+            "in={}, out={}, datatype={}, {}",
+            p.input_format,
+            p.output_format,
+            p.datatype,
+            describe_trimming(&p)
         ),
         TaskParameters::AlignUnalign(p) => format!(
             "in={}, out={}, datatype={}",

@@ -1,0 +1,85 @@
+{
+  "schema_version": 3,
+  "kind": "align.trim",
+  "run": {
+    "segul_core_version": "0.25.0",
+    "frontend": {
+      "name": "segul-cli",
+      "version": "0.25.0"
+    },
+    "timestamp_utc": "2027-01-01T01:38:02Z",
+    "elapsed_ms": 2,
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64",
+      "threads": 24
+    },
+    "checksum_mode": "all",
+    "checksum_algorithm": "sha256"
+  },
+  "inputs": {
+    "source_mode": "dir",
+    "input_dir": "in",
+    "base_dir": "in",
+    "primary": [
+      {"path":"gene_1.nex","size_bytes":134,"sha256":"b42c1a37e6a077c28227ff07c4892a75879568489b3c6b1727cb62188bbbc231"},
+      {"path":"gene_2.nex","size_bytes":141,"sha256":"86fceb6dcd795fe92b7c73fbb0926a6bab9fc03b23c366b8380bf6dcaf145dad"}
+    ]
+  },
+  "parameters": {
+    "codon": false,
+    "criteria": [
+      {"kind":"missing_data","max_missing":0.25},
+      {"kind":"auto_gap"}
+    ],
+    "datatype": "dna",
+    "ends_only": false,
+    "input_format": "auto",
+    "min_block": null,
+    "output_format": "nexus",
+    "save_removed": true
+  },
+  "outputs": {
+    "output_dir": "out",
+    "files": [
+      {"role":"removed_alignment","path":"removed_alignments/gene_1.nex","size_bytes":121,"sha256":"0bd9208c83a4caaa4fba0e8a91d43292585667fc454565cb34de4f15a1277733"},
+      {"role":"removed_alignment","path":"removed_alignments/gene_2.nex","size_bytes":130,"sha256":"836f0d5f2168e30be857c8184b9ea65e37849e4eb21de9c36fa4cd16aeb49af9"},
+      {"role":"removed_sites","path":"removed_sites.csv","size_bytes":79,"sha256":"d5aca2b8445d56fe4891f54a7e5cb9ef7186996803584e19cc46ef0847f42287"},
+      {"role":"alignment","path":"trimmed_alignments/gene_1.nex","size_bytes":119,"sha256":"ab7c10c747c82f0457d462b5e5eefee0a1439990f0601992362e7d37ffa200d7"},
+      {"role":"alignment","path":"trimmed_alignments/gene_2.nex","size_bytes":124,"sha256":"0b859227901e71a3d144f3f01a334d228b96c3c0cca3e6027fe13ebc7705f509"},
+      {"role":"summary","path":"trimming_summary.csv","size_bytes":430,"sha256":"29e1146fb0e53a37de0129b82b56b715e3761c3e6105b94fd7a7aee5c001f06f"}
+    ]
+  },
+  "statistics": {
+    "after": {
+      "chars": 19,
+      "data_sites": 8,
+      "gc_count": 6,
+      "informative": 0,
+      "mean_entropy": 0.5,
+      "missing": 0,
+      "nucleotides": 19,
+      "sites": 8
+    },
+    "before": {
+      "chars": 46,
+      "data_sites": 19,
+      "gc_count": 8,
+      "informative": 0,
+      "mean_entropy": 0.2631578947368421,
+      "missing": 11,
+      "nucleotides": 35,
+      "sites": 19
+    },
+    "entries": [
+      {"after":{"chars":10,"data_sites":5,"gc_count":3,"informative":0,"mean_entropy":0.8,"missing":0,"nucleotides":10,"sites":5},"before":{"chars":22,"data_sites":11,"gc_count":5,"informative":0,"mean_entropy":0.36363636363636365,"missing":6,"nucleotides":16,"sites":11},"final_sites":5,"gap_cutoff":0.5,"initial_sites":11,"path":"gene_1.nex","reasons":{"missing_data":6},"removed_sites":6,"status":"trimmed"},
+      {"after":{"chars":9,"data_sites":3,"gc_count":3,"informative":0,"mean_entropy":0.0,"missing":0,"nucleotides":9,"sites":3},"before":{"chars":24,"data_sites":8,"gc_count":3,"informative":0,"mean_entropy":0.125,"missing":5,"nucleotides":19,"sites":8},"final_sites":3,"gap_cutoff":0.6666666666666666,"initial_sites":8,"path":"gene_2.nex","reasons":{"missing_data":5},"removed_sites":5,"status":"trimmed"}
+    ],
+    "files": 2,
+    "taxa": [
+      {"final_loci":2,"final_residues":8,"initial_loci":2,"initial_residues":13,"name":"ABCD"},
+      {"final_loci":2,"final_residues":8,"initial_loci":2,"initial_residues":14,"name":"ABCE"},
+      {"final_loci":1,"final_residues":3,"initial_loci":1,"initial_residues":8,"name":"ABCF"}
+    ]
+  }
+}

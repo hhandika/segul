@@ -405,19 +405,17 @@ pub fn execute_task(
         }
         #[cfg(feature = "align")]
         (TaskKind::AlignTrim, TaskParameters::AlignTrim(p)) => {
-            use super::spec::AlignTrimCriterion;
-            use crate::core::align::trim::{AlignmentTrimming, TrimmingParameters};
+            use crate::core::align::trim::{AlignmentTrimming, TrimOptions, TrimmingParameters};
             use crate::helper::types::{DataType, InputFmt, OutputFmt};
             let input_fmt: InputFmt = p.input_format.parse().map_err(anyhow::Error::msg)?;
             let datatype: DataType = p.datatype.parse().map_err(anyhow::Error::msg)?;
             let output_fmt: OutputFmt = p.output_format.parse().map_err(anyhow::Error::msg)?;
-            let trim_params = match p.criterion {
-                AlignTrimCriterion::MissingData { max_missing } => {
-                    TrimmingParameters::MissingData(max_missing)
-                }
-                AlignTrimCriterion::ParsInf { min_pars_inf } => {
-                    TrimmingParameters::ParsInf(min_pars_inf)
-                }
+            let options = TrimOptions {
+                criteria: p.criteria.clone(),
+                codon: p.codon,
+                ends_only: p.ends_only,
+                min_block: p.min_block,
+                save_removed: p.save_removed,
             };
             AlignmentTrimming::new(
                 primary,
@@ -425,8 +423,10 @@ pub fn execute_task(
                 &datatype,
                 output_dir,
                 &output_fmt,
-                &trim_params,
+                &TrimmingParameters::None,
             )
+            .with_options(options)
+            .with_partition(aux_path(auxiliary, "partition").map(Path::to_path_buf))
             .with_report_context(ctx.clone())
             .trim_with_report()
             .map(|written| written.report)

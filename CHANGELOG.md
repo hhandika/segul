@@ -4,98 +4,103 @@
 
 New Features:
 
-- Phylogenetic tree inference, summary tree annotation, pairwise tree distances, tip renaming, and weak-branch collapsing.
-- Interactive terminal tree viewer with side-by-side tree comparison and geologic timescales.
-- Interactive terminal MAF alignment viewer.
-- Alignment viewer updates: partition navigation, live DNA translation, interactive editing with undo/redo, and overview graphs of site occupancy, variable sites, Shannon entropy, GC content, ambiguous residues, missing data, and stop codons, with totals for the whole alignment.
+- Phylogenetic tree inference, summary trees, tree distances, tip renaming, and weak-branch collapsing.
+- Interactive terminal viewer for trees, with side-by-side comparison and geologic timescales.
+- Interactive terminal viewer for MAF alignments.
+- Edit alignments, translate DNA, and browse partitions in the alignment viewer.
+- Overview graphs of site statistics in the alignment viewer.
 - Mean Shannon entropy, complete sites, and ambiguous residues in alignment summaries.
-- Shortest, longest, mean, and median locus length of each taxon in alignment summaries, without gaps and missing data.
-- Summary viewer updates: contig and tree report support, plus cohort views and quality checks for read reports.
-- Reports for every task that record how to rerun it, with SHA-256 checksums of input and output files, reruns from a report, batch runs, and ready-to-use Methods text.
-- History of past runs with `segul history list`, cleared with `segul history clear`. It keeps the path to each report and its run time, never the report itself. Turn it off with `--no-history` or `SEGUL_HISTORY=off`, or move it with `SEGUL_HISTORY_DIR`.
+- Locus length statistics of each taxon in alignment summaries.
+- Contig, tree, and cohort read reports in the summary viewer.
+- Reports for every task, with checksums, reruns, and ready-to-use Methods text.
+- Batch runs.
+- History of past runs, which can be turned off.
 - Estimate run times from past runs in the library.
-- Expanded read summary metrics, automatic paired-end matching, cohort summaries, and technology-specific quality profiles.
-- More accurate duplicate read percentages in read summaries, estimated from every read.
+- More read summary metrics, paired-end matching, cohort summaries, and quality profiles for each technology.
+- More accurate duplicate read percentages in read summaries.
 - Custom adapter and contaminant lists in read summaries.
-- Overrepresented sequences now show matched known sequences, with its strand, overlap, and mismatches.
-- Contig summary JSON reports and expanded CSV statistics.
-- L50, L90, auN, length quartiles, and N per 100 kb in contig summaries, and a minimum contig length with `--min-length`.
-- Support for combined summaries and plots in per-locus alignment summaries.
-- Expanded partition support for merged, multi-range, and strided codon partitions, plus automatic format detection.
+- Match overrepresented sequences to known sequences.
+- JSON reports and more statistics in contig summaries.
+- Minimum contig length in contig summaries.
+- Combined summaries and plots in per-locus alignment summaries.
+- Support merged, multi-range, and strided codon partitions, and detect partition formats.
 - Run SEGUL tasks from AI assistants.
-- Download reads, genome assemblies, and sequences from GenBank and ENA by accession with `segul download`.
-- Download multi-genome alignments (MAF) from UCSC with `segul download maf`, for a whole genome or chosen chromosomes.
+- Download reads, genome assemblies, and sequences from GenBank and ENA.
+- Download multi-genome alignments from UCSC.
 - Search GenBank and ENA, look up accessions, and suggest organism names.
-- Reports for figures exported from the SEGUI composer. `segul run` draws the figure again, and `segul report verify` checks its files.
-- Colors in figure recipes and reports are hex codes.
-- Give a composed figure the look of another one, from its report or recipe, in the library.
-- PDF and Typst charts with `--plot-format`, PNG resolution with `--plot-dpi`, and archival PDF with `--plot-archival`.
+- More alignment trimming methods, which can be combined: automatic gap cutoff, singleton sites, and Shannon entropy.
+- Trim whole codons, only the ends of alignments, or short leftover blocks.
+- Update partitions when trimming a concatenated alignment.
+- Trimming reports with removed sites and statistics before and after trimming.
+- Preview trimming in the alignment viewer.
+- Reports for figures composed in SEGUI, which can be drawn again and verified.
+- Hex color codes in figure recipes and reports.
+- Quarto examples with editable Typst figures.
+- Reuse the look of a composed figure in the library.
+- PDF and Typst charts, with options for PNG resolution and archival PDF.
 - Text, lines, shapes, images, and panel borders in composed figures.
-- Pages of composed figures that fit their panels.
-- Separate top, bottom, left, and right margins in composed figures.
-- Long axis labels of charts stay on one line and shrink to fit. Labels that are still too close are skipped.
-- Text size, direction, bold and italic styles, and bar width for clade labels, plus bold and italic legend text, in tree figures.
-- Silhouettes, such as those of PhyloPic, in composed figures and before or after the tip names of tree figures. Figure recipes keep the drawing with its license and credit, so figures can be drawn again offline.
-- Silhouettes above, below, or on a node of tree figures, or beside every tip of a clade, with their own opacity. Drawings from files are credited apart from those of PhyloPic.
-- Circular and fan-shaped tree figures, with silhouettes, timescale rings, and names that shrink to fit.
+- Fit pages of composed figures to their panels.
+- Separate margins for each side of composed figures.
+- Keep long axis labels of charts readable.
+- More text styles for clade labels and legends in tree figures.
+- Silhouettes, such as those of PhyloPic, in composed figures and tree figures, with credits.
+- Circular and fan-shaped tree figures.
 - Geologic timescale under dated trees in tree figures.
 - Color and width of single lines between two trees drawn side by side.
-- Group neighboring tips that share the start of their names, such as a species, under one label, with an optional band that fades from the bar toward the tips.
+- Group neighboring tips that share the start of their names under one label.
 
 Performance:
 
-- Smaller release binaries, by leaving out debug symbols. Build with `--profile debugging` for readable backtraces.
+- Smaller release binaries.
 - Faster sequence, alignment, and contig processing on large and multi-locus datasets.
 - Faster sequence ID mapping.
 - Faster neighbor joining and BIONJ trees from DNA alignments, using less memory.
 - Faster pairwise distances from DNA alignments.
-- Faster tasks with many input or output files, by writing `report.json` sooner.
-- Faster writing of many output files to one folder.
-- Read summaries use less memory at the same speed.
-- Read summaries of a few large files no longer slow down at random, by sharing threads evenly between files.
-- Alignment, contig, read, and distance summaries use less memory when writing `report.json`.
-- Faster all-vs-all tree distances that use about a tenth of the memory and accept up to about 31,600 trees instead of 10,000, when the trees share the same taxa and `--long` is off.
-- Smaller `report.json` files that open faster, mostly in per-locus alignment summaries. Each list entry takes one line, and `per_locus` keeps only the counts of each taxon. Proportions and counts of each character are in the `per_locus` tables.
+- Faster tasks with many input or output files.
+- Steadier read summary speed on a few large files.
+- Less memory for alignment, contig, read, and distance summaries.
+- Faster all-vs-all tree distances, using less memory and accepting more trees.
+- Smaller reports that open faster.
 
 Breaking Changes:
 
 - Standardize alignment summary CSV column names and write per-locus tables to a subfolder.
-- Default read summaries to complete mode, rename the previous default mode to basic, and rename the summary CSV output.
-- GC and AT content in alignment summaries are now shares of A, C, G, and T, not of all characters, so gaps no longer lower them.
-- The alignment viewer ignores ambiguity codes when counting variable sites, as alignment summaries do.
-- `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, `TaxonReport`, and `TaxonRecords` have new fields; struct literals need them.
+- Read summaries now use complete mode by default. The previous default is now called basic, and the summary CSV has a new name.
+- GC and AT content in alignment summaries no longer count gaps and ambiguous characters.
+- Per-locus proportions and character counts are now only in the tables, not in reports.
+- The alignment viewer ignores ambiguity codes when counting variable sites.
 - Keep codon ranges and subset names as written when reading partitions.
-- Library tasks that write a report now also return where the report was saved.
-- `ReportContext` and `RerunOptions` have a new `history` field; struct literals need it or `..Default::default()`.
-- `CladeLabelStyle` has a new `shade` field; struct literals need it or `..CladeLabelStyle::default()`.
-- `PageItem` and `CladeMarkKind` have a new `Silhouette` variant, and `TreeScene` and `CladePlacement` have new fields for silhouettes; exhaustive matches and struct literals need them.
-- `PageSize` of composed figures has a new `Fit` variant; exhaustive matches need it.
-- Charts look different, as Typst now draws them all, like figures in SEGUI. PNG charts are 300 dpi, and SVG charts need a font.
-- Remove `PlotRenderer`, `PlotBackend`, and the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`. The `plot` feature of `segul-core` now writes every format.
-- `margin_mm` of `CompositionLayout` and `PageStyle` is now a `PageMargins`, with a value for each side. Convert a number with `.into()`.
-- `Rgb` is hex text in JSON instead of `r`, `g`, and `b`. Reading accepts both.
-- `TaskKind` and `TaskParameters` have a new `FigureCompose` variant; exhaustive matches need it.
-- `TreeFigureStyle` has new `timescale` and `shape` fields; struct literals need them or `..TreeFigureStyle::default()`.
+- Trimming by missing data now keeps sites exactly at the threshold.
+- Alignments with no sites left after trimming are no longer written.
+- Charts look different, and SVG charts need a font.
+- Library tasks that write a report now also return where it was saved.
+- `Rgb` is hex text in JSON. The old form can still be read.
+- `margin_mm` of `CompositionLayout` and `PageStyle` is now a `PageMargins`.
+- Remove `PlotRenderer`, `PlotBackend`, the `render` and `pdf` features of `segul-plot`, and the `pdf` and `typst` features of `segul-core`.
+- `WindowStat`, `Sites`, `SiteSummary`, `AlignOverview`, `LocusReport`, `TaxonReport`, `TaxonRecords`, `ReportContext`, `RerunOptions`, `CladeLabelStyle`, `TreeScene`, `CladePlacement`, and `TreeFigureStyle` have new fields.
+- `PageItem`, `CladeMarkKind`, `PageSize`, `TaskKind`, and `TaskParameters` have new variants.
+- `AlignTrimParams`, `AlignTrimCriterion`, `TrimEntry`, and `TrimStats` have changed fields or variants.
 
 Bug Fixes:
 
-- N50, N75, and N90 of contigs no longer round the target length down, which could report a value one contig too long.
-- Draw charts with shaded ranges, such as read quality by position, in composed figures.
-- End the axis of tree figures at the tips when node bars reach past them.
+- Fix N50, N75, and N90 of contigs, which could be slightly too high.
+- Fix composed figures leaving out shaded ranges of charts.
+- Fix the axis of tree figures when node bars reach past the tips.
 - Fix alignment summary issues with invalid intervals and per-locus taxon ordering.
-- Keep dots in locus names and prefixes when naming alignment summary and distance files. Loci such as `uce.1` and `uce.2`, or a prefix such as `v1.0`, no longer point to the same file.
-- Stop per-locus summaries and distances before writing anything when two alignments have the same name.
+- Fix output names of loci and prefixes that contain dots.
+- Stop per-locus summaries and distances when two alignments have the same name.
 - Quote names with commas in alignment summary tables.
-- Fix read summary quality score rounding, compressed FASTQ sample naming, and counts of bases other than A, C, G, T, and N.
-- Fix contig summaries of empty files, the length standard deviation of single contigs, and chart labels.
-- Fix automatic reading frame detection for sequences ending in a stop codon.
-- Record the full run time of partition conversions in `report.json`, which was close to zero.
+- Fix quality score rounding, sample names of compressed files, and base counts in read summaries.
+- Fix contig summaries of empty files and single contigs, and their chart labels.
+- Fix reading frame detection for sequences ending in a stop codon.
+- Fix the run time in partition conversion reports.
 - Fix alignment splitting order and range checks for merged and strided partitions.
-- Stop with an error naming the file, instead of crashing, when an output file already exists, such as when rerunning into the same folder and prefix.
-- Never overwrite existing output files. Distance, trimming, MAF summary, tree, and batch tables, tree files, and filtered copies now stop with the same error as other outputs. Reports and plots are still updated in place.
+- Fix trimming by missing data writing the whole alignment when no site passes.
+- Fix the summary viewer not opening trimming reports.
+- Never overwrite existing output files, except reports and plots, and name the file in the error.
 - Stop with an error when alignment distance cannot save a per-locus matrix.
-- Exit with a normal error code instead of aborting when a file is malformed.
-- Show why a FASTA, NEXUS, or PHYLIP file cannot be opened in the alignment viewer.
+- Exit with a normal error code when a file is malformed.
+- Show why a file cannot be opened in the alignment viewer.
 
 ## v0.25.0 - 2026-11-09
 

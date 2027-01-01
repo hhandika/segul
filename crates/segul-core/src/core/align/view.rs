@@ -34,7 +34,7 @@ use memmap2::Mmap;
 use rayon::prelude::*;
 
 use crate::helper::partition::{construct_partition_path, infer_partition_fmt};
-use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt};
+use crate::helper::types::{DataType, InputFmt, Partition, PartitionFmt, SiteRange};
 use crate::parser::fasta::Fasta;
 use crate::parser::nexus::Nexus;
 use crate::parser::partition::PartitionParser;
@@ -765,6 +765,47 @@ impl PartitionTrack {
             partitions,
             blocks,
         })
+    }
+
+    /// The partitions after sites are removed, leaving `length` of them.
+    /// `new_site` gives the new position of a zero-based site, or none when it
+    /// was removed. Partitions without sites left are dropped.
+    pub(crate) fn remap(
+        &self,
+        length: usize,
+        new_site: impl Fn(usize) -> Option<usize>,
+    ) -> Option<Self> {
+        let partitions = self
+            .partitions
+            .iter()
+            .filter_map(|partition| {
+                let ranges: Vec<SiteRange> = partition
+                    .effective_ranges()
+                    .iter()
+                    .flat_map(|range| Self::remap_range(range, &new_site))
+                    .collect();
+                (!ranges.is_empty()).then(|| {
+                    Partition::from_ranges(&partition.gene, ranges, partition.model.clone())
+                })
+            })
+            .collect();
+        Self::new(self.source.clone(), self.is_embedded, partitions, length)
+    }
+
+    // Sites left of one-based `range`. Codon position ranges keep their step
+    // where deletions allow.
+    fn remap_range(range: &SiteRange, new_site: impl Fn(usize) -> Option<usize>) -> Vec<SiteRange> {
+        let step = range.step.max(1);
+        let mut ranges: Vec<SiteRange> = Vec::new();
+        let sites = (range.start.max(1) - 1..range.end).step_by(step);
+        for site in sites.filter_map(new_site) {
+            let site = site + 1;
+            match ranges.last_mut() {
+                Some(last) if site == last.end + step => last.end = site,
+                _ => ranges.push(SiteRange::with_step(site, site, step)),
+            }
+        }
+        ranges
     }
 
     /// Number of blocks.

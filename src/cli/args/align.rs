@@ -284,16 +284,63 @@ pub(crate) struct AlignTrimArgs {
     pub(crate) output: PathBuf,
     #[arg(
         long = "missing-data",
-        help = "Trim based on a threshold of missing data",
-        value_name = "MISSING DATA"
+        help = "Keep sites with at most this share of gaps and missing data, from 0 to 1",
+        value_name = "SHARE"
     )]
     pub(crate) missing: Option<f64>,
     #[arg(
         long = "pinf",
-        help = "Trim based on a threshold of Parsimony Informative sites (PIS)",
-        value_name = "PIS"
+        help = "Keep parsimony informative sites with at least this many shared states",
+        value_name = "STATES"
     )]
     pub(crate) pars_inf: Option<usize>,
+    #[arg(
+        long = "auto-gap",
+        help = "Keep sites under a gap cutoff found for each alignment"
+    )]
+    pub(crate) auto_gap: bool,
+    #[arg(
+        long = "remove-singletons",
+        help = "Keep only parsimony informative and constant sites"
+    )]
+    pub(crate) singletons: bool,
+    #[arg(
+        long = "entropy",
+        help = "Keep sites with at most this Shannon entropy, scaled from 0 to 1",
+        value_name = "ENTROPY"
+    )]
+    pub(crate) entropy: Option<f64>,
+    #[arg(
+        long = "entropy-window",
+        help = "Average entropy over this many sites on each side",
+        value_name = "SITES",
+        default_value_t = 0,
+        requires = "entropy"
+    )]
+    pub(crate) entropy_window: usize,
+    #[arg(long = "codon", help = "Remove whole codons")]
+    pub(crate) codon: bool,
+    #[arg(
+        long = "ends-only",
+        help = "Trim only the ends of alignments",
+        conflicts_with = "min_block"
+    )]
+    pub(crate) ends_only: bool,
+    #[arg(
+        long = "min-block",
+        help = "Remove kept blocks shorter than this many sites",
+        value_name = "SITES"
+    )]
+    pub(crate) min_block: Option<usize>,
+    #[arg(long = "save-removed", help = "Also write the removed sites")]
+    pub(crate) save_removed: bool,
+    #[arg(
+        short = 'I',
+        long = "input-partition",
+        help = "Partition file to update, for a single alignment",
+        value_name = "PATH"
+    )]
+    pub(crate) partition: Option<PathBuf>,
 }
 
 #[derive(Args)]

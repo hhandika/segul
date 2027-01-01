@@ -1,5 +1,6 @@
 //! Summary reports as overview values, charts, and tables for the viewer.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
@@ -11,13 +12,17 @@ use crate::stats::align_report::{AlignReport, LocusLength, SiteTypeSummary};
 use crate::stats::contig_report::ContigReport;
 use crate::stats::distance_report::{DistanceReport, PairStats};
 use segul_core::report::stats::{
-    ReportStatistics, TaskCounts, TreeDistanceStats, TreeInferStats, TreeSummaryStats,
-    ValueHistogram,
+    ReportStatistics, TaskCounts, TreeDistanceStats, TreeInferStats, TreeSummaryStats, TrimEntry,
+    TrimSiteStats, TrimStats, TrimStatus, TrimTaxon, ValueHistogram,
 };
 use segul_core::report::{RunReport, TaskKind};
 
 /// Most bars in the pairwise distance histogram.
 const DISTANCE_BINS: usize = 20;
+
+/// Share of removed sites above which trimming is heavy. Removing up to a
+/// fifth of sites had little effect on trees in Tan et al. (2015).
+const HEAVY_TRIMMING: f64 = 0.2;
 
 /// A report ready to show: overview values and charts, one table per
 /// kind of item, such as loci and taxa, and any square matrices.
@@ -122,6 +127,9 @@ impl SummaryData {
                 (TaskKind::TreeDistance, Some(ReportStatistics::TreeDistance(stats))) => {
                     Self::from_tree_distance(&stats)
                 }
+                (TaskKind::AlignTrim, Some(ReportStatistics::Trim(stats))) => {
+                    Self::from_trim(&stats)
+                }
                 (kind, Some(ReportStatistics::Counts(counts))) => {
                     Self::from_counts(kind.label(), &counts)
                 }
@@ -170,6 +178,65 @@ impl SummaryData {
             ),
             (String::from("Checksums"), info.checksum_mode.to_string()),
         ]);
+    }
+
+    fn from_trim(stats: &TrimStats) -> Self {
+        let count = |n: usize| thousands(n as i128);
+        let entries = &stats.entries;
+        let initial: usize = entries.iter().map(|e| e.initial_sites).sum();
+        let removed: usize = entries.iter().map(|e| e.removed_sites).sum();
+        let shares: Vec<f64> = entries.iter().map(removed_share).collect();
+        let heavy = shares.iter().filter(|&&s| s > HEAVY_TRIMMING).count();
+        let emptied = entries.iter().filter(|e| e.final_sites == 0).count();
+        let untouched = entries.iter().filter(|e| e.removed_sites == 0).count();
+        let mut overview = vec![
+            (String::from("Alignments"), count(stats.files)),
+            (String::from("Sites before"), count(initial)),
+            (String::from("Sites after"), count(initial - removed)),
+            (
+                String::from("Sites removed"),
+                format!("{} ({:.1}%)", count(removed), percent(removed, initial)),
+            ),
+            (String::from("Without changes"), count(untouched)),
+            (String::from("Without sites left"), count(emptied)),
+            (String::from("Over 20% removed"), count(heavy)),
+        ];
+        if let (Some(before), Some(after)) = (&stats.before, &stats.after) {
+            let change = |before: String, after: String| format!("{before} → {after}");
+            let pct = |share: f64| format!("{:.1}%", 100.0 * share);
+            overview.extend([
+                (
+                    String::from("Informative sites"),
+                    change(count(before.informative), count(after.informative)),
+                ),
+                (
+                    String::from("Missing data"),
+                    change(pct(before.prop_missing()), pct(after.prop_missing())),
+                ),
+                (
+                    String::from("Mean entropy"),
+                    change(
+                        format!("{:.4}", before.mean_entropy),
+                        format!("{:.4}", after.mean_entropy),
+                    ),
+                ),
+            ]);
+            if let (Some(before), Some(after)) = (before.gc(), after.gc()) {
+                overview.push((String::from("GC content"), change(pct(before), pct(after))));
+            }
+        }
+        Self {
+            kind: "Alignment trimming",
+            headline: format!(
+                "{} alignments · {:.1}% of sites removed",
+                count(stats.files),
+                percent(removed, initial)
+            ),
+            overview,
+            charts: trim_charts(entries, &shares),
+            tables: trim_tables(stats, &shares),
+            matrices: Vec::new(),
+        }
     }
 
     fn from_tree_summary(stats: &TreeSummaryStats) -> Self {
@@ -1099,6 +1166,140 @@ impl SummaryData {
     }
 }
 
+/// Alignments by share of sites removed, and sites removed by reason.
+fn trim_charts(entries: &[TrimEntry], shares: &[f64]) -> Vec<Chart> {
+    let (labels, values) = histogram_bars(&ValueHistogram::fixed(shares, 0.0, 0.1, 10), |v| {
+        format!("{:.0}", 100.0 * v)
+    });
+    let mut charts = vec![Chart {
+        title: String::from("Alignments by sites removed (%)"),
+        labels,
+        values,
+        format: Format::Count,
+    }];
+    let mut reasons: BTreeMap<&str, usize> = BTreeMap::new();
+    for (reason, sites) in entries.iter().flat_map(|e| &e.reasons) {
+        *reasons.entry(reason).or_default() += sites;
+    }
+    if !reasons.is_empty() {
+        charts.push(Chart {
+            title: String::from("Sites removed by reason"),
+            labels: reasons.keys().map(|r| reason_label(r)).collect(),
+            values: reasons.values().map(|&n| n as f64).collect(),
+            format: Format::Count,
+        });
+    }
+    charts
+}
+
+fn trim_tables(stats: &TrimStats, shares: &[f64]) -> Vec<SummaryTable> {
+    let entries = &stats.entries;
+    let column = |label, format, value: &dyn Fn(&TrimEntry) -> Option<f64>| Column {
+        label,
+        values: entries.iter().map(value).collect(),
+        format,
+    };
+    let sites = |sites: usize| Some(sites as f64);
+    let mut columns = vec![
+        Column {
+            label: "Removed %",
+            values: shares.iter().map(|s| Some(100.0 * s)).collect(),
+            format: Format::Decimal,
+        },
+        column("Before", Format::Count, &|e| sites(e.initial_sites)),
+        column("After", Format::Count, &|e| sites(e.final_sites)),
+        column("Removed", Format::Count, &|e| sites(e.removed_sites)),
+    ];
+    // Older reports only count sites.
+    if entries.iter().any(|e| e.before.is_some()) {
+        type Value = fn(&TrimSiteStats) -> f64;
+        let missing: Value = |s| 100.0 * s.prop_missing();
+        let informative: Value = |s| s.informative as f64;
+        let entropy: Value = |s| s.mean_entropy;
+        for (before, after, format, value) in [
+            ("PIS before", "PIS after", Format::Count, informative),
+            (
+                "Missing % before",
+                "Missing % after",
+                Format::Decimal,
+                missing,
+            ),
+            ("Entropy before", "Entropy after", Format::Distance, entropy),
+        ] {
+            columns.push(column(before, format, &|e| e.before.as_ref().map(value)));
+            columns.push(column(after, format, &|e| e.after.as_ref().map(value)));
+        }
+        if entries.iter().any(|e| e.gap_cutoff.is_some()) {
+            columns.push(column("Gap cutoff %", Format::Decimal, &|e| {
+                e.gap_cutoff.map(|c| 100.0 * c)
+            }));
+        }
+        columns.push(column("Taxa emptied", Format::Count, &|e| {
+            e.status
+                .filter(|&status| status != TrimStatus::Emptied)
+                .map(|_| e.emptied_taxa.len() as f64)
+        }));
+    }
+    let mut tables = vec![SummaryTable {
+        name: "Alignments",
+        item: "Alignment",
+        names: entries.iter().map(|e| file_name(&e.path)).collect(),
+        columns,
+    }];
+    if !stats.taxa.is_empty() {
+        let taxa = &stats.taxa;
+        let column = |label, value: &dyn Fn(&TrimTaxon) -> usize| Column {
+            label,
+            values: taxa.iter().map(|t| Some(value(t) as f64)).collect(),
+            format: Format::Count,
+        };
+        tables.push(SummaryTable {
+            name: "Taxa",
+            item: "Taxon",
+            names: taxa.iter().map(|t| t.name.clone()).collect(),
+            columns: vec![
+                Column {
+                    label: "Removed %",
+                    values: taxa
+                        .iter()
+                        .map(|t| t.initial_residues - t.final_residues)
+                        .zip(taxa)
+                        .map(|(lost, t)| Some(percent(lost, t.initial_residues)))
+                        .collect(),
+                    format: Format::Decimal,
+                },
+                column("Residues before", &|t| t.initial_residues),
+                column("Residues after", &|t| t.final_residues),
+                column("Alignments before", &|t| t.initial_loci),
+                column("Alignments after", &|t| t.final_loci),
+            ],
+        });
+    }
+    tables
+}
+
+fn removed_share(entry: &TrimEntry) -> f64 {
+    entry.removed_sites as f64 / entry.initial_sites.max(1) as f64
+}
+
+fn percent(part: usize, whole: usize) -> f64 {
+    100.0 * part as f64 / whole.max(1) as f64
+}
+
+/// Chart label of a reason in trimming reports.
+fn reason_label(reason: &str) -> String {
+    String::from(match reason {
+        "missing_data" => "Missing data",
+        "pars_inf" => "Not informative",
+        "auto_gap" => "Gap cutoff",
+        "singleton" => "Singletons",
+        "entropy" => "Entropy",
+        "codon" => "Rest of codon",
+        "short_block" => "Short blocks",
+        _ => reason,
+    })
+}
+
 /// Labels and counts of the pairwise distance histogram in at most
 /// [`DISTANCE_BINS`] bars of a round width.
 fn distance_bars(report: &DistanceReport) -> (Vec<String>, Vec<f64>) {
@@ -1209,6 +1410,8 @@ mod test {
     const CONTIG: &str = "tests/files/plot/contig-report.json";
     const TREE_SUMMARY: &str = "tests/files/report/tree-summary-report.json";
     const TREE_INFER: &str = "tests/files/report/tree-infer-report.json";
+    const TRIM: &str = "tests/files/report/trim-report.json";
+    const OLD_TRIM: &str = "tests/files/report/trim-report-v0.25.json";
     const TREE_DISTANCE: &str = "tests/files/report/tree-distance-report.json";
 
     #[test]
@@ -1312,6 +1515,27 @@ mod test {
         assert_eq!(data.charts.len(), 4);
         assert_eq!(data.charts[0].values.iter().sum::<f64>(), 45.0);
         assert_eq!(data.charts[0].labels[0], "0-0.5");
+    }
+
+    #[test]
+    fn test_trim_report() {
+        let data = SummaryData::from_path(Path::new(TRIM)).expect("Failed reading fixture");
+        assert_eq!(data.kind, "Alignment trimming");
+        assert!(data.headline.starts_with("2 alignments · "));
+        assert_eq!(data.charts[0].values.iter().sum::<f64>(), 2.0);
+        assert_eq!(data.charts[1].labels, ["Missing data"]);
+        assert_eq!(data.tables[0].names.len(), 2);
+        assert_eq!(data.tables[1].name, "Taxa");
+        assert!(data.overview.iter().any(|(k, _)| k == "Informative sites"));
+    }
+
+    #[test]
+    fn test_old_trim_report() {
+        let data = SummaryData::from_path(Path::new(OLD_TRIM)).expect("Failed reading fixture");
+        assert_eq!(data.charts.len(), 1);
+        assert_eq!(data.tables.len(), 1);
+        assert_eq!(data.tables[0].columns.len(), 4);
+        assert_eq!(data.tables[0].columns[0].values, [Some(62.5)]);
     }
 
     #[test]

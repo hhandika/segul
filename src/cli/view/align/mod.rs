@@ -2,6 +2,7 @@
 mod app;
 mod edit;
 pub(super) mod palette;
+mod trim;
 mod ui;
 
 use std::io::{self, stdout};

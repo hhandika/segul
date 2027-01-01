@@ -1,5 +1,7 @@
 //! Structured statistics payloads embedded inside `RunReport::statistics`.
 
+use std::collections::BTreeMap;
+
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -115,19 +117,125 @@ pub struct FilterStats {
 }
 
 /// Trimming result for a single alignment file.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrimEntry {
     pub path: String,
     pub initial_sites: usize,
     pub final_sites: usize,
     pub removed_sites: usize,
+    /// Fields from here on are missing in reports of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<TrimStatus>,
+    /// Sites removed for each reason, such as `missing_data`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub reasons: BTreeMap<String, usize>,
+    /// Largest share of missing data kept by the automatic gap cutoff.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gap_cutoff: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<TrimSiteStats>,
+    /// Missing when no sites are left.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<TrimSiteStats>,
+    /// Taxa with data before trimming but none after.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub emptied_taxa: Vec<String>,
+}
+
+/// What trimming did to an alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrimStatus {
+    Trimmed,
+    Unchanged,
+    /// No sites were left, so the alignment was not written.
+    Emptied,
+}
+
+/// Sites and characters of an alignment before or after trimming.
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+pub struct TrimSiteStats {
+    pub sites: usize,
+    /// Parsimony informative sites.
+    pub informative: usize,
+    /// Sites times taxa.
+    pub chars: usize,
+    /// Gaps and missing data.
+    pub missing: usize,
+    /// Sites with at least one residue besides ambiguity codes.
+    pub data_sites: usize,
+    /// Mean Shannon entropy of `data_sites`, in bits.
+    pub mean_entropy: f64,
+    /// G and C. DNA only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc_count: Option<usize>,
+    /// A, C, G, and T. DNA only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub nucleotides: Option<usize>,
+}
+
+impl TrimSiteStats {
+    /// Share of gaps and missing data, from 0 to 1.
+    pub fn prop_missing(&self) -> f64 {
+        self.missing as f64 / self.chars.max(1) as f64
+    }
+
+    /// Share of G and C among nucleotides, from 0 to 1.
+    pub fn gc(&self) -> Option<f64> {
+        match (self.gc_count, self.nucleotides) {
+            (Some(gc), Some(bases)) if bases > 0 => Some(gc as f64 / bases as f64),
+            _ => None,
+        }
+    }
+
+    /// Add the sites of another alignment.
+    pub fn add(&mut self, other: &Self) {
+        let data_sites = self.data_sites + other.data_sites;
+        if data_sites > 0 {
+            self.mean_entropy = (self.mean_entropy * self.data_sites as f64
+                + other.mean_entropy * other.data_sites as f64)
+                / data_sites as f64;
+        }
+        self.data_sites = data_sites;
+        self.sites += other.sites;
+        self.informative += other.informative;
+        self.chars += other.chars;
+        self.missing += other.missing;
+        for (sum, count) in [
+            (&mut self.gc_count, other.gc_count),
+            (&mut self.nucleotides, other.nucleotides),
+        ] {
+            if let Some(count) = count {
+                *sum.get_or_insert(0) += count;
+            }
+        }
+    }
+}
+
+/// What trimming did to one taxon over all alignments.
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrimTaxon {
+    pub name: String,
+    /// Alignments with data for the taxon, before and after trimming.
+    pub initial_loci: usize,
+    pub final_loci: usize,
+    /// Characters besides gaps and missing data, before and after trimming.
+    pub initial_residues: usize,
+    pub final_residues: usize,
 }
 
 /// Trimming summary across all processed alignments.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 pub struct TrimStats {
     pub files: usize,
     pub entries: Vec<TrimEntry>,
+    /// Totals over all alignments, missing in reports of older versions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<TrimSiteStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<TrimSiteStats>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub taxa: Vec<TrimTaxon>,
 }
 
 /// MAF conversion counts (mirrors `MafConvertReport`).

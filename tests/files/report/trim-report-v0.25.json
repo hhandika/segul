@@ -1,0 +1,50 @@
+{
+  "schema_version": 3,
+  "kind": "align.trim",
+  "run": {
+    "segul_core_version": "0.25.0",
+    "frontend": {
+      "name": "segul-cli",
+      "version": "0.25.0"
+    },
+    "timestamp_utc": "2026-12-31T01:03:17Z",
+    "elapsed_ms": 1,
+    "platform": {
+      "os": "linux",
+      "arch": "x86_64",
+      "threads": 24
+    },
+    "checksum_mode": "all",
+    "checksum_algorithm": "sha256"
+  },
+  "inputs": {
+    "source_mode": "dir",
+    "input_dir": "in",
+    "base_dir": "in",
+    "primary": [
+      {"path":"x.fasta","size_bytes":48,"sha256":"0b843e78db3b4ac7770c5ffa823718b3c40f8b66809160a6257185c4897db1ec"}
+    ]
+  },
+  "parameters": {
+    "criterion": {
+      "kind": "missing_data",
+      "max_missing": 0.25
+    },
+    "datatype": "dna",
+    "input_format": "fasta",
+    "output_format": "nexus"
+  },
+  "outputs": {
+    "output_dir": "out",
+    "files": [
+      {"role":"alignment","path":"trimmed_alignments/x.nex","size_bytes":121,"sha256":"f710b5a7f3114cf07afff8277e64031edc16e84795aaaccecb409608eb5c0911"},
+      {"role":"summary","path":"trimming_summary.csv","size_bytes":132,"sha256":"d7639d46cf15995feec5027e8803ca1d769e6f884e767af80c538f67f0615d79"}
+    ]
+  },
+  "statistics": {
+    "entries": [
+      {"final_sites":3,"initial_sites":8,"path":"x.fasta","removed_sites":5}
+    ],
+    "files": 1
+  }
+}

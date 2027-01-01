@@ -275,7 +275,7 @@ impl App<'_> {
 
     // Refreshes partitions and cached counts after an edit, clears the
     // selection, and keeps the cursor inside the alignment.
-    fn after_edit(&mut self, message: String) {
+    pub(super) fn after_edit(&mut self, message: String) {
         self.after_edit_quiet();
         self.message = Some(message);
     }

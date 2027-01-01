@@ -13,6 +13,7 @@ use crate::core::align::view::{CodonFrame, NO_CODON, WindowStat, is_gap};
 
 use super::app::{App, Mode, Overlay, OverviewMode, Prompt, SIDEBAR_LINES, SidebarTab};
 use super::palette::{ColorMode, Palette, Translation};
+use super::trim::{TrimPanel, TrimRow};
 
 const MIN_WIDTH: u16 = 40;
 const MIN_HEIGHT: u16 = 10;
@@ -23,6 +24,7 @@ const MISSING_LINES: usize = 6;
 // Bar heights in eighths of a cell.
 const BARS: [char; 9] = [' ', '▁', '▂', '▃', '▄', '▅', '▆', '▇', '█'];
 const SIDEBAR_WIDTH: u16 = 24;
+const TRIM_WIDTH: u16 = 38;
 // Columns between ruler labels, at least.
 const RULER_GAP: usize = 8;
 // Partition suggestions shown above the go-to prompt, at most.
@@ -52,8 +54,14 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     ])
     .areas(area);
 
+    // The trim panel takes the place of the sidebar.
+    let is_trimming = app.trim_panel().is_some();
     let [sidebar, names, divider, grid] = Layout::horizontal([
-        Constraint::Length(if app.show_sidebar { SIDEBAR_WIDTH } else { 0 }),
+        Constraint::Length(match app.show_sidebar {
+            _ if is_trimming => TRIM_WIDTH.min(main.width / 2),
+            true => SIDEBAR_WIDTH,
+            false => 0,
+        }),
         Constraint::Length(app.name_width.min(main.width / 3)),
         Constraint::Length(1),
         Constraint::Min(1),
@@ -83,7 +91,7 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     app.areas.divider = divider;
     app.areas.overview = overview;
     app.areas.track = track;
-    app.areas.sidebar = if app.show_sidebar {
+    app.areas.sidebar = if app.show_sidebar && !is_trimming {
         sidebar_block().inner(sidebar)
     } else {
         Rect::default()
@@ -99,7 +107,9 @@ pub(super) fn render(frame: &mut Frame, app: &mut App, palette: &Palette) {
     if show_totals {
         frame.render_widget(totals_line(app), totals);
     }
-    if app.show_sidebar {
+    if let Some(panel) = app.trim_panel() {
+        render_trim_panel(frame, sidebar, panel, palette);
+    } else if app.show_sidebar {
         render_sidebar(frame, sidebar, app, palette);
     }
     let header = format!("Taxa ({})", count(app.view.rows()));
@@ -555,10 +565,23 @@ fn render_view_marker(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette
     let from = app.left_site * width / length;
     let to = ((app.left_site + app.grid_sites()) * width).div_ceil(length);
     let y = area.bottom().saturating_sub(1);
+    let plan = app.trim_panel().and_then(|panel| panel.plan.as_ref().ok());
     for x in 0..width {
         let in_view = x >= from && x < to.max(from + 1);
         let cell = &mut buf[(area.x + x as u16, y)];
-        if in_view {
+        // Share of sites here that the open trim panel removes.
+        let start = x * length / width;
+        let end = ((x + 1) * length / width).clamp(start + 1, length.max(start + 1));
+        let removed = plan.map_or(0, |plan| {
+            end - start - (plan.kept_before(end) - plan.kept_before(start))
+        });
+        if removed > 0 {
+            let bar = (removed * (BARS.len() - 1)).div_ceil(end - start);
+            cell.set_char(BARS[bar]).set_fg(palette.stop);
+            if !in_view {
+                cell.modifier.insert(Modifier::DIM);
+            }
+        } else if in_view {
             cell.set_char('━').set_fg(palette.accent);
         } else {
             cell.set_char('─').set_style(Style::new().dim());
@@ -606,6 +629,74 @@ fn render_legend(
 
 fn sidebar_block() -> Block<'static> {
     Block::bordered().border_type(BorderType::Rounded)
+}
+
+// Criteria to trim by, what they remove, and the same options for the command.
+fn render_trim_panel(frame: &mut Frame, area: Rect, panel: &TrimPanel, palette: &Palette) {
+    let block = sidebar_block()
+        .title(" Trim sites ")
+        .title_bottom(Line::from(" Space ←→ · Enter trim · Esc ").right_aligned());
+    let mut lines: Vec<Line> = TrimRow::ALL
+        .into_iter()
+        .enumerate()
+        .map(|(i, row)| {
+            let mark = if panel.settings.is_on(row) { "x" } else { " " };
+            let line = Line::from(format!(
+                " [{mark}] {:<15}{}",
+                row.label(),
+                panel.settings.value(row)
+            ));
+            if i == panel.index {
+                line.fg(palette.accent).bold().reversed()
+            } else if panel.settings.is_on(row) {
+                line
+            } else {
+                line.dim()
+            }
+        })
+        .collect();
+    lines.push(Line::default());
+    match &panel.plan {
+        Ok(plan) => {
+            let change = |label: &str, before: String, after: String| {
+                Line::from(vec![
+                    Span::from(format!(" {label:<13}")).dim(),
+                    Span::from(format!("{before} → {after}")),
+                ])
+            };
+            let (before, after) = (&panel.before, &panel.after);
+            let percent = |share: f64| format!("{:.1}%", 100.0 * share);
+            lines.push(change(
+                "Sites",
+                count(plan.length),
+                count(plan.kept_sites()),
+            ));
+            lines.push(change(
+                "Informative",
+                count(before.informative),
+                count(after.informative),
+            ));
+            if plan.kept_sites() > 0 {
+                lines.push(change(
+                    "Missing data",
+                    percent(before.prop_missing()),
+                    percent(after.prop_missing()),
+                ));
+            } else {
+                lines.push(Line::from(" No sites left").fg(palette.stop));
+            }
+            lines.push(Line::default());
+            lines.push(Line::from(format!(" {}", panel.settings.arguments())).dim());
+            lines.push(Line::from(" c copies the command").dim());
+        }
+        Err(message) => lines.push(Line::from(format!(" {message}")).fg(palette.stop)),
+    }
+    frame.render_widget(
+        Paragraph::new(lines)
+            .block(block)
+            .wrap(Wrap { trim: false }),
+        area,
+    );
 }
 
 fn render_sidebar(frame: &mut Frame, area: Rect, app: &App, palette: &Palette) {
@@ -835,6 +926,10 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
         None => Vec::new(),
     };
     let marked = app.marked_sites().unwrap_or((0, 0));
+    let plan = app.trim_panel().and_then(|panel| panel.plan.as_ref().ok());
+    let removed: Vec<bool> = (app.left_site..app.left_site + sites)
+        .map(|site| plan.is_some_and(|plan| plan.reason_at(site).is_some()))
+        .collect();
     for y in 0..rows {
         let row = app.top_row + y;
         let is_selected = app.selected.contains(&row);
@@ -857,6 +952,9 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
             };
             if code == 0 {
                 letter = ' ';
+            }
+            if removed[i] && code != 0 {
+                (bg, fg) = (Color::Reset, palette.stop);
             }
             if is_selected || (marked.0..marked.1).contains(&site) {
                 bg = palette.wash(bg, 0.25);
@@ -884,6 +982,9 @@ fn render_grid(buf: &mut Buffer, area: Rect, app: &App, palette: &Palette) {
                 }
                 if is_cursor {
                     cell.modifier.insert(Modifier::BOLD);
+                }
+                if removed[i] {
+                    cell.modifier.insert(Modifier::DIM | Modifier::CROSSED_OUT);
                 }
             }
         }
@@ -1174,6 +1275,7 @@ const EDIT_HELP: &[(&str, &str, &str)] = &[
         "Mark sites; v or Esc clears",
     ),
     ("X or Shift+Delete", "X", "Delete marked sites"),
+    ("Ctrl+K P", "Ctrl+K P", "Trim sites with a preview"),
     ("Ctrl+K G", "Ctrl+K G", "Trim gap-only sites"),
     ("u or Ctrl+Z", "u or Ctrl+Z", "Undo"),
     ("U or Ctrl+Y", "U or Ctrl+Y", "Redo"),
@@ -1392,6 +1494,16 @@ mod test {
         assert!(text.contains("Edit shortcuts"));
         assert!(text.contains("Trim gap-only sites"));
 
+        app.site_mark = None;
+        app.start_trim();
+        let text = screen(&mut app, &palette);
+        assert!(text.contains("Trim sites"));
+        assert!(text.contains("[x] Missing data   ≤ 50%"));
+        assert!(text.contains("Sites        6 → 6"));
+        assert!(text.contains("--missing-data 0.5"));
+        assert!(text.contains("c copies the command"));
+
+        app.site_mark = Some(0);
         app.overlay = Overlay::Confirm(Prompt::Quit);
         let text = screen(&mut app, &palette);
         assert!(text.contains("simple.fas •"));

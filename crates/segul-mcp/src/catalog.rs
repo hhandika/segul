@@ -150,7 +150,7 @@ fn summary_of(kind: TaskKind) -> &'static str {
             "Filter alignments by taxon completeness, length, PIS, or missingness"
         }
         TaskKind::AlignSplit => "Split a concatenated alignment into loci using a partition file",
-        TaskKind::AlignTrim => "Trim alignment columns by missing data or informative sites",
+        TaskKind::AlignTrim => "Trim alignment sites by gaps, informative sites, or entropy",
         TaskKind::AlignUnalign => {
             "Strip gap characters to convert alignments into unaligned sequences"
         }
@@ -223,7 +223,7 @@ fn cli_subcommand_of(kind: TaskKind) -> &'static str {
 fn auxiliary_roles_of(kind: TaskKind) -> &'static [&'static str] {
     match kind {
         TaskKind::AlignDistance => &["group_map"],
-        TaskKind::AlignSplit => &["partition"],
+        TaskKind::AlignSplit | TaskKind::AlignTrim => &["partition"],
         TaskKind::MafConvert => &["bed"],
         TaskKind::ReadSummary => &["adapters", "contaminants"],
         TaskKind::SequenceAdd => &["destination"],
@@ -360,15 +360,21 @@ fn schema_of(kind: TaskKind) -> Value {
         }),
         TaskKind::AlignTrim => json!({
             "type": "object",
-            "required": ["input_format", "datatype", "output_format", "criterion"],
+            "required": ["input_format", "datatype", "output_format", "criteria"],
             "properties": {
                 "input_format": input_fmt_schema(),
                 "datatype": datatype_schema(),
                 "output_format": output_fmt_schema(),
-                "criterion": {
-                    "type": "object",
-                    "description": "Either {\"kind\":\"missing_data\",\"max_missing\":0.5} or {\"kind\":\"pars_inf\",\"min_pars_inf\":1}"
-                }
+                "criteria": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": { "type": "object" },
+                    "description": "Sites must meet all of: {\"kind\":\"missing_data\",\"max_missing\":0.5}, {\"kind\":\"pars_inf\",\"min_pars_inf\":2}, {\"kind\":\"auto_gap\"}, {\"kind\":\"singletons\"}, {\"kind\":\"entropy\",\"max_entropy\":0.5,\"window\":0}"
+                },
+                "codon": { "type": "boolean", "default": false, "description": "Remove whole codons" },
+                "ends_only": { "type": "boolean", "default": false, "description": "Trim only the alignment ends" },
+                "min_block": { "type": ["integer", "null"], "description": "Shortest block of sites to keep" },
+                "save_removed": { "type": "boolean", "default": false, "description": "Also write the removed sites" }
             }
         }),
         TaskKind::AlignUnalign => json!({
@@ -707,7 +713,7 @@ pub fn example_of(kind: TaskKind) -> Value {
             "input_format": "auto",
             "datatype": "dna",
             "output_format": "fasta",
-            "criterion": { "kind": "missing_data", "max_missing": 0.5 }
+            "criteria": [{ "kind": "missing_data", "max_missing": 0.5 }]
         }),
         TaskKind::AlignUnalign => json!({
             "input_format": "auto",

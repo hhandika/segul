@@ -464,8 +464,21 @@ pub struct AlignSplitParams {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum AlignTrimCriterion {
+    /// Keep sites with at most this share of gaps and missing data.
     MissingData { max_missing: f64 },
+    /// Keep parsimony informative sites with at least this many shared states.
     ParsInf { min_pars_inf: usize },
+    /// Keep sites under a gap cutoff found for each alignment.
+    AutoGap,
+    /// Keep parsimony informative and constant sites.
+    Singletons,
+    /// Keep sites with at most this entropy, from 0 to 1, averaged over
+    /// `window` sites on each side.
+    Entropy {
+        max_entropy: f64,
+        #[serde(default)]
+        window: usize,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -473,7 +486,34 @@ pub struct AlignTrimParams {
     pub input_format: String,
     pub datatype: String,
     pub output_format: String,
-    pub criterion: AlignTrimCriterion,
+    /// Sites are kept when they meet every criterion. Older reports have one,
+    /// under `criterion`.
+    #[serde(alias = "criterion", deserialize_with = "one_or_many")]
+    pub criteria: Vec<AlignTrimCriterion>,
+    #[serde(default)]
+    pub codon: bool,
+    #[serde(default)]
+    pub ends_only: bool,
+    #[serde(default)]
+    pub min_block: Option<usize>,
+    #[serde(default)]
+    pub save_removed: bool,
+}
+
+fn one_or_many<'de, D>(deserializer: D) -> std::result::Result<Vec<AlignTrimCriterion>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum OneOrMany {
+        One(AlignTrimCriterion),
+        Many(Vec<AlignTrimCriterion>),
+    }
+    Ok(match OneOrMany::deserialize(deserializer)? {
+        OneOrMany::One(criterion) => vec![criterion],
+        OneOrMany::Many(criteria) => criteria,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
