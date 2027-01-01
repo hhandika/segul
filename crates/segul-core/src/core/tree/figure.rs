@@ -106,7 +106,13 @@ impl<'a> TreeFigure<'a> {
         Self { scene, style }
     }
 
-    /// Self-contained Typst source on a page that fits the figure.
+    /// Self-contained Typst source on a page that fits the figure. Other
+    /// documents can import its `segul-tree` function:
+    ///
+    /// ```typst
+    /// #import "tree.typ": segul-tree
+    /// #figure(segul-tree(), caption: [A tree])
+    /// ```
     pub fn to_typst(&self) -> String {
         let tokens = ChartTokens::with_background(&self.style.theme, self.style.background);
         let mut out = String::with_capacity(256 + self.scene.row_count * 400);
@@ -118,7 +124,7 @@ impl<'a> TreeFigure<'a> {
             self.style.tip_size_pt,
         );
         out.push('\n');
-        out.push_str(&self.to_typst_block());
+        markup::figure_function(&mut out, "segul-tree", &self.to_typst_block());
         out
     }
 
@@ -573,6 +579,8 @@ mod test {
         };
         let source = TreeFigure::new(&scene, &style).to_typst();
         assert!(source.starts_with("#set page(width: auto, height: auto"));
+        assert_eq!(source.matches("#let segul-tree() = block(").count(), 1);
+        assert!(source.ends_with("]\n\n#segul-tree()\n"));
         assert!(source.contains("\"Example\""));
         assert!(source.contains("subs/site"));
         assert!(source.contains("\"Distance\""));

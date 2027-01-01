@@ -104,7 +104,13 @@ impl<'a> TanglegramFigure<'a> {
         Self { scene, style }
     }
 
-    /// Self-contained Typst source on a page that fits the figure.
+    /// Self-contained Typst source on a page that fits the figure. Other
+    /// documents can import its `segul-tanglegram` function:
+    ///
+    /// ```typst
+    /// #import "tanglegram.typ": segul-tanglegram
+    /// #figure(segul-tanglegram(), caption: [Two trees])
+    /// ```
     pub fn to_typst(&self) -> String {
         let tree = &self.style.tree;
         let tokens = ChartTokens::with_background(&tree.theme, tree.background);
@@ -119,7 +125,7 @@ impl<'a> TanglegramFigure<'a> {
             tree.tip_size_pt,
         );
         out.push('\n');
-        out.push_str(&self.to_typst_block());
+        markup::figure_function(&mut out, "segul-tanglegram", &self.to_typst_block());
         out
     }
 
@@ -460,6 +466,11 @@ mod test {
             ..TanglegramStyle::default()
         };
         let source = TanglegramFigure::new(&scene, &style).to_typst();
+        assert_eq!(
+            source.matches("#let segul-tanglegram() = block(").count(),
+            1
+        );
+        assert!(source.ends_with("]\n\n#segul-tanglegram()\n"));
         assert_eq!(source.matches("curve(").count(), 3);
         assert!(source.contains("#D95F02") || source.contains("#d95f02"));
         assert_eq!(source.matches("Hosts and parasites").count(), 1);

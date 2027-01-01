@@ -109,6 +109,14 @@ pub fn text_rule(out: &mut String, family: Option<&str>, fill: Rgb, size_pt: f64
     );
 }
 
+/// Writes the `#block(...)` in `block` as a function called `name`, then draws
+/// it. Other documents can import the function without the page rule, which
+/// Typst rejects inside a figure.
+pub fn figure_function(out: &mut String, name: &str, block: &str) {
+    let body = block.strip_prefix('#').unwrap_or(block);
+    let _ = writeln!(out, "#let {name}() = {}\n\n#{name}()", body.trim_end());
+}
+
 /// Horizontal line from `x0` to `x1` at `y`. Lines shorter than 0.1 pt are skipped.
 pub fn hline(out: &mut String, x0: f64, x1: f64, y: f64, stroke_pt: f64, color: Rgb) {
     let left = x0.min(x1);
@@ -218,6 +226,16 @@ mod test {
         text_box(&mut out, 0.0, 0.0, 50.0, 10.0, "Homo sapiens", style);
         assert!(out.contains("style: \"italic\""));
         assert!(out.contains("align(left + horizon"));
+    }
+
+    #[test]
+    fn test_figure_function() {
+        let mut out = String::new();
+        figure_function(&mut out, "segul-tree", "#block(width: 9pt)[\n#line()\n]\n");
+        assert_eq!(
+            out,
+            "#let segul-tree() = block(width: 9pt)[\n#line()\n]\n\n#segul-tree()\n"
+        );
     }
 
     #[test]

@@ -37,6 +37,7 @@ New Features:
 - Reports for figures exported and data edited in viewers, which can repeat them.
 - Hex color codes in figure recipes and reports.
 - Quarto examples with editable Typst figures.
+- Import Typst trees and tanglegrams into manuscripts the same way as charts.
 - Reuse the look of a composed figure in the library.
 - PDF and Typst charts, with options for PNG resolution and archival PDF.
 - Text, lines, shapes, images, and panel borders in composed figures.

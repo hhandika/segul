@@ -1061,6 +1061,7 @@ mod test {
             for part in ["Round tree", "Changes", "2 tips", "\"Ccc\"", "curve.cubic("] {
                 assert!(source.contains(part), "{part}");
             }
+            assert_eq!(source.matches("#let segul-tree() = block(").count(), 1);
             assert_eq!(source.matches("rotate(").count(), scene.tips.len());
             // Node values and highlights are left out.
             assert!(!source.contains("\"80\"") && !source.contains("#D95F02\"), thickness"));

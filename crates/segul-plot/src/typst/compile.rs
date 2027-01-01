@@ -447,6 +447,21 @@ mod test {
     }
 
     #[test]
+    fn test_figure_function_draws_in_figures() {
+        let fonts = test_fonts();
+        if fonts.is_empty() {
+            return;
+        }
+        let mut source = String::new();
+        let block = "#block(width: 90pt, height: 40pt)[\n#text(\"Tip\")\n]\n";
+        crate::typst::markup::figure_function(&mut source, "segul-tree", block);
+        source.push_str("#figure(scale(50%, reflow: true, segul-tree()), caption: [Tree])\n");
+        let pages =
+            crate::typst::compile_to_svg(&source, &fonts, &TypstOptions::default()).unwrap();
+        assert_eq!(pages.len(), 1);
+    }
+
+    #[test]
     fn test_png_size_limits() {
         // 0.75 pt per pixel at scale 1.
         assert_eq!(png_size(75.0, 150.0, 1.0), (100, 200));
