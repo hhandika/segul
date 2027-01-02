@@ -96,15 +96,15 @@ impl FromStr for ChecksumMode {
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ChecksumAlgorithm {
+    #[default]
     Sha256,
     /// Faster on large files, because it uses several threads per file.
-    #[default]
     Blake3,
 }
 
 impl ChecksumAlgorithm {
     /// Read the default algorithm from `SEGUL_CHECKSUM_ALGORITHM`, falling
-    /// back to BLAKE3 if unset or unrecognized.
+    /// back to SHA-256 if unset or unrecognized.
     pub fn from_env() -> Self {
         std::env::var(ENV_CHECKSUM_ALGORITHM)
             .ok()
@@ -113,7 +113,7 @@ impl ChecksumAlgorithm {
     }
 
     /// Resolve an explicit optional algorithm against
-    /// `SEGUL_CHECKSUM_ALGORITHM` and BLAKE3.
+    /// `SEGUL_CHECKSUM_ALGORITHM` and SHA-256.
     pub fn resolve(explicit: Option<Self>) -> Self {
         explicit.unwrap_or_else(Self::from_env)
     }
@@ -312,7 +312,7 @@ mod tests {
 
     #[test]
     fn test_checksum_algorithm_roundtrip() {
-        assert_eq!(ChecksumAlgorithm::default(), ChecksumAlgorithm::Blake3);
+        assert_eq!(ChecksumAlgorithm::default(), ChecksumAlgorithm::Sha256);
         for algorithm in [ChecksumAlgorithm::Sha256, ChecksumAlgorithm::Blake3] {
             let parsed: ChecksumAlgorithm = algorithm.to_string().parse().unwrap();
             assert_eq!(parsed, algorithm);

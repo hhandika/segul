@@ -9,7 +9,8 @@ use reqwest::Url;
 use serde_json::Value;
 
 use super::{
-    Dataset, DatasetFile, DatasetFinder, DatasetPage, DatasetQuery, FileKind, find_doi, text,
+    Dataset, DatasetFile, DatasetFinder, DatasetPage, DatasetQuery, FileKind, find_doi, reference,
+    text,
 };
 use crate::core::download::types::{Citation, DatabaseSource, DownloadError};
 
@@ -17,7 +18,6 @@ use crate::core::download::types::{Citation, DatabaseSource, DownloadError};
 const PAGE: usize = 25;
 /// Zenodo lists no more results than this.
 const MAX_RESULTS: usize = 10_000;
-const MAX_AUTHORS: usize = 3;
 /// Relations of a record to a paper it holds no data for.
 const CITING: [&str; 2] = ["cites", "references"];
 
@@ -175,11 +175,13 @@ fn read_record(record: &Value, kinds: &[FileKind]) -> Option<Dataset> {
         }
     }
     files.sort_by(|a, b| alphanumeric_sort::compare_str(&a.name, &b.name));
+    let creators = metadata["creators"].as_array().into_iter().flatten();
+    let authors = creators.map(|creator| text(&creator["name"])).collect();
     Some(Dataset {
         source: DatabaseSource::Zenodo,
         id,
         citation: Citation {
-            reference: reference(metadata, &title, year),
+            reference: reference(authors, &title, year, "Zenodo"),
             doi: text(&metadata["doi"]),
             license: text(&metadata["license"]["id"]),
         },
@@ -194,10 +196,8 @@ fn read_record(record: &Value, kinds: &[FileKind]) -> Option<Dataset> {
 fn read_file(file: &Value, kinds: &[FileKind]) -> Option<DatasetFile> {
     let name = text(&file["key"]);
     let url = text(&file["links"]["self"]);
-    let found = FileKind::of(&name);
-    let is_wanted =
-        !found.is_empty() && (kinds.is_empty() || found.iter().any(|kind| kinds.contains(kind)));
-    if !is_wanted || url.is_empty() {
+    let found = FileKind::wanted(&name, kinds)?;
+    if url.is_empty() {
         return None;
     }
     Some(DatasetFile {
@@ -211,29 +211,6 @@ fn read_file(file: &Value, kinds: &[FileKind]) -> Option<DatasetFile> {
             .strip_prefix("md5:")
             .map(str::to_string),
     })
-}
-
-fn reference(metadata: &Value, title: &str, year: Option<u32>) -> String {
-    let creators = metadata["creators"].as_array();
-    let mut authors: Vec<String> = creators
-        .into_iter()
-        .flatten()
-        .map(|creator| text(&creator["name"]))
-        .filter(|name| !name.is_empty())
-        .collect();
-    if authors.len() > MAX_AUTHORS {
-        authors.truncate(1);
-        authors.push("et al.".to_string());
-    }
-    let year = year.map_or_else(|| "n.d.".to_string(), |year| year.to_string());
-    let separator = if authors.last().is_some_and(|a| a == "et al.") {
-        " "
-    } else {
-        "; "
-    };
-    format!("{} ({year}). {title}. Zenodo.", authors.join(separator))
-        .trim_start()
-        .to_string()
 }
 
 #[cfg(test)]

@@ -12,11 +12,14 @@ use tokio::task::JoinSet;
 
 use super::super::client::CancelSignal;
 use super::super::fasta::PreparedBatch;
+use super::super::genes::is_converted;
 use super::super::types::{
     DatabaseSource, DownloadCancelled, DownloadContent, DownloadRecord, DownloadStage,
-    RecordDownloadStatus, SequenceGrouping, adaptive_batches, safe_name,
+    RecordDownloadStatus, RemoteFile, SequenceGrouping, adaptive_batches, safe_name,
 };
-use super::fetch::{download_and_verify_read, fetch_and_prepare_assembly, fetch_and_prepare_batch};
+use super::fetch::{
+    convert_file, download_and_verify_read, fetch_and_prepare_assembly, fetch_and_prepare_batch,
+};
 use super::progress::ProgressTracker;
 use super::{
     DownloadJob, ENA_BATCH_COUNT, FASTQ_EXT_RE, GENBANK_BATCH_COUNT, MAF_EXT_RE, MAX_BATCH_BYTES,
@@ -256,7 +259,6 @@ impl DownloadJob {
             return Ok(());
         }
 
-        // These files are saved as they are.
         if whole[0].content != DownloadContent::Assembly {
             self.run_files(&whole, reasons, tracker, cancel).await
         } else {
@@ -297,6 +299,7 @@ impl DownloadJob {
             for remote in &record.files {
                 file_jobs.push((remote.clone(), self.next_temp_file(&staging)));
             }
+            let converted = is_converted(record.content).then(|| self.next_temp_file(&staging));
             let sem = Arc::clone(&sem);
             let client = Arc::clone(&self.client);
             let tracker = Arc::clone(tracker);
@@ -326,7 +329,7 @@ impl DownloadJob {
                         .await
                     }));
                 }
-                let mut saved = Vec::with_capacity(file_jobs.len());
+                let mut saved: Vec<(PathBuf, RemoteFile, u64)> = Vec::new();
                 let mut first_err: Option<anyhow::Error> = None;
                 for (handle, (remote, part)) in f_handles.into_iter().zip(file_jobs) {
                     match handle.await? {
@@ -338,6 +341,15 @@ impl DownloadJob {
                             }
                         }
                     }
+                }
+                // Converted records have one file.
+                if let (None, Some(ready), [(part, _, _)]) =
+                    (&first_err, converted, saved.as_mut_slice())
+                {
+                    first_err = convert_file(&record, part, &ready, &tracker, &cancel)
+                        .await
+                        .err();
+                    *part = ready;
                 }
                 if let Some(err) = first_err {
                     for (part, _, _) in saved {

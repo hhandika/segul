@@ -11,6 +11,7 @@ use reqwest::Url;
 use super::super::assembly::{decompress_fasta, parse_sequence_report, write_ena_assembly};
 use super::super::client::{ArchiveClient, CancelSignal, SaveOptions};
 use super::super::fasta::{PreparedBatch, prepare_batch};
+use super::super::genes::convert;
 use super::super::types::{
     DatabaseSource, DownloadConfig, DownloadContent, DownloadError, DownloadOptions,
     DownloadRecord, DownloadStage, RemoteFile, SequenceGrouping, base_accession,
@@ -135,6 +136,25 @@ pub(super) async fn download_and_verify_read(
     let size = fs::metadata(part)?.len();
     verify_remote(remote, save_res.md5.as_deref(), size)?;
     Ok(size)
+}
+
+/// Converts the file at `part` to `ready`, and removes `part`.
+pub(super) async fn convert_file(
+    record: &DownloadRecord,
+    part: &Path,
+    ready: &Path,
+    tracker: &Arc<ProgressTracker>,
+    cancel: &CancelSignal,
+) -> Result<()> {
+    tracker.set_stage(DownloadStage::Preparing, None, None);
+    let (record, cancel) = (record.clone(), cancel.clone());
+    let (input, output) = (part.to_path_buf(), ready.to_path_buf());
+    tokio::task::spawn_blocking(move || {
+        let result = convert(&record, &input, &output, &cancel);
+        let _ = fs::remove_file(&input);
+        result
+    })
+    .await?
 }
 
 #[allow(clippy::too_many_arguments)]

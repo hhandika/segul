@@ -431,8 +431,21 @@ fn split_requests(
             .collect::<Vec<_>>()
     };
     let requests = match (source, content) {
-        (DatabaseSource::Ucsc | DatabaseSource::Zenodo | DatabaseSource::OpenTree, _)
-        | (_, DownloadContent::Maf | DownloadContent::Tree | DownloadContent::Dataset) => {
+        (
+            DatabaseSource::Ucsc
+            | DatabaseSource::Zenodo
+            | DatabaseSource::Figshare
+            | DatabaseSource::OpenTree,
+            _,
+        )
+        | (
+            _,
+            DownloadContent::Maf
+            | DownloadContent::GeneAlignment
+            | DownloadContent::Bed
+            | DownloadContent::Tree
+            | DownloadContent::Dataset,
+        ) => {
             return Err(DownloadError(format!("{} has no accessions.", source.label())).into());
         }
         (DatabaseSource::GenBank, DownloadContent::Reads) => {

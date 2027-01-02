@@ -49,3 +49,15 @@ fn test_download_maf_rejects_bad_genome_names() {
         .failure()
         .stdout(predicate::str::contains("not a UCSC genome name"));
 }
+
+#[test]
+fn test_download_genes_rejects_bad_genome_names() {
+    let dir = utils::create_tmp_dir().unwrap();
+    for command in ["bed", "alignment"] {
+        utils::segul(dir.path())
+            .args(["download", command, "mm39/../x"])
+            .assert()
+            .failure()
+            .stdout(predicate::str::contains("not a UCSC genome name"));
+    }
+}

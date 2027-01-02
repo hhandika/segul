@@ -67,6 +67,7 @@ pub(super) struct Endpoints {
     pub(super) ucsc_api: String,
     pub(super) ucsc_files: String,
     pub(super) zenodo_api: String,
+    pub(super) figshare_api: String,
     pub(super) open_tree_api: String,
 }
 
@@ -85,6 +86,7 @@ impl Default for Endpoints {
             ucsc_api: "https://api.genome.ucsc.edu".to_string(),
             ucsc_files: "https://hgdownload.soe.ucsc.edu".to_string(),
             zenodo_api: "https://zenodo.org/api".to_string(),
+            figshare_api: "https://api.figshare.com/v2".to_string(),
             open_tree_api: "https://api.opentreeoflife.org/v3".to_string(),
         }
     }

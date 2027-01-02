@@ -60,7 +60,7 @@ pub(crate) struct Cli {
     #[arg(
         long = "checksum-algorithm",
         value_name = "ALGORITHM",
-        help = "Checksum algorithm [default: blake3] [env: SEGUL_CHECKSUM_ALGORITHM]",
+        help = "Checksum algorithm [default: sha256] [env: SEGUL_CHECKSUM_ALGORITHM]",
         value_parser = builder::PossibleValuesParser::new(["sha256", "blake3"])
             .map(|x| x.parse::<ChecksumAlgorithm>().expect("Invalid checksum algorithm")),
         global = true

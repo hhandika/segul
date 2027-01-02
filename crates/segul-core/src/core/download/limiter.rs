@@ -39,6 +39,7 @@ pub enum HostClass {
     EnaBulk,
     Ucsc,
     Zenodo,
+    Figshare,
     OpenTree,
     Other,
 }
@@ -59,6 +60,8 @@ impl HostClass {
             Self::Ucsc
         } else if lower == "zenodo.org" {
             Self::Zenodo
+        } else if lower.ends_with(".figshare.com") {
+            Self::Figshare
         } else if lower.ends_with(".opentreeoflife.org") {
             Self::OpenTree
         } else {
@@ -82,6 +85,8 @@ impl HostClass {
             Self::Ucsc => (2, Duration::from_millis(100)),
             // Zenodo refuses about 30 searches a minute, and bursts of files.
             Self::Zenodo => (2, Duration::from_millis(1000)),
+            // Figshare asks for no more than one request a second.
+            Self::Figshare => (2, Duration::from_millis(1000)),
             Self::OpenTree => (2, Duration::from_millis(200)),
             Self::Other => (8, Duration::from_millis(10)),
         }

@@ -70,6 +70,7 @@ impl TestServer {
             ucsc_api: base.clone(),
             ucsc_files: base.clone(),
             zenodo_api: format!("{base}/zenodo"),
+            figshare_api: format!("{base}/figshare"),
             open_tree_api: format!("{base}/opentree"),
         }
     }

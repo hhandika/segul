@@ -69,7 +69,19 @@ pub struct SaveResult {
 const UCSC_HOSTS: [&str; 2] = ["hgdownload.soe.ucsc.edu", "api.genome.ucsc.edu"];
 
 /// Hosts of published records and trees.
-const PUBLISHED_HOSTS: [&str; 2] = ["zenodo.org", "api.opentreeoflife.org"];
+const PUBLISHED_HOSTS: [&str; 4] = [
+    "zenodo.org",
+    "api.figshare.com",
+    "ndownloader.figshare.com",
+    "api.opentreeoflife.org",
+];
+
+/// Hosts and folders that Figshare redirects file downloads to.
+const FIGSHARE_STORAGE: [(&str, &str); 3] = [
+    (".r2.cloudflarestorage.com", "/figshare-"),
+    ("s3-eu-west-1.amazonaws.com", "/pstorage-"),
+    ("s3-eu-west-1.amazonaws.com", "/pfigshare-"),
+];
 
 /// Content of a request.
 #[derive(Clone, Copy)]
@@ -90,6 +102,14 @@ pub fn is_archive_url(url: &Url) -> bool {
         || host.ends_with(".ebi.ac.uk")
         || UCSC_HOSTS.contains(&host)
         || PUBLISHED_HOSTS.contains(&host)
+        || FIGSHARE_STORAGE.iter().any(|(storage, folder)| {
+            let is_host = if storage.starts_with('.') {
+                host.ends_with(storage)
+            } else {
+                host == *storage
+            };
+            is_host && url.path().starts_with(folder)
+        })
 }
 
 /// Builds a `reqwest::ClientBuilder` using `rustls` with the `ring` crypto provider.
@@ -1450,5 +1470,26 @@ mod tests {
         let (url, refused) = refusing_server(vec![b'A'; size], usize::MAX).await;
         assert!(save_resumable(&url, &dest, size).await.is_err());
         assert!(refused.load(Ordering::SeqCst) > MAX_FILE_ATTEMPTS as usize);
+    }
+
+    #[test]
+    fn test_figshare_storage_is_allowed() {
+        let is_allowed = |url: &str| is_archive_url(&Url::parse(url).unwrap());
+        for url in [
+            "https://ndownloader.figshare.com/files/1",
+            "https://abc.r2.cloudflarestorage.com/figshare-com-storage/1/a.tre?X-Amz=1",
+            "https://s3-eu-west-1.amazonaws.com/pstorage-tf-1/1/a.tre",
+        ] {
+            assert!(is_allowed(url), "{url}");
+        }
+        for url in [
+            "http://ndownloader.figshare.com/files/1",
+            "https://abc.r2.cloudflarestorage.com/other/a.tre",
+            "https://r2.cloudflarestorage.com.example.org/figshare-com-storage/a.tre",
+            "https://s3-eu-west-1.amazonaws.com/other/pstorage-tf/a.tre",
+            "https://figshare.com.example.org/files/1",
+        ] {
+            assert!(!is_allowed(url), "{url}");
+        }
     }
 }

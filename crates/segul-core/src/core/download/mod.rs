@@ -4,6 +4,7 @@ pub mod assembly;
 pub mod client;
 pub mod dataset;
 pub mod fasta;
+mod genes;
 pub mod job;
 pub mod limiter;
 pub mod lookup;

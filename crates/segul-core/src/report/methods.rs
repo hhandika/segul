@@ -258,6 +258,7 @@ fn databases(params: &DownloadParams) -> Vec<&str> {
             "ena" => "ENA",
             "ucsc" => "UCSC",
             "zenodo" => "Zenodo",
+            "figshare" => "Figshare",
             "opentree" => "Open Tree of Life",
             other => other,
         };

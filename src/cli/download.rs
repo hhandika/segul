@@ -15,7 +15,8 @@ use segul_core::report::ReportContext;
 
 use crate::cli::OutputCli;
 use crate::cli::args::download::{
-    AssemblyDownloadArgs, DownloadIOArgs, DownloadSaveArgs, MafDownloadArgs, ReadDownloadArgs,
+    AlignmentDownloadArgs, AssemblyDownloadArgs, BedDownloadArgs, DownloadIOArgs, DownloadSaveArgs,
+    FigshareDownloadArgs, GeneDownloadArgs, MafDownloadArgs, ReadDownloadArgs, RecordFileArgs,
     SequenceDownloadArgs, TreeDownloadArgs, ZenodoDownloadArgs,
 };
 use crate::helper::utils;
@@ -243,11 +244,13 @@ impl<'a> MafDownloadParser<'a> {
     }
 }
 
-/// Downloads the files of Zenodo records, or published trees.
+/// Downloads the files of published records, trees, and genes.
 pub(in crate::cli) struct DatasetDownloadParser<'a> {
     query: DatasetQuery,
     /// Names of the files to keep. Empty keeps all.
     names: &'a [String],
+    /// Keep only the first file unless some are named.
+    keeps_first: bool,
     list: bool,
     save: &'a DownloadSaveArgs,
     output: &'a Path,
@@ -257,18 +260,29 @@ impl OutputCli for DatasetDownloadParser<'_> {}
 
 impl<'a> DatasetDownloadParser<'a> {
     pub(in crate::cli) fn zenodo(args: &'a ZenodoDownloadArgs) -> Self {
-        let kinds = args
-            .kinds
-            .iter()
-            .filter_map(|name| FileKind::from_name(name))
-            .collect();
-        Self {
-            query: DatasetQuery::new(DatabaseSource::Zenodo, &args.record).with_kinds(kinds),
-            names: &args.file,
-            list: args.list,
-            save: &args.save,
-            output: &args.output,
-        }
+        Self::record(
+            DatabaseSource::Zenodo,
+            &args.files,
+            &args.save,
+            &args.output,
+        )
+    }
+
+    pub(in crate::cli) fn figshare(args: &'a FigshareDownloadArgs) -> Self {
+        Self::record(
+            DatabaseSource::Figshare,
+            &args.files,
+            &args.save,
+            &args.output,
+        )
+    }
+
+    pub(in crate::cli) fn bed(args: &'a BedDownloadArgs) -> Self {
+        Self::genes(FileKind::Bed, &args.genes, &args.save, &args.output)
+    }
+
+    pub(in crate::cli) fn alignment(args: &'a AlignmentDownloadArgs) -> Self {
+        Self::genes(FileKind::Sequence, &args.genes, &args.save, &args.output)
     }
 
     pub(in crate::cli) fn tree(args: &'a TreeDownloadArgs) -> Self {
@@ -280,6 +294,7 @@ impl<'a> DatasetDownloadParser<'a> {
         Self {
             query: DatasetQuery::new(source, &args.query).with_kinds(vec![FileKind::Tree]),
             names: &args.tree,
+            keeps_first: false,
             list: args.list,
             save: &args.save,
             output: &args.output,
@@ -296,17 +311,26 @@ impl<'a> DatasetDownloadParser<'a> {
         spin.set_message("Looking up files...");
         let found = DatasetFinder::new(&config).and_then(|f| f.find_blocking(&self.query));
         spin.finish_and_clear();
-        let datasets = self.keep_files(found?.datasets)?;
+        let mut datasets = self.keep_files(found?.datasets)?;
         if self.list {
             print_datasets(&datasets);
             return Ok(DownloadOutcome::default());
         }
-        if self.query.source == DatabaseSource::Zenodo && datasets.len() > 1 {
+        let is_record = matches!(
+            self.query.source,
+            DatabaseSource::Zenodo | DatabaseSource::Figshare
+        );
+        if is_record && datasets.len() > 1 {
             print_datasets(&datasets);
             bail!(
                 "{} has several records. Use a record number",
                 self.query.text
             );
+        }
+
+        if self.keeps_first && self.names.is_empty() {
+            datasets.truncate(1);
+            datasets[0].files.truncate(1);
         }
 
         let file_count: usize = datasets.iter().map(|d| d.files.len()).sum();
@@ -315,7 +339,7 @@ impl<'a> DatasetDownloadParser<'a> {
         if let [dataset] = datasets.as_slice() {
             log::info!("{:18}: {}", "Title", dataset.title);
             print_citation(dataset);
-        } else {
+        } else if self.query.source == DatabaseSource::OpenTree {
             log::info!("{:18}: {}", "Studies", utils::fmt_num(&datasets.len()));
         }
         log::info!("{:18}: {}", "Files", utils::fmt_num(&file_count));
@@ -337,11 +361,48 @@ impl<'a> DatasetDownloadParser<'a> {
         Ok(outcome)
     }
 
+    fn record(
+        source: DatabaseSource,
+        args: &'a RecordFileArgs,
+        save: &'a DownloadSaveArgs,
+        output: &'a Path,
+    ) -> Self {
+        let kinds = args
+            .kinds
+            .iter()
+            .filter_map(|name| FileKind::from_name(name))
+            .collect();
+        Self {
+            query: DatasetQuery::new(source, &args.record).with_kinds(kinds),
+            names: &args.file,
+            keeps_first: false,
+            list: args.list,
+            save,
+            output,
+        }
+    }
+
+    fn genes(
+        kind: FileKind,
+        args: &'a GeneDownloadArgs,
+        save: &'a DownloadSaveArgs,
+        output: &'a Path,
+    ) -> Self {
+        Self {
+            query: DatasetQuery::new(DatabaseSource::Ucsc, &args.genome).with_kinds(vec![kind]),
+            names: &args.file,
+            keeps_first: true,
+            list: args.list,
+            save,
+            output,
+        }
+    }
+
     /// Keep the files that were asked for. Fails when one is missing.
     fn keep_files(&self, mut datasets: Vec<Dataset>) -> Result<Vec<Dataset>> {
         let (source, text) = (self.query.source.label(), &self.query.text);
         if datasets.is_empty() {
-            bail!("{source} has nothing for {text}");
+            bail!("{source} has no {} for {text}", self.content());
         }
         if !self.names.is_empty() {
             let has = |name: &String| {
@@ -374,8 +435,19 @@ impl<'a> DatasetDownloadParser<'a> {
 
     fn task(&self) -> &'static str {
         match self.query.source {
-            DatabaseSource::Zenodo => "Dataset download",
+            DatabaseSource::Zenodo | DatabaseSource::Figshare => "Dataset download",
+            _ if self.query.kinds == [FileKind::Bed] => "Gene position download",
+            _ if self.query.kinds == [FileKind::Sequence] => "Alignment download",
             _ => "Tree download",
+        }
+    }
+
+    fn content(&self) -> &'static str {
+        match self.query.source {
+            DatabaseSource::Zenodo | DatabaseSource::Figshare => "files",
+            _ if self.query.kinds == [FileKind::Bed] => "gene positions",
+            _ if self.query.kinds == [FileKind::Sequence] => "gene alignments",
+            _ => "trees",
         }
     }
 }

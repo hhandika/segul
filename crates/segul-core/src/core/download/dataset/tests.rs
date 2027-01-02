@@ -77,6 +77,23 @@ fn answer(line: &str, request: &str, md5: &str) -> (u16, String) {
         let none = record(14, "open", &["paper.pdf"], "isCitedBy", md5);
         let hits = json!({ "hits": { "total": 60, "hits": [open, citing, none] } });
         (200, hits.to_string())
+    } else if line.contains("/figshare/articles/search") {
+        (200, search_figshare(request).to_string())
+    } else if line.contains("/figshare/articles/2001 ")
+        || line.contains("/figshare/articles/2001/versions/2 ")
+    {
+        (200, figshare_record(2001, false, &MIXED, md5).to_string())
+    } else if line.contains("/figshare/articles/2002 ") {
+        (200, figshare_record(2002, true, &[], md5).to_string())
+    } else if line.contains("/figshare/articles/2003 ") {
+        let record = figshare_record(2003, false, &["paper.docx"], md5);
+        (200, record.to_string())
+    } else if line.contains("/database/") {
+        let row = "1\tNM_1\tchr1\t-\t5\t95\t10\t90\t2\t5,40,\t20,95,\t0\tCytb\tcmpl\tcmpl\t0,0,\n";
+        (200, row.to_string())
+    } else if line.contains("/alignments/known") {
+        let text = ">NM_1_mm39_1_1 4 0 0 chr1:1-4+\nACGT\n>NM_1_rn6_1_1 4 0 0 chr1:1-4+\nACGA\n";
+        (200, text.to_string())
     } else if line.contains("/opentree/studies/find_studies") {
         (
             200,
@@ -116,6 +133,13 @@ fn answer(line: &str, request: &str, md5: &str) -> (u16, String) {
             file("multiz35way/md5sum.txt"),
             file("multiz35way/maf/chr1.maf.gz"),
             file("phyloP35way/other.nh.gz"),
+            file("database/refGene.txt.gz"),
+            file("database/ncbiRefSeqCurated.txt.gz"),
+            file("database/refGeneOther.txt.gz"),
+            file("multiz35way/alignments/knownGene.exonNuc.fa.gz"),
+            file("multiz35way/alignments/knownCanonical.exonAA.fa.gz"),
+            file("multiz35way/alignments/knownCanonical.exonNuc.fa.gz"),
+            file("multiz4way/alignments/knownGene.exonNuc.fa.gz"),
         ] });
         (200, files.to_string())
     } else if line.contains("md5sum.txt") {
@@ -123,6 +147,47 @@ fn answer(line: &str, request: &str, md5: &str) -> (u16, String) {
     } else {
         (404, "{}".to_string())
     }
+}
+
+fn figshare_record(id: u64, is_embargoed: bool, files: &[&str], md5: &str) -> Value {
+    let mut files: Vec<Value> = files
+        .iter()
+        .map(|name| {
+            json!({
+                "name": name, "size": 4, "is_link_only": false,
+                "computed_md5": md5, "supplied_md5": "",
+                "download_url": format!("BASE/files/{name}"),
+            })
+        })
+        .collect();
+    files.push(json!({
+        "name": "linked.tre", "size": 0, "is_link_only": true,
+        "download_url": "https://example.com/linked.tre",
+    }));
+    json!({
+        "id": id, "title": "<b>Shrew data</b>", "files": files,
+        "doi": format!("10.6084/m9.figshare.{id}.v1"),
+        "published_date": "2021-03-04T01:02:03Z", "license": { "name": "CC BY 4.0" },
+        "is_embargoed": is_embargoed,
+        "authors": [{ "full_name": "A Doe" }, { "full_name": "B Roe" }],
+    })
+}
+
+fn search_figshare(request: &str) -> Value {
+    let hit = |id: u64, kind: &str| json!({ "id": id, "defined_type_name": kind });
+    let data = hit(2001, "dataset");
+    if request.contains(r#"{"doi":"#) {
+        return json!([]);
+    } else if request.contains("resource_doi") {
+        return json!([data]);
+    }
+    // The first page is full, but without files to read.
+    if request.contains(r#""page":1,"#) {
+        let mut hits = vec![hit(2999, "figure"); 9];
+        hits.push(hit(2003, "dataset"));
+        return Value::Array(hits);
+    }
+    json!([data])
 }
 
 fn finder(server: &TestServer) -> DatasetFinder {
@@ -194,6 +259,54 @@ async fn test_zenodo_search() {
 }
 
 #[tokio::test]
+async fn test_figshare_record() {
+    let server = start(DATA_MD5).await;
+    let doi = "https://doi.org/10.6084/m9.figshare.2001.v2";
+    let found = find(&server, DatabaseSource::Figshare, doi).await;
+    let found = found.unwrap().remove(0);
+    assert_eq!(
+        names(&found),
+        ["a/reads.fq.gz", "best.tre", "best.tree", "loci.nex"]
+    );
+    assert_eq!((found.other_files, found.year), (3, Some(2021)));
+    assert_eq!(found.files[0].md5.as_deref(), Some(DATA_MD5));
+    assert_eq!(
+        found.citation,
+        Citation {
+            reference: "A Doe; B Roe (2021). Shrew data. Figshare.".to_string(),
+            doi: "10.6084/m9.figshare.2001.v1".to_string(),
+            license: "CC BY 4.0".to_string(),
+        }
+    );
+    let requests = server.requests.lock().unwrap();
+    assert!(requests.last().unwrap().contains("/2001/versions/2 "));
+}
+
+#[tokio::test]
+async fn test_figshare_private_and_missing_records() {
+    let server = start(DATA_MD5).await;
+    let err = find(&server, DatabaseSource::Figshare, "2002").await;
+    assert!(err.unwrap_err().to_string().contains("not public"));
+    let missing = find(&server, DatabaseSource::Figshare, "99").await;
+    assert!(missing.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn test_figshare_search() {
+    let server = start(DATA_MD5).await;
+    let query = DatasetQuery::new(DatabaseSource::Figshare, "shrew uce");
+    let page = finder(&server).find(&query).await.unwrap();
+    assert_eq!(page.datasets.len(), 1);
+    assert_eq!((page.total, page.next), (1, None));
+    // Two searches, and the files of two datasets but of no figures.
+    assert_eq!(server.requests.lock().unwrap().len(), 4);
+
+    let paper = "https://doi.org/10.1111/abc.1";
+    let found = find(&server, DatabaseSource::Figshare, paper).await;
+    assert_eq!(found.unwrap()[0].id, "2001");
+}
+
+#[tokio::test]
 async fn test_open_tree_studies() {
     let server = start(DATA_MD5).await;
     let found = find(&server, DatabaseSource::OpenTree, "crocidura")
@@ -231,6 +344,61 @@ async fn test_ucsc_trees_and_alignments() {
     let records = finder(&server).records(&trees[0]).await.unwrap();
     assert_eq!(records[0].files[0].md5.as_deref(), Some(DATA_MD5));
     assert_eq!(records[1].files[0].md5, None);
+}
+
+async fn find_ucsc(server: &TestServer, kind: FileKind) -> Vec<Dataset> {
+    let query = DatasetQuery::new(DatabaseSource::Ucsc, "mm39").with_kinds(vec![kind]);
+    finder(server).find(&query).await.unwrap().datasets
+}
+
+#[tokio::test]
+async fn test_ucsc_gene_positions() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("output");
+    let server = start(DATA_MD5).await;
+    let mut found = find_ucsc(&server, FileKind::Bed).await;
+    assert_eq!(
+        names(&found[0]),
+        ["mm39.ncbiRefSeqCurated.bed", "mm39.refGene.bed"]
+    );
+    found[0].files.truncate(1);
+    // The test server states the same size for all files.
+    found[0].files[0].bytes = None;
+    let outcome = download(&server, found.remove(0), &output).await;
+    assert_eq!((outcome.completed, outcome.failures.len()), (1, 0));
+    let bed = fs::read_to_string(output.join("mm39.ncbiRefSeqCurated.bed")).unwrap();
+    assert_eq!(
+        bed,
+        "chr1\t10\t20\tCytb_exon2\t0\t-\nchr1\t40\t90\tCytb_exon1\t0\t-\n"
+    );
+}
+
+#[tokio::test]
+async fn test_ucsc_gene_alignments() {
+    let dir = TempDir::new().unwrap();
+    let output = dir.path().join("output");
+    let server = start(DATA_MD5).await;
+    let mut found = find_ucsc(&server, FileKind::Sequence).await;
+    assert_eq!(found.len(), 2);
+    let ids: Vec<_> = found[0].files.iter().map(|f| &*f.id).collect();
+    assert_eq!(
+        ids,
+        [
+            "knownCanonical.exonNuc",
+            "knownCanonical.exonAA",
+            "knownGene.exonNuc"
+        ]
+    );
+    found[0].files.truncate(1);
+    // The test server states the same size for all files.
+    found[0].files[0].bytes = None;
+    let outcome = download(&server, found.remove(0), &output).await;
+    assert_eq!((outcome.completed, outcome.failures.len()), (1, 0));
+    let zip = output.join("mm39.multiz35way.knownCanonical.exonNuc.zip");
+    let mut zip = zip::ZipArchive::new(fs::File::open(zip).unwrap()).unwrap();
+    let gene = std::io::read_to_string(zip.by_name("NM_1.fas").unwrap()).unwrap();
+    assert_eq!(gene, ">mm39\nACGT\n>rn6\nACGA\n");
+    assert_eq!(fs::read_dir(&output).unwrap().count(), 3);
 }
 
 async fn download(server: &TestServer, dataset: Dataset, output: &Path) -> DownloadOutcome {

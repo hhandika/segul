@@ -150,6 +150,9 @@ fn match_download_subcommand(subcommand: &DownloadSubcommand, ctx: &ReportContex
         DownloadSubcommand::Maf(args) => MafDownloadParser::new(args).download(ctx),
         DownloadSubcommand::Tree(args) => DatasetDownloadParser::tree(args).download(ctx),
         DownloadSubcommand::Zenodo(args) => DatasetDownloadParser::zenodo(args).download(ctx),
+        DownloadSubcommand::Figshare(args) => DatasetDownloadParser::figshare(args).download(ctx),
+        DownloadSubcommand::Bed(args) => DatasetDownloadParser::bed(args).download(ctx),
+        DownloadSubcommand::Alignment(args) => DatasetDownloadParser::alignment(args).download(ctx),
     };
 }
 

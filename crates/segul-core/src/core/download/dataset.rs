@@ -1,5 +1,5 @@
-//! Finds published files to download: records of Zenodo, trees of Open Tree of
-//! Life, and alignments and trees of UCSC.
+//! Finds published files to download: records of Zenodo and Figshare, trees of
+//! Open Tree of Life, and alignments, gene positions, and trees of UCSC.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -19,12 +19,15 @@ use super::types::{
 };
 use crate::report::ReportContext;
 
+mod figshare;
 mod kind;
 mod open_tree;
 mod ucsc;
 mod zenodo;
 
 pub use kind::FileKind;
+
+const MAX_AUTHORS: usize = 3;
 
 static DOI_RE: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r#"10\.\d{4,9}/[^\s"\\<>]+"#).expect("Valid DOI regex"));
@@ -60,8 +63,13 @@ impl Dataset {
 
     fn record(&self, file: &DatasetFile) -> DownloadRecord {
         let content = match self.source {
-            DatabaseSource::Ucsc if file.kinds.contains(&FileKind::Maf) => DownloadContent::Maf,
-            DatabaseSource::Ucsc | DatabaseSource::OpenTree => DownloadContent::Tree,
+            DatabaseSource::Ucsc => match file.kinds.first() {
+                Some(FileKind::Maf) => DownloadContent::Maf,
+                Some(FileKind::Bed) => DownloadContent::Bed,
+                Some(FileKind::Archive) => DownloadContent::GeneAlignment,
+                _ => DownloadContent::Tree,
+            },
+            DatabaseSource::OpenTree => DownloadContent::Tree,
             _ => DownloadContent::Dataset,
         };
         DownloadRecord {
@@ -103,12 +111,15 @@ pub struct DatasetFile {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DatasetQuery {
     pub source: DatabaseSource,
-    /// Zenodo takes a record number, DOI, link, or words. Open Tree of Life
-    /// takes a taxon, study ID, or DOI, and UCSC a genome.
+    /// Zenodo and Figshare take a record number, DOI, link, or words. Open
+    /// Tree of Life takes a taxon, study ID, or DOI, and UCSC a genome.
     pub text: String,
     /// Types to keep. Empty keeps every type SEGUL reads.
+    ///
+    /// UCSC has gene alignments for [`FileKind::Sequence`], gene positions for
+    /// [`FileKind::Bed`], trees, and otherwise multi-genome alignments.
     pub kinds: Vec<FileKind>,
-    /// Page of Zenodo results, counting from 1.
+    /// Page of Zenodo or Figshare results, counting from 1.
     pub page: u32,
 }
 
@@ -186,6 +197,7 @@ impl DatasetFinder {
         }
         match query.source {
             DatabaseSource::Zenodo => self.find_zenodo(text, query).await,
+            DatabaseSource::Figshare => self.find_figshare(text, query).await,
             DatabaseSource::OpenTree => self.find_open_tree(text).await.map(DatasetPage::all),
             DatabaseSource::Ucsc => self
                 .find_ucsc(text, &query.kinds)
@@ -318,6 +330,20 @@ fn parse_answer(source: DatabaseSource, status: u16, body: &str) -> Result<Optio
         404 | 410 => Ok(None),
         status => Err(failed(format!("is unavailable ({status}). Try again later.")).into()),
     }
+}
+
+fn reference(authors: Vec<String>, title: &str, year: Option<u32>, publisher: &str) -> String {
+    let mut authors: Vec<String> = authors.into_iter().filter(|a| !a.is_empty()).collect();
+    let is_long = authors.len() > MAX_AUTHORS;
+    if is_long {
+        authors.truncate(1);
+        authors.push("et al.".to_string());
+    }
+    let year = year.map_or_else(|| "n.d.".to_string(), |year| year.to_string());
+    let authors = authors.join(if is_long { " " } else { "; " });
+    format!("{authors} ({year}). {title}. {publisher}.")
+        .trim_start()
+        .to_string()
 }
 
 fn text(value: &Value) -> String {

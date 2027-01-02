@@ -306,10 +306,10 @@ fn test_cli_records_checksums_by_default() {
 fn test_cli_checksum_algorithm() {
     // Algorithm from the environment, from the command line, and the result.
     for (env_algorithm, option, expected) in [
-        (None, None, ChecksumAlgorithm::Blake3),
+        (None, None, ChecksumAlgorithm::Sha256),
         (None, Some("sha256"), ChecksumAlgorithm::Sha256),
         (None, Some("blake3"), ChecksumAlgorithm::Blake3),
-        (Some("sha256"), None, ChecksumAlgorithm::Sha256),
+        (Some("blake3"), None, ChecksumAlgorithm::Blake3),
         (Some("blake3"), Some("sha256"), ChecksumAlgorithm::Sha256),
     ] {
         let tmp = utils::create_tmp_dir().unwrap();

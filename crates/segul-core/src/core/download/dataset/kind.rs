@@ -86,6 +86,15 @@ impl FileKind {
             .collect()
     }
 
+    /// Types of the file `name`, if it fits one of `kinds`, or any type when
+    /// these are empty.
+    pub(super) fn wanted(name: &str, kinds: &[Self]) -> Option<Vec<Self>> {
+        let found = Self::of(name);
+        let is_wanted = !found.is_empty()
+            && (kinds.is_empty() || found.iter().any(|kind| kinds.contains(kind)));
+        is_wanted.then_some(found)
+    }
+
     /// Extensions without a dot, and without the gzip ending.
     pub fn extensions(self) -> Vec<&'static str> {
         match self {

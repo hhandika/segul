@@ -16,6 +16,12 @@ pub(crate) enum DownloadSubcommand {
     Tree(TreeDownloadArgs),
     #[command(about = "Download files of Zenodo records", name = "zenodo")]
     Zenodo(ZenodoDownloadArgs),
+    #[command(about = "Download files of Figshare records", name = "figshare")]
+    Figshare(FigshareDownloadArgs),
+    #[command(about = "Download gene positions from UCSC as BED", name = "bed")]
+    Bed(BedDownloadArgs),
+    #[command(about = "Download gene alignments from UCSC", name = "alignment")]
+    Alignment(AlignmentDownloadArgs),
 }
 
 #[derive(Args)]
@@ -108,6 +114,27 @@ pub(crate) struct TreeDownloadArgs {
 #[derive(Args)]
 #[command(after_help = "Archives are saved as they are. Check file sizes with --list first.")]
 pub(crate) struct ZenodoDownloadArgs {
+    #[command(flatten)]
+    pub(crate) files: RecordFileArgs,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Zenodo")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(after_help = "Archives are saved as they are. Check file sizes with --list first.")]
+pub(crate) struct FigshareDownloadArgs {
+    #[command(flatten)]
+    pub(crate) files: RecordFileArgs,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(short, long, help = "Output path", default_value = "Download-Figshare")]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+pub(crate) struct RecordFileArgs {
     #[arg(
         value_name = "RECORD|DOI|LINK",
         help = "Record number, DOI of the record or its paper, or link"
@@ -133,10 +160,54 @@ pub(crate) struct ZenodoDownloadArgs {
     pub(crate) file: Vec<String>,
     #[arg(long, help = "List files and their size without downloading")]
     pub(crate) list: bool,
+}
+
+#[derive(Args)]
+#[command(after_help = "Each gene keeps the transcript with the longest coding sequence.")]
+pub(crate) struct BedDownloadArgs {
+    #[command(flatten)]
+    pub(crate) genes: GeneDownloadArgs,
     #[command(flatten)]
     pub(crate) save: DownloadSaveArgs,
-    #[arg(short, long, help = "Output path", default_value = "Download-Zenodo")]
+    #[arg(short, long, help = "Output path", default_value = "Download-BED")]
     pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+#[command(
+    after_help = "Saves a ZIP with a FASTA file per gene. Files can be very large. \
+        Check their size with --list first."
+)]
+pub(crate) struct AlignmentDownloadArgs {
+    #[command(flatten)]
+    pub(crate) genes: GeneDownloadArgs,
+    #[command(flatten)]
+    pub(crate) save: DownloadSaveArgs,
+    #[arg(
+        short,
+        long,
+        help = "Output path",
+        default_value = "Download-Alignment"
+    )]
+    pub(crate) output: PathBuf,
+}
+
+#[derive(Args)]
+pub(crate) struct GeneDownloadArgs {
+    #[arg(
+        value_name = "GENOME",
+        help = "UCSC name of the reference genome, such as mm39"
+    )]
+    pub(crate) genome: String,
+    #[arg(
+        long,
+        value_name = "LIST",
+        value_delimiter = ',',
+        help = "Download these files (comma-separated) [default: the first listed]"
+    )]
+    pub(crate) file: Vec<String>,
+    #[arg(long, help = "List files and their size without downloading")]
+    pub(crate) list: bool,
 }
 
 #[derive(Args)]

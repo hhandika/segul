@@ -26,6 +26,8 @@ pub enum DatabaseSource {
     Ucsc,
     /// Files of published records.
     Zenodo,
+    /// Files of published records.
+    Figshare,
     /// Trees of published studies.
     OpenTree,
 }
@@ -38,6 +40,7 @@ impl DatabaseSource {
             Self::Ena => "ENA",
             Self::Ucsc => "UCSC",
             Self::Zenodo => "Zenodo",
+            Self::Figshare => "Figshare",
             Self::OpenTree => "Open Tree of Life",
         }
     }
@@ -45,11 +48,12 @@ impl DatabaseSource {
 
 impl DatabaseSource {
     /// Every database, in display order.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::GenBank,
         Self::Ena,
         Self::Ucsc,
         Self::Zenodo,
+        Self::Figshare,
         Self::OpenTree,
     ];
 
@@ -60,6 +64,7 @@ impl DatabaseSource {
             Self::Ena => "ena",
             Self::Ucsc => "ucsc",
             Self::Zenodo => "zenodo",
+            Self::Figshare => "figshare",
             Self::OpenTree => "opentree",
         }
     }
@@ -79,6 +84,10 @@ pub enum DownloadContent {
     Assembly,
     /// Multi-genome alignment.
     Maf,
+    /// Alignments of the coding exons of each gene.
+    GeneAlignment,
+    /// Positions of coding exons.
+    Bed,
     Tree,
     /// A file of a published record, of any type.
     Dataset,
@@ -94,6 +103,8 @@ impl DownloadContent {
             Self::Reads => "reads",
             Self::Assembly => "assembly",
             Self::Maf => "maf",
+            Self::GeneAlignment => "gene_alignment",
+            Self::Bed => "bed",
             Self::Tree => "tree",
             Self::Dataset => "dataset",
         }
@@ -107,6 +118,8 @@ impl DownloadContent {
             Self::Reads,
             Self::Assembly,
             Self::Maf,
+            Self::GeneAlignment,
+            Self::Bed,
             Self::Tree,
             Self::Dataset,
         ]
@@ -118,7 +131,7 @@ impl DownloadContent {
     pub(super) fn role(self) -> &'static str {
         match self {
             Self::Nucleotide | Self::Coding | Self::Protein => "sequence",
-            Self::Maf => "alignment",
+            Self::Maf | Self::GeneAlignment => "alignment",
             other => other.key_prefix(),
         }
     }
@@ -132,6 +145,8 @@ impl DownloadContent {
             Self::Reads => "Reads",
             Self::Assembly => "Assembly",
             Self::Maf => "Alignment",
+            Self::GeneAlignment => "Gene alignments",
+            Self::Bed => "Gene positions",
             Self::Tree => "Trees",
             Self::Dataset => "Dataset",
         }
@@ -217,7 +232,10 @@ impl DownloadRecord {
         // These are names, which can end in what looks like a version.
         if matches!(
             self.content,
-            DownloadContent::Tree | DownloadContent::Dataset
+            DownloadContent::GeneAlignment
+                | DownloadContent::Bed
+                | DownloadContent::Tree
+                | DownloadContent::Dataset
         ) {
             return format!("{}:{}", self.content.key_prefix(), self.accession);
         }
