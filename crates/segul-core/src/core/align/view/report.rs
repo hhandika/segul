@@ -524,7 +524,7 @@ mod test {
             .save_rows_with_report(&[2, 0], &output, &context)
             .unwrap();
         let report = saved.report.unwrap();
-        assert!(report.report.inputs.primary[0].sha256.is_none());
+        assert!(report.report.inputs.primary[0].checksum().is_none());
         let again = dir.path().join("again");
         rerun(&report.path, &again, None).unwrap();
         assert_same(&output, &again.join("loci-selected.fas"));

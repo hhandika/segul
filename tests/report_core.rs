@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use tempfile::TempDir;
 
-use segul_core::report::checksum::{ChecksumMode, sha256_file};
+use segul_core::report::checksum::{ChecksumAlgorithm, ChecksumMode, sha256_file};
 use segul_core::report::paths::{
     common_base_dir, relative_posix, resolve_portable_path, to_posix_string,
 };
@@ -55,7 +55,8 @@ fn test_sha256_and_synthetic_verify_statuses() {
     };
 
     // 1. ChecksumMode::All verifies Ok, then Mismatch, then Missing.
-    let ctx_all = ReportContext::new(FrontendInfo::cli("0.25.0"), ChecksumMode::All);
+    let ctx_all = ReportContext::new(FrontendInfo::cli("0.25.0"), ChecksumMode::All)
+        .with_checksum_algorithm(ChecksumAlgorithm::Sha256);
     let (rpath, report) = write_task_report::<_, serde_json::Value>(
         &ctx_all,
         TaskKind::AlignConcat,
@@ -175,7 +176,7 @@ fn test_align_summary_v2_and_v1_compat_and_rerun() {
     assert_eq!(v2.schema_version, SCHEMA_VERSION);
     assert_eq!(v2.kind, TaskKind::AlignSummary);
     assert_eq!(v2.run.checksum_mode, ChecksumMode::All);
-    assert!(v2.inputs.primary.iter().all(|f| f.sha256.is_some()));
+    assert!(v2.inputs.primary.iter().all(|f| f.checksum().is_some()));
 
     // AlignReport::from_json reads v2 envelope seamlessly.
     let raw = fs::read_to_string(&rpath).unwrap();

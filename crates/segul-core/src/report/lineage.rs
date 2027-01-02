@@ -229,7 +229,7 @@ mod test {
         let hashes = HashMap::from([(
             canonical_or_normalized(&files[0]),
             Checksum {
-                algorithm: ChecksumAlgorithm::Sha256,
+                algorithm: ChecksumAlgorithm::default(),
                 digest: String::from("other"),
             },
         )]);

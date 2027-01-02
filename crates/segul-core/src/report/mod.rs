@@ -1269,19 +1269,19 @@ mod test {
         assert_eq!(report.inputs.primary.len(), files.len());
         assert_eq!(report.outputs.files.len(), files.len());
         for (i, file) in files.iter().enumerate() {
-            let hash = checksum::sha256_file(file).unwrap();
+            let hash = Checksum::of_file(file, ChecksumAlgorithm::default()).unwrap();
             let name = format!("locus_{}.txt", i + 1);
             let input = &report.inputs.primary[i];
             assert_eq!(input.path, name);
             assert_eq!(input.size_bytes, i as u64 + 1);
-            assert_eq!(input.sha256.as_ref(), Some(&hash));
+            assert_eq!(input.checksum().as_ref(), Some(&hash));
             let output = &report.outputs.files[i];
             assert_eq!(output.path, format!("in/{name}"));
             assert_eq!(output.size_bytes, i as u64 + 1);
-            assert_eq!(output.sha256.as_ref(), Some(&hash));
+            assert_eq!(output.checksum().as_ref(), Some(&hash));
         }
         let aux = &report.inputs.auxiliary[0];
         assert_eq!((aux.path.as_str(), aux.size_bytes), ("locus_5.txt", 5));
-        assert_eq!(aux.sha256, report.inputs.primary[4].sha256);
+        assert_eq!(aux.checksum(), report.inputs.primary[4].checksum());
     }
 }

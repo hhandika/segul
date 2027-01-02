@@ -191,7 +191,7 @@ fn test_read_summary_custom_lists() {
     let auxiliary = &report.inputs.auxiliary;
     let roles: Vec<&str> = auxiliary.iter().map(|a| a.role.as_str()).collect();
     assert_eq!(roles, ["adapters", "contaminants"]);
-    assert!(auxiliary.iter().all(|a| a.sha256.is_some()));
+    assert!(auxiliary.iter().all(|a| a.checksum().is_some()));
 
     let reads = ReadReport::from_path(&report_path).unwrap();
     let sample = &reads.samples[0];

@@ -36,8 +36,8 @@ fn test_cli_checksum_verify_and_run_rerun() {
     assert!(report_path.is_file());
     let r1 = RunReport::from_path(&report_path).unwrap();
     assert_eq!(r1.schema_version, segul_core::report::SCHEMA_VERSION);
-    assert!(r1.inputs.primary.iter().all(|f| f.sha256.is_some()));
-    assert!(r1.outputs.files.iter().all(|f| f.sha256.is_some()));
+    assert!(r1.inputs.primary.iter().all(|f| f.checksum().is_some()));
+    assert!(r1.outputs.files.iter().all(|f| f.checksum().is_some()));
 
     // 2. Verify passes cleanly (both text and --json).
     let json_out = utils::segul(tmp.path())
@@ -297,8 +297,8 @@ fn test_cli_records_checksums_by_default() {
         let input = &report.inputs.primary[0];
         let output = &report.outputs.files[0];
         assert_eq!(report.run.checksum_mode, expected);
-        assert_eq!(input.sha256.is_some(), expected.includes_inputs());
-        assert_eq!(output.sha256.is_some(), expected.includes_outputs());
+        assert_eq!(input.checksum().is_some(), expected.includes_inputs());
+        assert_eq!(output.checksum().is_some(), expected.includes_outputs());
     }
 }
 
@@ -306,9 +306,10 @@ fn test_cli_records_checksums_by_default() {
 fn test_cli_checksum_algorithm() {
     // Algorithm from the environment, from the command line, and the result.
     for (env_algorithm, option, expected) in [
+        (None, None, ChecksumAlgorithm::Blake3),
         (None, Some("sha256"), ChecksumAlgorithm::Sha256),
         (None, Some("blake3"), ChecksumAlgorithm::Blake3),
-        (Some("blake3"), None, ChecksumAlgorithm::Blake3),
+        (Some("sha256"), None, ChecksumAlgorithm::Sha256),
         (Some("blake3"), Some("sha256"), ChecksumAlgorithm::Sha256),
     ] {
         let tmp = utils::create_tmp_dir().unwrap();
@@ -381,8 +382,8 @@ fn test_cli_skips_checksum_of_piped_input() {
     writer.join().unwrap();
 
     let report = RunReport::from_path(&out.join("report.json")).unwrap();
-    assert!(report.inputs.primary[0].sha256.is_none());
-    assert!(report.outputs.files[0].sha256.is_some());
+    assert!(report.inputs.primary[0].checksum().is_none());
+    assert!(report.outputs.files[0].checksum().is_some());
 }
 
 #[test]

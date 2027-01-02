@@ -452,7 +452,7 @@ mod test {
         let report = &written.report.report;
         // A tree on two panels is one input.
         assert_eq!(report.inputs.primary.len(), 6);
-        assert!(report.inputs.primary.iter().all(|f| f.sha256.is_some()));
+        assert!(report.inputs.primary.iter().all(|f| f.checksum().is_some()));
         assert_eq!(report.outputs.files.len(), 2);
     }
 
