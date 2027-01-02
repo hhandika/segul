@@ -15,6 +15,7 @@ New Features:
 - Reports for every task, with checksums, reruns, and ready-to-use Methods text.
 - BLAKE3 checksums in reports, as an alternative to SHA-256.
 - Batch runs.
+- Limit the number of threads in the command line.
 - History of past runs, which can be turned off.
 - Estimate run times from past runs in the library.
 - More read summary metrics, paired-end matching, cohort summaries, and quality profiles for each technology.

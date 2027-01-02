@@ -131,6 +131,11 @@ pub fn spawn_worker(
         .arg(&job_file)
         .arg("--result")
         .arg(&result_file)
+        // Keep the thread limit of the server.
+        .env(
+            "RAYON_NUM_THREADS",
+            rayon::current_num_threads().to_string(),
+        )
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())

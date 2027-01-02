@@ -21,6 +21,7 @@ use glob::glob;
 use std::ffi::OsStr;
 
 use std::fs;
+use std::num::NonZeroUsize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
@@ -39,6 +40,9 @@ use crate::helper::{logger, utils};
 pub fn parse_cli() {
     let time = Instant::now();
     let args = Cli::parse();
+    if let Some(threads) = args.threads {
+        limit_threads(threads);
+    }
     // Viewers take over the screen, and machine-readable report commands emit
     // clean stdout, so skip the banner and log file for them.
     if let MainSubcommand::View(subcommand) = &args.subcommand {
@@ -80,6 +84,14 @@ pub fn parse_cli() {
     let duration = time.elapsed();
     println!();
     utils::print_execution_time(duration);
+}
+
+/// Without this, `rayon` uses `RAYON_NUM_THREADS` or all available cores.
+fn limit_threads(threads: NonZeroUsize) {
+    rayon::ThreadPoolBuilder::new()
+        .num_threads(threads.get())
+        .build_global()
+        .expect("Failed setting the number of threads");
 }
 
 fn report_context(args: &Cli) -> ReportContext {

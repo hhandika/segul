@@ -248,6 +248,8 @@ fn test_mcp_blind_default_canary_zero_leak_cli_grant_and_pseudonym_roundtrip() {
         &state_str,
         "--audit-log",
         &audit_str,
+        "--threads",
+        "2",
     ]);
     client.initialize(false);
 
@@ -281,6 +283,9 @@ fn test_mcp_blind_default_canary_zero_leak_cli_grant_and_pseudonym_roundtrip() {
     // Verify report.json recorded segul-mcp provenance.
     let report_json = fs::read_to_string(out_dir.join("align_sum").join("report.json")).unwrap();
     assert!(report_json.contains("\"segul-mcp\""));
+    // The worker keeps the thread limit of the server.
+    let report: Value = serde_json::from_str(&report_json).unwrap();
+    assert_eq!(report["run"]["platform"]["threads"], 2);
 
     // 3. Run read.summary in complete mode (triggers FASTQ header + overrepresented seqs).
     let (is_err, read_res) = client.call_tool(

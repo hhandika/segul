@@ -1,3 +1,4 @@
+use std::num::NonZeroUsize;
 use std::path::PathBuf;
 
 use align::AlignmentSubcommand;
@@ -72,6 +73,13 @@ pub(crate) struct Cli {
         global = true
     )]
     pub(crate) no_history: bool,
+    #[arg(
+        long = "threads",
+        value_name = "NUMBER",
+        help = "Maximum number of threads [default: all available] [env: RAYON_NUM_THREADS]",
+        global = true
+    )]
+    pub(crate) threads: Option<NonZeroUsize>,
 }
 
 #[derive(Subcommand)]

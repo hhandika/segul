@@ -114,6 +114,7 @@ colored.workspace = true
 dialoguer.workspace = true
 glob.workspace = true
 log.workspace = true
+rayon.workspace = true
 serde_json.workspace = true
 ratatui.workspace = true
 crossterm.workspace = true
